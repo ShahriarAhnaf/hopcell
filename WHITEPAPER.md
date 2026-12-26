@@ -4,9 +4,11 @@ December 26, 2026
 
 ## Summary
 
+**Winternet** is a wireless network of its own, separate from the regular internet. **HopCell** is the radios and app that people use to join it.
+
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore text network. **Text works at every level. Voice messages work wherever towers are linked by HaLow. Live voice is kept for admins in emergencies.**
 
-It needs no internet, cellular service or central server. Ordinary MeshCore users change nothing and can text HopCell users as usual.
+It needs no internet, cellular service or central server. Ordinary MeshCore users change nothing and can text Winternet users as usual.
 
 This is a design on paper. Ranges, capacity and solar sizes are estimates until the radio and power tests are done.
 
@@ -45,9 +47,9 @@ The further a message travels, the slower the link and the fewer the options.
 Everyone can text each other, whichever companion they have. A HaLow-only companion reaches the region through its tower’s LoRa radio, but **without a HaLow tower it can’t send anything, including an emergency text**. LoRa and HaLow together is the safest choice.
 
 - **Cluster:** a group of HaLow towers linked to each other via HaLow.
-- **Getting on HopCell needs a key from an admin.** Each key is tied to one radio’s serial number.
+- **Getting on Winternet needs a key from an admin.** Each key is tied to one radio’s serial number.
 - **People with a LoRa-only companion** get text at every level, but no voice.
-- **Delivery of text across the region** depends on MeshCore and isn’t guaranteed, including for emergencies. HopCell does not call 911.
+- **Delivery of text across the region** depends on MeshCore and isn’t guaranteed, including for emergencies. Winternet does not call 911.
 
 ## Admins control who gets on
 
@@ -160,11 +162,11 @@ The first code, for network keys and bans, is written and tested on a PC. No rad
 
 **Version 1** is 3 to 5 towers and an Android app. The planning target is 100 towers and 100 clients.
 
-**The long-term aim** is an independent network that people can join with whatever device, firmware or app they have, and that works out the best path and features for each. That part is a goal, not yet a design.
+**The long-term aim** is for Winternet to be an independent network that people can join with whatever device, firmware or app they have, and that works out the best path and features for each. That part is a goal, not yet a design.
 
 ## Sources
 
-- [HopCell specification](SPEC.md), version 0.17, including its simulations and power estimates
+- [HopCell specification](SPEC.md), version 0.18, including its simulations and power estimates
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local), the rules for 902-928 MHz
 - [MeshCore bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md) and [OpenMANET voice](https://openmanet.github.io/docs/comms/how-it-works)
 - [LR2021 support in MeshCore](https://mesh101.com/news/post-33-lora-plus-family-complete/)

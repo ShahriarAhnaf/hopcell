@@ -1,8 +1,10 @@
 # HopCell
 
+**Winternet** is a wireless network of its own, separate from the regular internet. **HopCell** is the radios and app that people use to join it.
+
 A design that adds long-range WiFi (HaLow) and recorded voice messages to an existing [MeshCore](https://github.com/meshcore-dev/MeshCore) LoRa text network. It needs no internet, cellular service or central server.
 
-**This is an early design.** The first code, for network keys and bans, is written and tested on a PC. No radios have been built or tested yet. Range, capacity and solar figures are estimates. HopCell does not call 911.
+**This is an early design.** The first code, for network keys and bans, is written and tested on a PC. No radios have been built or tested yet. Range, capacity and solar figures are estimates. Winternet does not call 911.
 
 ![The four levels of the network and what each one carries](images/levels.png)
 
@@ -30,7 +32,7 @@ People can carry any of three companions, and all of them can text each other:
 - **[Core code](core/):** network keys, bans and joining a tower, with tests
 - **[Simulations](sims/):** the scripts behind the reach and capacity estimates
 
-HopCell is not affiliated with the MeshCore project.
+HopCell and Winternet are not affiliated with the MeshCore project.
 
 ## Licence
 

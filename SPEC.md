@@ -1,6 +1,8 @@
 # HopCell specification
 
-Version 0.17 (draft), 2026-12-26
+Version 0.18 (draft), 2026-12-26
+
+**Winternet** is a wireless network of its own, separate from the regular internet. **HopCell** is the radios and app that people use to join it. HopCell radios include the towers.
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients recorded voice messages and a fast local connection. Live voice is kept for admins in emergencies. Towers are designed to run on solar power.
 
@@ -25,8 +27,8 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 7. **Voice is sent as recorded messages.** Hold the button, speak, release, and it sends. **Only the owner and admins can talk live, and only during an emergency.** There are no phone-style calls.
 8. **Voice never goes over the MeshCore channel.** A 10-second message would take about 6-7 seconds of its shared airtime at every hop.
 9. Every client has a **Public** voice channel, selected by default.
-10. **Nobody gets on the HopCell network without a key from an admin.** Each key is tied to one radio (5.4). Without one, a radio can only ask for access: no text, voice, listening or emergency button over HaLow.
-11. The owner and admins control keys and permission levels. **A banned radio can't rejoin, even after it is wiped** (5.5). **HopCell can't control who uses MeshCore over LoRa.**
+10. **Nobody gets on Winternet without a key from an admin.** Each key is tied to one radio (5.4). Without one, a radio can only ask for access: no text, voice, listening or emergency button over HaLow.
+11. The owner and admins control keys and permission levels. **A banned radio can't rejoin, even after it is wiped** (5.5). **Winternet can't control who uses MeshCore over LoRa.**
 12. A new tower either joins an existing network with approval or creates its own.
 13. Every device has a unique identity.
 14. A new tower joins on probation, and its installer can be made an **Operator**, a step below Admin. Promotion is never automatic. This is added after version 1.
@@ -71,7 +73,7 @@ Not included: connecting ordinary phones over cellular, web browsing, live conve
 - A tower can go anywhere with sun and a good view, including beside a MeshCore repeater. One with mains power keeps a battery as backup.
 - **HaLow and LoRa share a band and can deafen each other.** A tower near a repeater needs antenna spacing and a filter. M1c measures how much. **If a tower makes a repeater worse, it moves or turns its power down.** The repeater was there first.
 - **A client with both radios uses one at a time.** Its LoRa radio sleeps while HaLow is connected, which saves battery and avoids interference between the two. It wakes when HaLow is lost. Bluetooth to the phone stays on. **Emergency texts are the one exception:** they use both radios, one after the other.
-- **Ordinary MeshCore devices have no HaLow radio.** Their owners need a pocket radio, of either version, to use voice. Until then they can text HopCell users as usual.
+- **Ordinary MeshCore devices have no HaLow radio.** Their owners need a pocket radio, of either version, to use voice. Until then they can text Winternet users as usual.
 - One HaLow radio may not be able to serve clients and link to other towers at once. If not, linked towers need a second HaLow module (question 1).
 - The exact boards and modules are **not chosen yet**.
 
@@ -139,7 +141,7 @@ From ISED **RSS-247 Issue 4**, section 6, for 902-928 MHz:
 - A second 8 MHz channel at 912-920 MHz would sit only about 3 MHz from the local MeshCore channel, so it isn't planned.
 - Neighbouring 1 MHz clusters pick different channels.
 - HaLow stays at least 11 MHz above the local MeshCore channel, so filters can separate them.
-- MeshCore's frequency and settings must match the local network exactly, or clients can't join it. They are a client setting, so HopCell works in areas that use another channel.
+- MeshCore's frequency and settings must match the local network exactly, or clients can't join it. They are a client setting, so Winternet works in areas that use another channel.
 - Check that the chosen HaLow module allows these channels in Canada.
 - Each doubling of width costs about 3 dB of signal:
 
@@ -219,9 +221,9 @@ The long-term aim is a new, independent internet that people can join with whate
 
 **Rules for every gateway**
 
-- **No regular internet, ever.** Towers and gateways have no internet connection, and links that run over the internet (VPN, MQTT, web servers) aren't accepted. HopCell can't detect a gateway owner who secretly adds one, so admins approve each gateway and can ban it.
+- **No regular internet, ever.** Towers and gateways have no internet connection, and links that run over the internet (VPN, MQTT, web servers) aren't accepted. Winternet can't detect a gateway owner who secretly adds one, so admins approve each gateway and can ban it.
 - **A gateway needs its own key from an admin** (5.4), tied to its hardware.
-- **Messages from outside are marked** with where they came from, such as "via ham". HopCell can't vouch for the sender's name.
+- **Messages from outside are marked** with where they came from, such as "via ham". Winternet can't vouch for the sender's name.
 - **A gateway never removes encryption by itself.** If a link can't legally carry private messages, the app says so and the sender chooses whether to send a readable one.
 - **Limits apply.** A gateway drops messages it has already carried and stays within a set share of the MeshCore channel, so another busy network can't flood it.
 - The app shows what each contact can receive: voice, text or readable text only.
@@ -242,9 +244,9 @@ The long-term aim is a new, independent internet that people can join with whate
 
 **Ham radio in Canada**
 
-A ham can already join HopCell like anyone else, with a normal companion. These rules apply only when a message travels on **ham frequencies**:
+A ham can already join Winternet like anyone else, with a normal companion. These rules apply only when a message travels on **ham frequencies**:
 
-| Rule | What it means for HopCell |
+| Rule | What it means for Winternet |
 |---|---|
 | No secret codes (Radiocommunication Regulations, section 47) | **No private messages.** Only text the sender agreed to send readable. Signatures that prove who sent it hide nothing, so they should be fine |
 | Ham stations may only talk to other ham stations (section 47) | A certified ham runs the gateway at **both ends**. HopCell radios never transmit on ham frequencies |
@@ -290,7 +292,7 @@ Towers check the level on every voice message and every request to talk live. Th
 
 ### 5.4 Getting a network key
 
-The **network key** is what lets a radio onto HopCell. An admin makes it for one radio, and signs it so it can't be changed. The rest of this document calls it a **pass**.
+The **network key** is what lets a radio onto Winternet. An admin makes it for one radio, and signs it so it can't be changed. The rest of this document calls it a **pass**.
 
 1. The user picks **Request access** and enters a name and note.
 2. The client sends these with its public key and its **hardware ID**, the serial number (MAC address) set in the chip at the factory. Wiping the radio doesn't change it. Its secret key never leaves the device.
@@ -318,7 +320,7 @@ Limits: one open request per device, and at most 5 new requests per tower per ho
 
 - **A ban covers the radio's hardware ID, permanent ID and pass.** Towers keep the ban list for good and refuse even its access requests. Every ban is logged with the admin's name and reason.
 - **What a ban can't stop.** Someone who changes the firmware can make a radio report a false hardware ID, and anyone can buy another radio. Either way it looks like a new radio and **still needs an admin to approve it**, so check who is asking, in person where you can.
-- **A ban covers HopCell only.** A banned radio that has LoRa can still use MeshCore, including texting for help. A banned HaLow-only radio can't send anything.
+- **A ban covers Winternet only.** A banned radio that has LoRa can still use MeshCore, including texting for help. A banned HaLow-only radio can't send anything.
 - Later option: radios prepared by the network could carry a secret locked into the chip, which is much harder to fake than a hardware ID.
 
 - The owner or an admin signs a removal or ban, which spreads to all towers in the cluster. Other clusters receive it as a signed notice (5.9).
@@ -425,7 +427,7 @@ The client shows **Voice** or **Text only** before the user presses the button. 
 - **Private groups:** each HopCell group has a matching private MeshCore channel. Members get both keys together.
 - **Public:** the local MeshCore Public channel, shared with everyone on that network. The screen shows **"Public - not private"**.
 - Messages are limited to about 133 characters.
-- HopCell levels don't apply to text. MeshCore gives no message priority over another, but a tower sends its own clients' emergency texts first.
+- Winternet's permission levels don't apply to text. MeshCore gives no message priority over another, but a tower sends its own clients' emergency texts first.
 - In MeshCore channels, a sender's name isn't proven: anyone with the channel key can use any name. Private messages don't have this weakness in the same way, so use them when identity matters.
 - **Messages for people who are offline:** see 6.7.
 
@@ -515,7 +517,7 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 
 **Asking for help (anyone with a network key)**
 
-LoRa-only companions have no HopCell key. They can still text for help over MeshCore, without the voice message.
+LoRa-only companions have no Winternet key. They can still text for help over MeshCore, without the voice message.
 
 **One press does everything.** Hold the emergency button for 3 seconds, on the pocket radio or in the app:
 
@@ -583,7 +585,7 @@ LoRa-only companions have no HopCell key. They can still text for help over Mesh
 | Removed person keeps sending voice elsewhere | Signed notices, yearly expiry | A distant cluster may hear late |
 | Stranger connects to a pocket radio | Bluetooth pairing with a PIN | Someone holding both your radio and its PIN |
 | Lost pocket radio | Remove its pass; it holds no message history beyond unread texts | It could be used until removed |
-| Forged or unwanted text | MeshCore's own protection; blocking on the client | HopCell can't enforce its rules on MeshCore |
+| Forged or unwanted text | MeshCore's own protection; blocking on the client | Winternet can't enforce its rules on MeshCore |
 | Tower battery drained by constant messages | Limits per person and per tower; low-battery steps (2.1) | A determined attacker can still shorten its life |
 | False or abusive emergency messages | Every use alerts admins and is logged; admins can revoke voice and channels; limits per person and per tower | Private emergency texts can't be fully blocked |
 | Banned radio is wiped and tries to rejoin | The ban covers its hardware ID, and joining needs an admin (5.4, 5.5) | Changed firmware can report a false ID, and people can buy another radio; an admin must still approve either |
@@ -612,7 +614,7 @@ What this tells us:
 
 - **About one tower per client is realistic**, so the 100/100 target stays.
 - **Towers cluster.** This suits HaLow voice inside the clusters, with MeshCore text between them.
-- **MeshCore already joins the region for text**, so HopCell only needs to connect to it.
+- **MeshCore already joins the region for text**, so Winternet only needs to connect to it.
 - **HaLow reaches 67-80% of clients at best** (9.2), so a companion with both radios is recommended.
 - **The layout doesn't prove HaLow's range.** Its links were made with LoRa, which reaches much further.
 
@@ -744,7 +746,7 @@ Emergency voice may use these messages to reach all admins and responders, ahead
 | **M6** | Two separate clusters, and holding messages (6.7) | Text works between clusters; a removal and a ban made in one reach the other as a signed notice; a client switched off for an hour gets its held messages on reconnecting, with no duplicates |
 | **M7** | Private groups and emergencies, including live voice from an admin | All of sections 6 and 7 pass, including an emergency text with the phone switched off; one press sends the text and a voice message to every emergency channel in the cluster, and alerts every admin; a revoked person loses voice and channels but can still text admins; a normal user can't talk live, even with modified firmware |
 | **A2** | **App, stage 2:** everything on the "Add" list | Each feature is checked side by side with the current MeshCore app |
-| **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use on solar power with logs reviewed; ordinary MeshCore users can text HopCell users normally; no complaints from the MeshCore network |
+| **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use on solar power with logs reviewed; ordinary MeshCore users can text Winternet users normally; no complaints from the MeshCore network |
 | **M9** | After version 1: iPhone app, standalone handheld, long-range voice messages (section 10), Operators, tower probation and promotion | Voice messages arrive within 15 s on 95% of 4-tower routes; Operator can't act outside their tower |
 
 M0, M0b, M1e and A1 can run in parallel. The rest of M1 follows M0b. **A1 needs no new hardware**, only an ordinary MeshCore radio. **Don't order parts for more than a test set until M1a to M1f are finished.**
@@ -769,7 +771,7 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 4. **Regulatory check.** What do custom firmware, higher-gain antennas and two transmitters in one box need in Canada? Also ask which rule covers MeshCore's setup: its fixed 62.5 kHz channel is neither hopping nor 500 kHz wide, so it matches neither column in 3.1. HopCell clients would be transmitting that way too.
 5. **Can MeshCore, HaLow and Bluetooth share one ESP32-S3?** The MeshCore and HaLow software are open source (MIT and Apache 2.0), but come from different build systems, and Bluetooth voice adds load. M1b and M1d decide.
 6. **How long will the pocket radio's battery last?** Bluetooth and HaLow must stay connected, but recorded voice lets HaLow sleep between messages. Measure in M3.
-7. **Is one key for MeshCore and HopCell safe?** Have it reviewed before M4 finishes.
+7. **Is one key for MeshCore and Winternet safe?** Have it reviewed before M4 finishes.
 8. **How will MeshCore updates be followed?** Clients and towers must stay compatible as that network changes. Offer the HaLow bridge to the MeshCore project, so HopCell doesn't have to maintain its own copy.
 9. **Will the local MeshCore community want this?** Ask before adding towers or changing repeaters. Also talk to MeshCore Open's authors about sharing improvements.
 10. **Can Codec2 go in an iPhone app?** Its LGPL 2.1 licence sets conditions that are harder to meet in Apple's store. Android is simpler. Check before starting the iPhone version.

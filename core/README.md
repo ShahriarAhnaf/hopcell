@@ -1,6 +1,6 @@
 # HopCell core
 
-The part of HopCell that decides who gets on the network. It is plain C++17 with no radio code, so the same files run on a PC and on an ESP32-S3. All cryptography comes from [libsodium](https://libsodium.org).
+The part of HopCell that decides who gets on the network, Winternet. It is plain C++17 with no radio code, so the same files run on a PC and on an ESP32-S3. All cryptography comes from [libsodium](https://libsodium.org).
 
 | File | What it does |
 |---|---|
