@@ -20,6 +20,7 @@ def edit(name, *changes):
 
 
 shutil.copytree(here / "lib/hopcell", app / "lib/hopcell", dirs_exist_ok=True)
+shutil.copytree(here / "test/hopcell", app / "test/hopcell", dirs_exist_ok=True)
 (app / "android/app/src/main/hopcell").mkdir(exist_ok=True)
 shutil.copy(here / "android/CMakeLists.txt", app / "android/app/src/main/hopcell/CMakeLists.txt")
 
