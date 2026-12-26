@@ -25,7 +25,7 @@ jobs:
           test "$(unzip -l files/app/hopcell.apk | grep -cE 'lib/arm64-v8a/(libopus|libflutter|libapp)\.so')" = 3
           find files -type f -exec mv -n {} . \;
           rm -rf files message.txt
-          sha256sum hopcell* meshcore* 2>/dev/null > checksums.txt
+          find . -maxdepth 1 -type f ! -name notes.md -printf "%f\n" | sort | xargs sha256sum > sums; mv sums checksums.txt
           ls -la
           extra=""; case "$GITHUB_REF_NAME" in test*) extra="--prerelease" ;; esac
           files=$(ls | grep -v notes.md)
