@@ -33,7 +33,7 @@ People can carry any of three companions, and all of them can text each other:
 - **[Specification](SPEC.md):** the full design, test plan and open questions
 - **[Core code](core/):** all the rules, with tests
 - **[Firmware](firmware/halow/):** for towers and radios, only on hardware certified in Canada
-- **[App](app/):** for Android, built on MeshCore Open
+- **[App](app/):** for Android, with its own design. Its radio code comes from MeshCore Open
 - **[Simulations](sims/):** the scripts behind the reach and capacity estimates
 
 HopCell and Winternet are not affiliated with the MeshCore project.

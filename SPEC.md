@@ -473,7 +473,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 
 **Connection:** the pocket radio speaks MeshCore's standard app protocol over Bluetooth for text and settings. Voice uses a separate Bluetooth service that other apps ignore. That is why ordinary MeshCore apps also work with it. Only one app can be connected at a time.
 
-**Main tabs:** Chats, Contacts, Channels, **Talk**, Map, Tools and Settings. Someone who knows the MeshCore app should feel at home.
+**Main tabs:** Chats (people and groups together), **Talk**, Map and Radio. The top of the app always shows the signal bars, whether the radio is registered, and whether HaLow and LoRa are each connected. The layout, colours and icon are HopCell's own.
 
 **Matching features**
 
