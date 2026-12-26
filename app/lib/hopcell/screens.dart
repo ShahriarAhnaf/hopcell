@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -25,15 +24,13 @@ void _say(BuildContext c, String s) {
 class _Live extends StatelessWidget {
   final String title;
   final List<Widget> Function(BuildContext context) children;
-  final Widget? button;
   final List<Widget>? actions;
-  const _Live({required this.title, required this.children, this.button, this.actions});
+  const _Live({required this.title, required this.children, this.actions});
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _link,
     builder: (context, _) => Scaffold(
       appBar: AppBar(title: Text(title), actions: actions),
-      floatingActionButton: button,
       body: SafeArea(child: ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 96), children: children(context))),
     ),
   );
@@ -486,14 +483,14 @@ class ReadyScreen extends StatelessWidget {
   const ReadyScreen({super.key});
 
   Future<void> _edit(BuildContext context, ReadyMessage m) async {
-    final places = <String>[
+    final places = <String>{
       'Public',
       for (final c in _link.connector.channels)
         if (c.index >= firstGroup && c.name.isNotEmpty) c.name,
       for (final c in _link.connector.contacts) _link.people.containsKey(keyHex(c.publicKey)) ? c.name : 'mesh ${c.name}',
       for (final c in _link.connector.channels)
         if (c.index < winternetPublic && c.name.isNotEmpty) 'mesh ${c.name}',
-    ].toSet().toList();
+    }.toList();
     var to = m.type == 0 ? 'Public' : m.target;
     if (!places.contains(to)) places.add(to);
     final text = TextEditingController(text: m.text);

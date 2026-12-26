@@ -94,14 +94,15 @@ jobs:
   admin:
     strategy:
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        os: [ubuntu-latest, windows-latest]
+      fail-fast: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y libsodium-dev
-          cmake -S core -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake -S core -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXE_LINKER_FLAGS="-static -s"
           cmake --build build --parallel --target hopcell_admin
           mkdir out && cp build/hopcell_admin out/hopcell_admin-linux-x64
       - if: runner.os == 'Windows'
