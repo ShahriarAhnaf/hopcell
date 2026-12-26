@@ -19,6 +19,10 @@ struct ExchangeKey {  // X25519, used once per join
   static ExchangeKey generate();
 };
 
+// The X25519 form of a signing key, so a message can be locked to someone who is offline.
+std::optional<PublicKey> exchange_key_of(const PublicKey& signing_key);
+ExchangeKey exchange_key_of(const SigningKey& key);
+
 // `domain` keeps a signature made for one purpose from being accepted for another.
 Signature sign(const SigningKey& key, const char* domain, const Bytes& body);
 bool verify(const PublicKey& key, const char* domain, const Bytes& body, const Signature& sig);

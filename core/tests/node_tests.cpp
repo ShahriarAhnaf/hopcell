@@ -1,6 +1,10 @@
 // Runs the tower and radio programs against each other, through a pretend network and flash.
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
+#include <iterator>
 
 #include "hopcell/node.h"
 
@@ -324,7 +328,292 @@ static void setup_is_for_this_tower_only() {
   CHECK(!f.data.count("pass"));
 }
 
-int main() {
+// A tower with several people, all joined.
+struct Town {
+  struct Member { Flash flash; Lines says; HardwareId hw{}; std::unique_ptr<RadioNode> radio; std::string name; };
+  World w;
+  std::map<std::string, Member> people;
+
+  explicit Town(std::vector<std::string> names) {
+    w.air.nodes.erase("radio");
+    for (const auto& n : names) add(n);
+    w.air.run(5);
+    for (auto& p : people) p.second.says.all.clear();
+  }
+  RadioNode& boot(const std::string& n) {
+    Member& m = people[n];
+    m.radio = std::make_unique<RadioNode>(m.flash, m.hw, canada::halow_radios[0], "all", w.air.from(n), m.says.print());
+    w.air.nodes[n] = m.radio.get();
+    m.radio->start();
+    m.radio->command("time " + std::to_string(w.time()));
+    return *m.radio;
+  }
+  Id tag(const std::string& n) { return hardware_tag(w.secret, people[n].hw); }
+  void add(const std::string& n) {
+    Member& m = people[n];
+    m.name = n.substr(0, n.find('#'));
+    random_bytes(m.hw.data(), m.hw.size());
+    auto& r = boot(n);
+    r.command("label " + label);
+    r.command("owner " + to_hex(w.owner.owner.data(), 32));
+    r.command("name " + m.name);
+    // Saves the key directly. asks_then_joins covers asking for one.
+    m.flash.data["pass"] = issue(w.owner, r.key(), tag(n), Grant{Role::client, Level::user, m.name, 2, 365}, w.time())->encode();
+    boot(n);
+    w.air.run(2);
+  }
+  RadioNode& operator[](const std::string& n) { return *people[n].radio; }
+  Lines& says(const std::string& n) { return people[n].says; }
+  int count(const std::string& n, const std::string& part) {
+    int c = 0;
+    for (const auto& l : people[n].says.all) c += l.find(part) != std::string::npos;
+    return c;
+  }
+  void away(const std::string& n) { w.air.nodes.erase(n); }
+  void back(const std::string& n) { w.air.nodes[n] = people[n].radio.get(); }
+};
+
+static void private_texts() {
+  Town t({"Ana", "Ben", "Cam"});
+  CHECK(t.w.tower->connected() == 3);
+  t.w.air.seen.clear();
+  t["Ana"].command("text ben: Meet at noon: bridge");
+  t.w.air.run(5);
+  CHECK(t.count("Ben", "[Private] Ana: Meet at noon: bridge") == 1);
+  CHECK(t.count("Ana", "Sent to Ben.") == 1 && t.count("Ana", "Delivered to Ben.") == 1);
+  CHECK(!t.says("Cam").has("Meet") && !t.w.tower_says.has("Meet"));
+  CHECK(t.w.tower->waiting() == 0);
+  t.w.air.run(60);
+  CHECK(t.count("Ben", "Meet") == 1);
+}
+
+static void public_texts() {
+  Town t({"Ana", "Ben", "Cam"});
+  t["Ana"].command("public Hello all");
+  t.w.air.run(5);
+  for (const char* n : {"Ben", "Cam"}) CHECK(t.count(n, "[Public - not private] Ana: Hello all") == 1);
+  CHECK(t.count("Ana", "Hello") == 0 && t.count("Ana", "Sent to everyone") == 1);
+  t.away("Cam");
+  t.w.air.run(60);
+  t["Ana"].command("public Second");
+  t.w.air.run(60);
+  t.back("Cam");
+  t.w.air.run(60);
+  CHECK(t.count("Ben", "Second") == 1 && t.count("Cam", "Second") == 0 && t.w.tower->waiting() == 0);
+}
+
+static void texts_are_held() {
+  Town t({"Ana", "Ben"});
+  t.away("Ben");
+  t.w.air.run(60);
+  for (int i = 0; i < 6; i++) t["Ana"].command("text Ben: number " + std::to_string(i));
+  t.w.air.run(600);
+  CHECK(t.count("Ana", "Ben is away") == 6 && t.w.tower->waiting() == 6 && t.count("Ana", "Delivered") == 0);
+  t.back("Ben");
+  t.w.air.run(60);
+  CHECK(t.count("Ben", "[Private]") == 6 && t.count("Ana", "Delivered to Ben.") == 6 && t.w.tower->waiting() == 0);
+  int last = -1;
+  bool in_order = true;
+  for (const auto& l : t.says("Ben").all)
+    if (const auto at = l.find("number "); at != std::string::npos) { in_order = in_order && l[at + 7] - '0' == last + 1; last = l[at + 7] - '0'; }
+  CHECK(in_order && last == 5);
+  CHECK(t.says("Ben").has("minutes ago"));
+
+  // Never collected: dropped after a day, and the sender is told.
+  t.away("Ben");
+  t.w.air.run(60);
+  t["Ana"].command("text Ben: too late");
+  t.w.air.run(24 * 3600 + 60);
+  CHECK(t.w.tower->waiting() == 0 && t.count("Ana", "Not confirmed: your message to Ben") == 1);
+}
+
+static void texts_wait_for_a_tower() {
+  Town t({"Ana", "Ben"});
+  t.away("tower");
+  t.w.air.run(60);
+  t["Ana"].command("text Ben: later");
+  t["Ana"].command("public nobody hears");
+  CHECK(t.count("Ana", "NO TOWER") >= 2);
+  t.w.air.run(100);
+  t.w.air.nodes["tower"] = t.w.tower.get();
+  t.w.air.run(200);
+  CHECK(t.count("Ben", "later") == 1 && t.count("Ben", "nobody hears") == 0 && t.count("Ana", "Delivered to Ben.") == 1);
+}
+
+static void texts_survive_lost_packets() {
+  Town t({"Ana", "Ben"});
+  uint32_t n = 7;
+  t.w.air.lose = [&n](const Air::Item&) { return ((n = n * 1103515245 + 12345) >> 16) % 3 == 0; };
+  for (int i = 0; i < 8; i++) {
+    t["Ana"].command("text Ben: a" + std::to_string(i));
+    t["Ben"].command("text Ana: b" + std::to_string(i));
+    t.w.air.run(20);
+  }
+  t.w.air.run(300);
+  for (int i = 0; i < 8; i++) CHECK(t.count("Ben", ": a" + std::to_string(i)) == 1 && t.count("Ana", ": b" + std::to_string(i)) == 1);
+  CHECK(t.count("Ana", "Delivered") == 8 && t.count("Ben", "Delivered") == 8 && t.w.tower->waiting() == 0);
+}
+
+static void banned_people_cant_text() {
+  Town t({"Ana", "Ben", "Cam"});
+  t.away("Cam");
+  t.w.air.run(60);
+  t["Ben"].command("text Cam: from Ben");
+  t["Ana"].command("text Cam: from Ana");
+  t.w.air.run(5);
+  CHECK(t.w.tower->waiting() == 2);
+  const auto n = make_notice(t.w.owner, Action::ban, permanent_id(t["Ben"].key()), t.tag("Ben"), "test", 1, t.w.time());
+  t.w.tower->command("notice " + to_hex(n->encode()));
+  CHECK(t.w.tower->waiting() == 1);
+  t["Ben"].command("text Ana: still here");
+  t.w.air.run(200);
+  t["Ana"].command("text Ben: hello?");
+  t.back("Cam");
+  t.w.air.run(200);
+  CHECK(!t.says("Ana").has("still here") && !t.says("Ben").has("hello?"));
+  CHECK(t.count("Ana", "Not sent") == 1);
+  CHECK(t.count("Cam", "from Ana") == 1 && t.count("Cam", "from Ben") == 0);
+}
+
+static void banned_tower_serves_nobody() {
+  Town t({"Ana", "Ben"});
+  t.away("Ben");
+  t.w.air.run(60);
+  t["Ana"].command("text Ben: hi");
+  t.w.air.run(3);
+  CHECK(t.w.tower->connected() == 1 && t.w.tower->waiting() == 1);
+  const auto n = make_notice(t.w.owner, Action::ban, permanent_id(t.w.tower->key()), hardware_tag(t.w.secret, t.w.tower_hw), "stolen", 1, t.w.time());
+  t.w.tower->command("notice " + to_hex(n->encode()));
+  t.back("Ben");
+  t.w.air.run(200);
+  CHECK(t.w.tower->connected() == 0 && t.w.tower->waiting() == 0 && !t.says("Ben").has("hi"));
+}
+
+static void names_and_limits() {
+  Town t({"Ana", "Ben", "Ben#2"});
+  t["Ana"].command("text Ben: which one");
+  CHECK(t.count("Ana", "More than one person") == 1);
+  t["Ana"].command("text " + request_code(t["Ben#2"].key()) + ": you");
+  t.w.air.run(5);
+  CHECK(t.count("Ben#2", ": you") == 1 && t.count("Ben", ": you") == 0);
+  for (const char* bad : {"text", "text Ben", "text Ben:", "text Ben:   ", "text Zed: hi", "public"}) t["Ana"].command(bad);
+  t["Ana"].command("public " + std::string(134, 'x'));
+  CHECK(t.count("Ana", "1 to 133") == 2 && t.count("Ana", "Nobody by that name") == 1);
+  t["Ana"].command("public " + std::string(133, 'y'));
+  t["Ana"].command("public bad\x1b[2Jend");
+  t.w.air.run(5);
+  CHECK(t.count("Ben", std::string(133, 'y')) == 1 && t.count("Ben", "bad?[2Jend") == 1);
+
+  // Too many at once are slowed down, not lost.
+  t.w.air.run(60);
+  for (int i = 0; i < 20; i++) t["Ana"].command("public n" + std::to_string(i) + ".");
+  t.w.air.run(20);
+  CHECK(t.count("Ben", ".") <= 12 && t.says("Ana").has("tower is busy"));
+  t.w.air.run(200);
+  int got = 0;
+  for (int i = 0; i < 20; i++) got += t.count("Ben", ": n" + std::to_string(i) + ".") == 1;
+  CHECK(got == 20);
+}
+
+static void messages_cant_be_changed_or_faked() {
+  const SigningKey a = SigningKey::generate(), b = SigningKey::generate(), c = SigningKey::generate();
+  Pass pa, pc;
+  pa.key = a.pub;
+  pc.key = c.pub;
+  const Envelope sent = *private_text(a, b.pub, "secret words", today);
+  const Bytes wire = sent.encode();
+  CHECK(wire.size() == Envelope::header_size + 32 + 16 + 64 + 12);
+  Opened o;
+  CHECK(open_message(*Envelope::decode(wire), b, pa, today, o) == Read::ok && o.text == "secret words");
+  CHECK(std::search(wire.begin(), wire.end(), o.text.begin(), o.text.end()) == wire.end());
+  CHECK(open_message(sent, c, pa, today, o) == Read::not_for_me);
+  CHECK(open_message(sent, b, pc, today, o) == Read::wrong_sender);
+  CHECK(open_message(sent, b, pa, today + 24 * 3600, o) == Read::expired);
+  CHECK(open_message(sent, b, pa, today - 601, o) == Read::expired);
+  const Bytes open_wire = public_text(a, "hello", today)->encode();
+  for (const Bytes* w : {&wire, &open_wire})
+    for (size_t i = 0; i < w->size(); i++)
+      for (int bit = 0; bit < 8; bit++) {
+        Bytes x = *w;
+        x[i] ^= uint8_t(1 << bit);
+        const auto e = Envelope::decode(x);
+        const bool ok = e && open_message(*e, b, pa, today, o) == Read::ok;
+        CHECK(ok == (i == 3));  // only the relay count may change
+      }
+  // Ben can't pass Ana's text on to someone else as if she had written to them.
+  Envelope moved = sent;
+  moved.to = permanent_id(c.pub);
+  CHECK(open_message(moved, c, pa, today, o) != Read::ok);
+  // Cam can't write as Ana.
+  Envelope fake = *private_text(c, b.pub, "I am Ana", today);
+  fake.from = permanent_id(a.pub);
+  CHECK(open_message(fake, b, pa, today, o) != Read::ok);
+  Envelope fake_public = *public_text(c, "I am Ana", today);
+  fake_public.from = permanent_id(a.pub);
+  CHECK(open_message(fake_public, b, pa, today, o) != Read::ok);
+  for (int i = 0; i < 3000; i++) {
+    Bytes junk(size_t(i % 400));
+    random_bytes(junk.data(), junk.size());
+    if (junk.size() > 3) { junk[0] = 1; junk[1] = i % 2 ? 1 : 4; junk[2] = i % 3 ? 1 : 0; }
+    if (const auto e = Envelope::decode(junk)) open_message(*e, b, pa, today, o);
+  }
+}
+
+// A member with changed firmware, sending whatever it likes over a real connection.
+static void hostile_member() {
+  Town t({"Ana", "Ben"});
+  World& w = t.w;
+  Radio r;
+  r.owner = w.owner.owner;
+  r.key = SigningKey::generate();
+  r.hardware = {7, 7, 7, 7, 7, 7};
+  r.credential = issue(w.owner, r.key.pub, hardware_tag(w.secret, r.hardware), Grant{Role::client, Level::user, "Eve", 9, 365}, w.time());
+  std::vector<Bytes> back;
+  RadioJoin j(r);
+  auto put = [&](Packet type, const Bytes& body) { Bytes b{uint8_t(type)}; b.insert(b.end(), body.begin(), body.end()); w.tower->receive("eve", b); };
+  auto take = [&] { Bytes b; for (auto& i : w.air.queue) if (i.to == "eve") b = Bytes(i.data.begin() + 1, i.data.end()); w.air.queue.clear(); return b; };
+  put(Packet::hello, j.hello());
+  Bytes proof;
+  CHECK(j.on_reply(take(), w.time(), proof) == Result::ok);
+  put(Packet::proof, proof);
+  CHECK(j.on_answer(take(), w.time()) == Result::ok);
+  Link link(*j.session());
+  auto say = [&](Inside kind, const Bytes& body) { Bytes b{uint8_t(kind)}; b.insert(b.end(), body.begin(), body.end()); w.tower->receive("eve", link.pack(b)); };
+
+  // Writing as Ana, an old message, and one to a stranger.
+  Envelope e = *public_text(r.key, "I am Ana", w.time());
+  e.from = permanent_id(t["Ana"].key());
+  say(Inside::text, e.encode());
+  say(Inside::text, public_text(r.key, "old", w.time() - 25 * 3600)->encode());
+  say(Inside::text, private_text(r.key, SigningKey::generate().pub, "who", w.time())->encode());
+  CHECK(w.tower->waiting() == 0);
+  // Making Ben's messages disappear.
+  t.away("Ben");
+  w.air.run(46);
+  t["Ana"].command("text Ben: keep me");
+  w.air.run(1);
+  const size_t held = w.tower->waiting();
+  CHECK(held == 1);
+  for (const auto& i : w.air.seen) say(Inside::received, i.data);
+  for (int i = 0; i < 3000; i++) {
+    Bytes junk(size_t(i % 600));
+    random_bytes(junk.data(), junk.size());
+    say(Inside(i % 8), junk);
+  }
+  CHECK(w.tower->waiting() == held);
+  // Filling the tower: Ana's message must stay.
+  for (int i = 0; i < 500; i++) {
+    say(Inside::text, private_text(r.key, t["Ben"].key(), "spam", w.time())->encode());
+    if (i % 5 == 0) { w.air.seconds += 1; w.tower->tick(w.air.seconds); }
+  }
+  CHECK(w.tower->waiting() <= held + TowerNode::max_waiting_each);
+  w.air.queue.clear();
+  t.back("Ben");
+  w.air.run(90);
+  CHECK(t.count("Ben", "keep me") == 1);
+}
+
+int main(int argc, char** argv) {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"asks for access, then joins and stays", asks_then_joins},
@@ -339,11 +628,27 @@ int main() {
       {"strangers can't disturb a connection", strangers_cant_disturb},
       {"repeated packets are dropped", repeated_packets_are_dropped},
       {"an expired key is dropped", expired_key_is_dropped},
+      {"private texts", private_texts},
+      {"public texts", public_texts},
+      {"texts are held for someone who is away", texts_are_held},
+      {"texts wait for a tower", texts_wait_for_a_tower},
+      {"texts survive lost packets", texts_survive_lost_packets},
+      {"banned people can't text", banned_people_cant_text},
+      {"a banned tower serves nobody", banned_tower_serves_nobody},
+      {"names and limits", names_and_limits},
+      {"messages can't be changed or faked", messages_cant_be_changed_or_faked},
+      {"a hostile member", hostile_member},
       {"setup is for this tower only", setup_is_for_this_tower_only}};
-  for (auto& t : tests) {
+  // "hopcell_node_tests 0 4" runs a quarter of them, so they can be run side by side.
+  const size_t part = argc > 2 ? size_t(std::atoi(argv[1])) : 0, parts = argc > 2 ? size_t(std::atoi(argv[2])) : 1;
+  for (size_t i = part; i < std::size(tests); i += parts) {
+    auto& t = tests[i];
     const int before = failures;
+    const auto began = std::chrono::steady_clock::now();
     t.run();
-    std::printf("%s  %s\n", failures == before ? "ok  " : "FAIL", t.name);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
+    std::printf("%s  %s (%lld ms)\n", failures == before ? "ok  " : "FAIL", t.name, static_cast<long long>(ms));
+    std::fflush(stdout);
   }
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;

@@ -2,11 +2,13 @@
 // packets and text out. The firmware connects them to HaLow, flash and USB. Tests connect them to
 // each other.
 #pragma once
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include "hopcell/canada.h"
 #include "hopcell/join.h"
+#include "hopcell/message.h"
 
 namespace hopcell {
 
@@ -22,6 +24,10 @@ using Send = std::function<void(const Peer& to, const Bytes& packet)>;
 using Print = std::function<void(const std::string& line)>;
 
 enum class Packet : uint8_t { hello = 1, reply = 2, proof = 3, answer = 4, data = 5 };
+
+// What travels inside an encrypted data packet. Empty means "are you there?".
+enum class Inside : uint8_t { text = 1, answer = 2, deliver = 3, received = 4, people = 5, person = 6 };
+enum class TextAnswer : uint8_t { sent = 0, holding = 1, slow_down = 2, refused = 3 };
 
 // Numbers every packet, so a packet sent twice or replayed is dropped.
 class Link {
@@ -82,11 +88,20 @@ class TowerNode : public Node {
   static constexpr uint32_t join_timeout = 10;
   static constexpr uint32_t silent_timeout = 45;
 
+  static constexpr size_t max_people = 64;    // remembered since the tower started
+  static constexpr size_t max_waiting = 96;   // private messages held
+  static constexpr size_t max_waiting_each = 24;
+  static constexpr size_t max_public = 16;
+  static constexpr uint32_t public_for = 30;  // seconds
+  static constexpr int texts_per_minute = 10;
+  static constexpr int receipts_per_minute = 60;
+
   using Node::Node;
   bool start() override;
   void receive(const Peer& from, const Bytes& packet) override;
   void tick(uint32_t seconds) override;
   size_t connected() const { return links_.size(); }
+  size_t waiting() const { return waiting_.size(); }
 
  protected:
   bool run(const std::string& word, const std::string& rest) override;
@@ -100,9 +115,26 @@ class TowerNode : public Node {
   bool load_notices();
   bool save_notices();
   void drop_disallowed();
+  struct Person { Credential credential; uint32_t seen = 0, minute = 0; int texts = 0, receipts = 0; };
+  struct Waiting { MessageId id; Id from, to; std::shared_ptr<const Bytes> packet; bool is_public; uint32_t until, next; };
+  using Links = std::map<Peer, Connected>;
+  Links::iterator link_of(const Id& person);
+  void send_inside(Links::iterator to, const Bytes& plain);
+  void remember(const Credential& c);
+  void forget(const Id& person);
+  bool still_allowed(const Id& person);
+  bool own_key_works();
+  void send_person(Links::iterator to, const Id& person);
+  void on_inside(Links::iterator from, const Bytes& plain);
+  std::optional<TextAnswer> take_text(const Credential& from, const Bytes& raw, MessageId& id);
+  void deliver();
+  std::map<Id, Person> people_;
+  Id checked_{};
+  std::deque<Waiting> waiting_;
+  std::deque<std::pair<Id, MessageId>> recent_;
   std::unique_ptr<Tower> tower_;
   std::map<Peer, Joining> joining_;
-  std::map<Peer, Connected> links_;
+  Links links_;
   Time newest_notice_ = 0;
 };
 
@@ -118,6 +150,9 @@ class RadioNode : public Node {
   void receive(const Peer& from, const Bytes& packet) override;
   void tick(uint32_t seconds) override;
   bool connected() const { return link_ != nullptr; }
+  static constexpr size_t max_outgoing = 24;
+  static constexpr uint32_t people_every = 600;
+  static constexpr size_t max_people = 64;
 
  protected:
   bool run(const std::string& word, const std::string& rest) override;
@@ -126,11 +161,24 @@ class RadioNode : public Node {
  private:
   void begin();
   void stop(uint32_t wait);
+  struct Outgoing { Envelope message; uint32_t next = 0; };
+  struct Unconfirmed { MessageId id; Id to; std::string name; Time until; };
+  void send_inside(const Bytes& plain);
+  void on_inside(const Bytes& plain);
+  void on_message(const Credential& from, const Envelope& e);
+  void send_waiting();
+  void ask_people();
+  bool queue(const Envelope& e);
+  void write_to(const std::string& who, const std::string& text);
+  std::map<Id, Credential> people_;
+  std::deque<Outgoing> outgoing_;
+  std::deque<Unconfirmed> unconfirmed_;
+  std::deque<std::pair<Id, MessageId>> recent_;
   Peer everyone_, tower_;
   Radio radio_;
   std::unique_ptr<RadioJoin> join_;
   std::unique_ptr<Link> link_;
-  uint32_t next_ = 0, heard_ = 0, last_check_ = 0;
+  uint32_t next_ = 0, heard_ = 0, last_check_ = 0, next_people_ = 0, show_people_until_ = 0;
 };
 
 std::string to_hex(const uint8_t* p, size_t n);

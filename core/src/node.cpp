@@ -84,6 +84,21 @@ static std::string printable(const std::string& s) {
   return out;
 }
 
+static bool same_name(const std::string& a, const std::string& b) {
+  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+    return std::toupper(static_cast<unsigned char>(x)) == std::toupper(static_cast<unsigned char>(y));
+  });
+}
+
+// True if it is new. Remembers the last `keep`.
+static bool first_time(std::deque<std::pair<Id, MessageId>>& seen, const Envelope& e, size_t keep) {
+  const std::pair<Id, MessageId> key{e.from, e.id};
+  if (std::find(seen.begin(), seen.end(), key) != seen.end()) return false;
+  seen.push_back(key);
+  if (seen.size() > keep) seen.pop_front();
+  return true;
+}
+
 Bytes Link::pack(const Bytes& plain) {
   if (sent_ == UINT32_MAX) return {};
   Writer w;
@@ -251,6 +266,7 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
           l = l->first == from || l->second.link.session().peer.pass.key == who.key ? links_.erase(l) : std::next(l);
         if (links_.size() >= max_connected) { print_("Tower is full."); return; }
         links_.emplace(from, Connected{Link(*j->session()), seconds_});
+        remember(j->session()->peer);
         print_("joined: " + printable(who.name));
       } else if (r == Result::request_pending) {
         print_("A radio is asking for access. Type: requests");
@@ -264,9 +280,8 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
       const auto plain = it->second.link.unpack(p);
       if (!plain) return;
       it->second.heard = seconds_;
-      // Voice and text come later. For now a radio only checks that its tower is there.
-      const Bytes back = plain->empty() ? it->second.link.pack({}) : Bytes{};
-      if (!back.empty()) send_(from, back);
+      if (plain->empty()) send_inside(it, {});
+      else on_inside(it, *plain);
       return;
     }
     default: return;
@@ -277,16 +292,190 @@ void TowerNode::tick(uint32_t seconds) {
   seconds_ = seconds;
   for (auto i = joining_.begin(); i != joining_.end();) i = seconds - i->second.since > join_timeout ? joining_.erase(i) : std::next(i);
   for (auto i = links_.begin(); i != links_.end();) i = seconds - i->second.heard > silent_timeout ? links_.erase(i) : std::next(i);
-  if (tower_) drop_disallowed();
+  if (tower_ && !people_.empty() && own_key_works()) {
+    auto next = people_.upper_bound(checked_);
+    if (next == people_.end()) next = people_.begin();
+    checked_ = next->first;
+    if (!still_allowed(checked_)) forget(checked_);
+  }
+  deliver();
 }
 
+// Checking a key means checking signatures, which is slow on a small chip. So everyone is checked
+// when a notice arrives, and otherwise one person a second, in turn, to catch keys that expire.
 void TowerNode::drop_disallowed() {
-  const bool tower_ok = tower_->notices.check(tower_->credential, now()) == Result::ok;
+  if (!own_key_works()) return;
+  std::vector<Id> all;
+  for (const auto& p : people_) all.push_back(p.first);
+  for (const Id& p : all)
+    if (!still_allowed(p)) forget(p);
+}
+
+// A tower whose own key was removed or has expired serves nobody.
+bool TowerNode::own_key_works() {
+  if (tower_->notices.check(tower_->credential, now()) == Result::ok) return true;
+  if (!links_.empty()) print_("This tower's own key no longer works. Disconnected everyone.");
+  links_.clear();
+  waiting_.clear();
+  people_.clear();
+  return false;
+}
+
+bool TowerNode::still_allowed(const Id& person) {
+  return tower_->notices.check(people_.at(person).credential, now()) == Result::ok;
+}
+
+void TowerNode::forget(const Id& gone) {
   for (auto i = links_.begin(); i != links_.end();) {
-    const Result r = tower_->notices.check(i->second.link.session().peer, now());
-    if (tower_ok && r == Result::ok) { ++i; continue; }
-    print_("disconnected: " + printable(i->second.link.session().peer.pass.name));
+    const Pass& p = i->second.link.session().peer.pass;
+    if (p.id() != gone) { ++i; continue; }
+    print_("Disconnected " + printable(p.name) + ". Their key no longer works.");
     i = links_.erase(i);
+  }
+  waiting_.erase(std::remove_if(waiting_.begin(), waiting_.end(), [&](const Waiting& w) { return w.from == gone || w.to == gone; }), waiting_.end());
+  people_.erase(gone);
+}
+
+// --- Tower: texts ---
+
+TowerNode::Links::iterator TowerNode::link_of(const Id& person) {
+  return std::find_if(links_.begin(), links_.end(), [&](const auto& l) { return l.second.link.session().peer.pass.id() == person; });
+}
+
+void TowerNode::send_inside(Links::iterator to, const Bytes& plain) {
+  const Bytes p = to->second.link.pack(plain);
+  if (!p.empty()) send_(to->first, p);
+}
+
+void TowerNode::remember(const Credential& c) {
+  const Id id = c.pass.id();
+  auto i = people_.find(id);
+  if (i == people_.end()) {
+    if (people_.size() >= max_people) {
+      // Forget whoever has been gone the longest. Fewer can be connected than remembered.
+      auto oldest = people_.end();
+      for (auto p = people_.begin(); p != people_.end(); ++p)
+        if (link_of(p->first) == links_.end() && (oldest == people_.end() || p->second.seen < oldest->second.seen)) oldest = p;
+      const Id gone = oldest->first;
+      waiting_.erase(std::remove_if(waiting_.begin(), waiting_.end(), [&](const Waiting& w) { return w.to == gone; }), waiting_.end());
+      people_.erase(oldest);
+    }
+    i = people_.emplace(id, Person{}).first;
+  }
+  const bool news = i->second.credential.pass.key != c.pass.key;
+  i->second.credential = c;
+  i->second.seen = seconds_;
+  // Tell everyone who is here. A radio that has just joined asks for the whole list itself.
+  if (news)
+    for (auto l = links_.begin(); l != links_.end(); ++l)
+      if (l->second.link.session().peer.pass.key != c.pass.key) send_person(l, id);
+}
+
+void TowerNode::send_person(Links::iterator to, const Id& person) {
+  Writer w;
+  w.u8(uint8_t(Inside::person));
+  w.u8(link_of(person) != links_.end());
+  w.blob(people_.at(person).credential.encode());
+  send_inside(to, w.out);
+}
+
+std::optional<TextAnswer> TowerNode::take_text(const Credential& from, const Bytes& raw, MessageId& id) {
+  auto e = Envelope::decode(raw);
+  if (!e) return std::nullopt;
+  id = e->id;
+  if (e->from != from.pass.id() || e->to == e->from) return TextAnswer::refused;
+  const Time left = e->time_left(now());
+  if (!left || !e->relays_left) return TextAnswer::refused;
+  const auto to = people_.find(e->to);
+  if (!e->is_public() && to == people_.end()) return TextAnswer::refused;
+  const TextAnswer good = e->is_public() || link_of(e->to) != links_.end() ? TextAnswer::sent : TextAnswer::holding;
+  // The answer may have been lost, so the same message can come again.
+  if (std::find(recent_.begin(), recent_.end(), std::make_pair(e->from, e->id)) != recent_.end()) return good;
+
+  Person& who = people_.at(e->from);
+  who.seen = seconds_;
+  if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.receipts = 0; }
+  int& used = e->kind == Kind::receipt ? who.receipts : who.texts;
+  if (used >= (e->kind == Kind::receipt ? receipts_per_minute : texts_per_minute)) return TextAnswer::slow_down;
+
+  std::vector<Id> receivers;
+  if (e->is_public()) {
+    std::vector<const Bytes*> live;
+    for (const auto& w : waiting_)
+      if (w.is_public && std::find(live.begin(), live.end(), w.packet.get()) == live.end()) live.push_back(w.packet.get());
+    if (live.size() >= max_public) return TextAnswer::slow_down;
+    for (const auto& l : links_) {
+      const Id person = l.second.link.session().peer.pass.id();
+      if (person != e->from) receivers.push_back(person);
+    }
+  } else {
+    size_t all = 0, mine = 0;
+    for (const auto& w : waiting_)
+      if (!w.is_public) { all++; mine += w.from == e->from; }
+    if (mine >= max_waiting_each) return TextAnswer::slow_down;
+    if (all >= max_waiting)
+      waiting_.erase(std::find_if(waiting_.begin(), waiting_.end(), [](const Waiting& w) { return !w.is_public; }));
+    receivers.push_back(e->to);
+  }
+  used++;
+  first_time(recent_, *e, 512);
+  e->relays_left--;
+  Writer w;
+  w.u8(uint8_t(Inside::deliver));
+  w.blob(from.encode());
+  w.raw(e->encode());
+  const auto shared = std::make_shared<const Bytes>(std::move(w.out));
+  const uint32_t until = seconds_ + (e->is_public() ? std::min<uint32_t>(left, public_for) : left);
+  for (const Id& r : receivers) waiting_.push_back({e->id, e->from, r, shared, e->is_public(), until, seconds_});
+  return good;
+}
+
+void TowerNode::on_inside(Links::iterator from, const Bytes& plain) {
+  const Credential peer = from->second.link.session().peer;
+  const Id me = peer.pass.id();
+  Reader r(plain);
+  switch (Inside(r.u8())) {
+    case Inside::text: {
+      MessageId id{};
+      const auto answer = take_text(peer, r.rest(), id);
+      if (!answer) return;
+      Writer w;
+      w.u8(uint8_t(Inside::answer));
+      w.arr(id);
+      w.u8(uint8_t(*answer));
+      send_inside(from, w.out);
+      deliver();
+      return;
+    }
+    case Inside::received: {
+      const Id sender = r.arr<16>();
+      const MessageId id = r.arr<8>();
+      if (!r.done()) return;
+      waiting_.erase(std::remove_if(waiting_.begin(), waiting_.end(), [&](const Waiting& w) { return w.to == me && w.from == sender && w.id == id; }), waiting_.end());
+      deliver();
+      return;
+    }
+    case Inside::people:
+      if (!r.done()) return;
+      for (const auto& p : people_)
+        if (p.first != me) send_person(from, p.first);
+      return;
+    default: return;
+  }
+}
+
+void TowerNode::deliver() {
+  waiting_.erase(std::remove_if(waiting_.begin(), waiting_.end(), [&](const Waiting& w) { return seconds_ >= w.until; }), waiting_.end());
+  // A few at a time for each person, oldest first. Repeated until their radio says it has them.
+  std::map<Id, int> sent;
+  for (auto& w : waiting_) {
+    if (sent[w.to] >= 4) continue;
+    const auto l = link_of(w.to);
+    if (l == links_.end()) continue;
+    sent[w.to]++;
+    if (seconds_ < w.next) continue;
+    w.next = seconds_ + 3;
+    send_inside(l, *w.packet);
   }
 }
 
@@ -350,6 +539,7 @@ void TowerNode::status() {
   if (!tower_) return;
   print_("tower        " + printable(tower_->credential.pass.name) + ", " + name_of(tower_->notices.check(tower_->credential, now())));
   print_("connected    " + std::to_string(links_.size()));
+  print_("waiting      " + std::to_string(waiting_.size()) + " messages");
 }
 
 // --- Radio ---
@@ -388,10 +578,16 @@ void RadioNode::tick(uint32_t seconds) {
     if (seconds_ - heard_ > silent_timeout) { print_("Tower lost. NO TOWER."); stop(0); }
     else if (seconds_ - last_check_ >= check_every) {
       last_check_ = seconds_;
-      const Bytes p = link_->pack({});
-      if (p.empty()) stop(0); else send_(tower_, p);
+      send_inside({});
     }
   }
+  if (link_) ask_people();
+  if (link_) send_waiting();
+  unconfirmed_.erase(std::remove_if(unconfirmed_.begin(), unconfirmed_.end(), [&](const Unconfirmed& u) {
+    if (now() < u.until) return false;
+    print_("Not confirmed: your message to " + printable(u.name) + ".");
+    return true;
+  }), unconfirmed_.end());
   if (!link_ && seconds_ >= next_) begin();
 }
 
@@ -423,6 +619,9 @@ void RadioNode::receive(const Peer& from, const Bytes& p) {
         join_.reset();
         heard_ = last_check_ = seconds_;
         print_("Connected to " + printable(link_->session().peer.pass.name) + ".");
+        next_people_ = seconds_;
+        ask_people();
+        if (link_) send_waiting();
       } else {
         if (r == Result::request_pending) print_("Waiting for an admin. Your code is " + request_code(key_.pub));
         else print_(std::string("Not connected: ") + name_of(r));
@@ -432,10 +631,150 @@ void RadioNode::receive(const Peer& from, const Bytes& p) {
       }
       return;
     }
-    case Packet::data:
-      if (link_ && from == tower_ && link_->unpack(p)) heard_ = seconds_;
+    case Packet::data: {
+      if (!link_ || from != tower_) return;
+      const auto plain = link_->unpack(p);
+      if (!plain) return;
+      heard_ = seconds_;
+      if (!plain->empty()) on_inside(*plain);
       return;
+    }
     default: return;
+  }
+}
+
+// --- Radio: texts ---
+
+// Now and then, in case an announcement was lost.
+void RadioNode::ask_people() {
+  if (seconds_ < next_people_) return;
+  next_people_ = seconds_ + people_every;
+  send_inside({uint8_t(Inside::people)});
+}
+
+void RadioNode::send_inside(const Bytes& plain) {
+  const Bytes p = link_->pack(plain);
+  if (p.empty()) stop(0);
+  else send_(tower_, p);
+}
+
+bool RadioNode::queue(const Envelope& e) {
+  if (e.content.empty() || outgoing_.size() >= max_outgoing) return false;
+  outgoing_.push_back({e, seconds_});
+  if (link_) send_waiting();
+  return true;
+}
+
+void RadioNode::send_waiting() {
+  outgoing_.erase(std::remove_if(outgoing_.begin(), outgoing_.end(), [&](const Outgoing& o) { return o.message.time_left(now()) == 0; }), outgoing_.end());
+  int sent = 0;
+  for (auto& o : outgoing_) {
+    if (++sent > 4 || !link_) return;
+    if (seconds_ < o.next) continue;
+    o.next = seconds_ + 3;
+    Writer w;
+    w.u8(uint8_t(Inside::text));
+    w.raw(o.message.encode());
+    send_inside(w.out);
+  }
+}
+
+void RadioNode::on_inside(const Bytes& plain) {
+  Reader r(plain);
+  switch (Inside(r.u8())) {
+    case Inside::answer: {
+      const MessageId id = r.arr<8>();
+      const uint8_t answer = r.u8();
+      if (!r.done()) return;
+      const auto o = std::find_if(outgoing_.begin(), outgoing_.end(), [&](const Outgoing& x) { return x.message.id == id; });
+      if (o == outgoing_.end()) return;
+      const bool mine = o->message.kind == Kind::text, everyone_gets_it = o->message.is_public();
+      if (answer == uint8_t(TextAnswer::slow_down)) {
+        if (mine) print_("The tower is busy. Trying again in 15 seconds.");
+        o->next = seconds_ + 15;
+        return;
+      }
+      outgoing_.erase(o);
+      const auto u = std::find_if(unconfirmed_.begin(), unconfirmed_.end(), [&](const Unconfirmed& x) { return x.id == id; });
+      if (answer == uint8_t(TextAnswer::refused)) {
+        if (u != unconfirmed_.end()) unconfirmed_.erase(u);
+        if (mine) print_("Not sent. The tower doesn't know that person, or the message is too old.");
+      } else if (mine && everyone_gets_it) {
+        print_("Sent to everyone on this tower.");
+      } else if (u != unconfirmed_.end()) {
+        print_(answer == uint8_t(TextAnswer::holding) ? printable(u->name) + " is away. The tower will hold it for up to 24 hours." : "Sent to " + printable(u->name) + ".");
+      }
+      return;
+    }
+    case Inside::deliver: {
+      const auto c = Credential::decode(r.blob(Credential::max_size));
+      const auto e = Envelope::decode(r.rest());
+      if (!c || !e) return;
+      Writer w;
+      w.u8(uint8_t(Inside::received));
+      w.arr(e->from);
+      w.arr(e->id);
+      // Confirm it even if it turns out to be no good. Otherwise it would keep coming.
+      send_inside(w.out);
+      if (link_) on_message(*c, *e);
+      return;
+    }
+    case Inside::person: {
+      const bool online = r.u8() == 1;
+      const auto c = Credential::decode(r.blob(Credential::max_size));
+      // The tower can't invent people: each key is signed by the owner or an admin.
+      if (!r.done() || !c || c->pass.role != Role::client || c->pass.key == key_.pub || check_credential(*owner_, *c, now()) != Result::ok) return;
+      const Id id = c->pass.id();
+      const bool known = people_.count(id);
+      if (people_.size() >= max_people && !known) return;
+      people_[id] = *c;
+      if (!known || seconds_ < show_people_until_) print_("  " + printable(c->pass.name) + "  " + request_code(c->pass.key) + (online ? "  here" : "  away"));
+      return;
+    }
+    default: return;
+  }
+}
+
+void RadioNode::on_message(const Credential& from, const Envelope& e) {
+  if (from.pass.role != Role::client || check_credential(*owner_, from, now()) != Result::ok) return;
+  Opened m;
+  if (open_message(e, key_, from.pass, now(), m) != Read::ok) return;
+  if (!first_time(recent_, e, 256)) return;
+  if (e.kind == Kind::receipt) {
+    const auto u = std::find_if(unconfirmed_.begin(), unconfirmed_.end(), [&](const Unconfirmed& x) { return x.id == m.receipt_for && x.to == e.from; });
+    if (u == unconfirmed_.end()) return;
+    print_("Delivered to " + printable(u->name) + ".");
+    unconfirmed_.erase(u);
+    return;
+  }
+  if (people_.size() < max_people || people_.count(e.from)) people_[e.from] = from;
+  const Time age = now() > e.created ? (now() - e.created) / 60 : 0;
+  print_((e.is_public() ? "[Public - not private] " : "[Private] ") + printable(from.pass.name) + ": " + printable(m.text) +
+         (age >= 5 ? "  (sent " + std::to_string(age) + " minutes ago)" : ""));
+  if (!e.is_public()) queue(receipt_for(e, key_, from.pass.key, now()));
+}
+
+void RadioNode::write_to(const std::string& who, const std::string& text) {
+  const Credential* to = nullptr;
+  for (const auto& p : people_) {
+    if (request_code(p.second.pass.key) == who) { to = &p.second; break; }
+    if (!same_name(p.second.pass.name, who)) continue;
+    if (to) { print_("More than one person has that name. Use the code instead. Type: people"); return; }
+    to = &p.second;
+  }
+  if (!to) { print_("Nobody by that name. Type: people"); return; }
+  const auto e = private_text(key_, to->pass.key, text, now());
+  if (!e) { print_("A message is 1 to 133 characters. Accents and emoji count as more than one."); return; }
+  if (unconfirmed_.size() >= 64) {
+    print_("Not confirmed: your message to " + printable(unconfirmed_.front().name) + ".");
+    unconfirmed_.pop_front();
+  }
+  unconfirmed_.push_back({e->id, e->to, to->pass.name, now() + 24 * 3600});
+  if (!queue(*e)) {
+    unconfirmed_.pop_back();
+    print_("Not sent. Too many messages are waiting.");
+  } else if (!link_) {
+    print_("NO TOWER. It will be sent when one is in range.");
   }
 }
 
@@ -454,6 +793,26 @@ bool RadioNode::run(const std::string& word, const std::string& rest) {
     if (!save("name", Bytes(rest.begin(), rest.end()))) return true;
     radio_.name = rest;
     print_("Name saved.");
+  } else if (word == "people") {
+    if (!link_) { print_("NO TOWER"); return true; }
+    print_("People on this tower:");
+    show_people_until_ = seconds_ + 10;
+    next_people_ = seconds_;
+    ask_people();
+  } else if (word == "text" || word == "public") {
+    if (!now()) { print_("Set the time first."); return true; }
+    if (!radio_.credential) { print_("You need a network key first."); return true; }
+    if (word == "text") {
+      const size_t colon = rest.find(':');
+      const size_t start = colon == std::string::npos ? colon : rest.find_first_not_of(' ', colon + 1);
+      if (start == std::string::npos) { print_("Use: text <name>: <message>"); return true; }
+      write_to(rest.substr(0, colon), rest.substr(start));
+      return true;
+    }
+    const auto e = public_text(key_, rest, now());
+    if (!e) print_("A message is 1 to 133 characters. Accents and emoji count as more than one.");
+    else if (!link_) print_("NO TOWER. Public messages are not kept, so it was not sent.");
+    else if (!queue(*e)) print_("Not sent. Too many messages are waiting.");
   } else {
     return false;
   }
@@ -464,6 +823,7 @@ void RadioNode::status() {
   print_("name         " + (radio_.name.empty() ? "not set" : printable(radio_.name)));
   print_(std::string("network      ") + (owner_ ? to_hex(network_id(*owner_).data(), 16) : "not set"));
   print_(std::string("network key  ") + (radio_.credential ? "saved" : "none yet"));
+  print_("unconfirmed  " + std::to_string(unconfirmed_.size()) + " messages");
   print_(link_ ? "tower        " + printable(link_->session().peer.pass.name) : std::string("tower        NO TOWER"));
 }
 

@@ -29,6 +29,19 @@ ExchangeKey ExchangeKey::generate() {
   return k;
 }
 
+std::optional<PublicKey> exchange_key_of(const PublicKey& signing_key) {
+  PublicKey k{};
+  if (crypto_sign_ed25519_pk_to_curve25519(k.data(), signing_key.data()) != 0) return std::nullopt;
+  return k;
+}
+
+ExchangeKey exchange_key_of(const SigningKey& key) {
+  ExchangeKey k;
+  crypto_sign_ed25519_sk_to_curve25519(k.secret.data(), key.secret.data());
+  crypto_scalarmult_base(k.pub.data(), k.secret.data());
+  return k;
+}
+
 Signature sign(const SigningKey& key, const char* domain, const Bytes& body) {
   Signature s{};
   Bytes m = with_domain(domain, body);

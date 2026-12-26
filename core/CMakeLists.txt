@@ -11,7 +11,7 @@ if(SODIUM_DIR)  # the official Windows build of libsodium uses the static runtim
 endif()
 option(HOPCELL_SANITIZE "Build with address and undefined-behaviour checks" OFF)
 
-add_library(hopcell_core STATIC src/crypto.cpp src/pass.cpp src/notice.cpp src/join.cpp src/node.cpp)
+add_library(hopcell_core STATIC src/crypto.cpp src/pass.cpp src/notice.cpp src/join.cpp src/message.cpp src/node.cpp)
 target_include_directories(hopcell_core PUBLIC include)
 
 # Set SODIUM_DIR on Windows, to the folder that holds include/ and x64/.
