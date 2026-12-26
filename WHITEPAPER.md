@@ -116,9 +116,9 @@ As the battery drops, a tower gives up features in this order:
 | Battery | Still working | Switched off |
 | --- | --- | --- |
 | Above 40% | Everything | Nothing |
-| 40-15% | Text, private voice messages when the channel is quiet, emergencies | Public voice |
-| Below 15% | Holding messages, listening on LoRa for an emergency notice | HaLow, and so all voice |
-| Nearly empty | Nothing; held messages are saved | The whole tower, until recharged to 25% |
+| 40-25% | Text, private voice messages when the channel is quiet, emergencies | Public voice |
+| Below 25% | Holding messages, listening on LoRa for an emergency notice | HaLow, and so all voice |
+| Nearly empty (10% and less) | Nothing; held messages are saved | The whole tower, until recharged to 25% |
 
 When HaLow goes off, companions with LoRa switch to it and keep texting. HaLow-only companions lose their connection unless another HaLow tower is in range. When an admin declares an emergency, towers that hear the notice turn everything back on for up to 1 hour, unless nearly empty.
 
@@ -128,7 +128,7 @@ The sizes assume 1.1 hours of full sun a day, 60% panel efficiency, double the m
 
 ## What still has to be proven
 
-Nothing has been built or radio-tested yet. In a simulation without real terrain, HaLow reached 67-80% of clients at best, so a companion with both radios is recommended.
+The first code, for network keys and bans, is written and tested on a PC. No radios have been built or tested yet. In a simulation without real terrain, HaLow reached 67-80% of clients at best, so a companion with both radios is recommended.
 
 **Voice starts out local.** In the same simulation, only 2-6% of random pairs of clients could reach each other by voice with 100 towers, and a typical user could reach 3 to 5 people. That grows as more towers link up. Text reaches wherever MeshCore does.
 
@@ -148,7 +148,7 @@ Nothing has been built or radio-tested yet. In a simulation without real terrain
 
 ## Sources
 
-- [HopCell specification](SPEC.md), version 0.15, including its simulations and power estimates
+- [HopCell specification](SPEC.md), version 0.16, including its simulations and power estimates
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local), the rules for 902-928 MHz
 - [MeshCore bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md) and [OpenMANET voice](https://openmanet.github.io/docs/comms/how-it-works)
 - [LR2021 support in MeshCore](https://mesh101.com/news/post-33-lora-plus-family-complete/)

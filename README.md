@@ -2,7 +2,7 @@
 
 A design that adds long-range WiFi (HaLow) and recorded voice messages to an existing [MeshCore](https://github.com/meshcore-dev/MeshCore) LoRa text network. It needs no internet, cellular service or central server.
 
-**This is a design on paper.** Nothing has been built or radio-tested yet. Range, capacity and solar figures are estimates. HopCell does not call 911.
+**This is an early design.** The first code, for network keys and bans, is written and tested on a PC. No radios have been built or tested yet. Range, capacity and solar figures are estimates. HopCell does not call 911.
 
 ![The four levels of the network and what each one carries](images/levels.png)
 
@@ -27,6 +27,7 @@ People can carry any of three companions, and all of them can text each other:
 
 - **[White paper](WHITEPAPER.md):** a short overview with diagrams
 - **[Specification](SPEC.md):** the full design, test plan and open questions
+- **[Core code](core/):** network keys, bans and joining a tower, with tests
 - **[Simulations](sims/):** the scripts behind the reach and capacity estimates
 
 HopCell is not affiliated with the MeshCore project.

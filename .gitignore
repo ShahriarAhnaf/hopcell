@@ -5,3 +5,7 @@ __pycache__/
 *.env
 gui_settings.json
 SPEC-v*.md
+
+.deps/
+build/
+.pio/

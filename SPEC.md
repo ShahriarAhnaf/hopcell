@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.15 (draft), 2026-12-26
+Version 0.16 (draft), 2026-12-26
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients recorded voice messages and a fast local connection. Live voice is kept for admins in emergencies. Towers are designed to run on solar power.
 
@@ -95,9 +95,9 @@ Sized for December, the worst month: about 1.1 hours of full sun a day, 60% of t
 | Battery | The tower does |
 |---|---|
 | Above 40% | Everything |
-| 40-15% | Stops Public voice and relays private voice only when the channel is quiet. Lowers HaLow power if its links allow |
-| Below 15% | **Turns HaLow off.** Keeps the messages it holds, and listens on LoRa for an emergency notice (5.9). Clients with LoRa switch to it for text. HaLow-only clients are warned first, then lose their connection unless another tower is in range |
-| Nearly empty | Saves its data and shuts down. It restarts by itself once charged to 25% |
+| 40-25% | Stops Public voice and relays private voice only when the channel is quiet. Lowers HaLow power if its links allow |
+| Below 25% | **Turns HaLow off.** Keeps the messages it holds, and listens on LoRa for an emergency notice (5.9). Clients with LoRa switch to it for text. HaLow-only clients are warned first, then lose their connection unless another tower is in range |
+| Nearly empty (10% and less) | Saves its data and shuts down. It restarts by itself once charged to 25% |
 
 - When an admin declares an emergency, towers that hear the signed notice, over HaLow or on the private MeshCore channel, turn everything back on for up to 1 hour, unless nearly empty. Towers can't read private emergency texts, so a text alone doesn't wake them.
 - Towers share their battery level with their cluster. Routes avoid weak towers where another exists.
@@ -277,6 +277,8 @@ Limits: one open request per device, and at most 5 new requests per tower per ho
 
 - The owner or an admin signs a removal or ban, which spreads to all towers in the cluster. Other clusters receive it as a signed notice (5.9).
 - Towers then refuse the device. Passes also expire after one year unless renewed.
+- **An admin can't remove, ban or revoke another admin.** Only the owner can. No admin can undo an owner's ban.
+- **When an admin is removed, the keys that admin approved stop working too.** Otherwise a removed admin could keep letting people in with backdated keys. Those people need a new key from another admin. Bans the admin made before being removed stay.
 - Private groups it belonged to get new voice keys and a new MeshCore channel.
 - A removed or banned device can still physically transmit, but towers ignore it. **It can still use MeshCore over LoRa**; people can block it on their own clients.
 - The network changes its Public voice key after a ban, so a banned radio can't keep listening.
@@ -335,7 +337,7 @@ Either can happen without the other. If nobody reviews it, the tower stays on pr
 Clusters share no HaLow link, so changes such as removals must be carried between them.
 
 - A notice is small and signed by the owner or an admin. It can't be forged or altered, so it doesn't matter who carries it.
-- **A recorded notice can't be reused.** Each carries a number that only goes up and an expiry time. Towers ignore repeats, old numbers and expired notices. **Bans never expire.** An emergency notice expires after 1 hour, so it can't be replayed to keep towers awake and drain their batteries.
+- **A recorded notice can't be reused.** Each carries its date and a number that only goes up. For each radio, the newest decision wins, so notices can arrive in any order and an old one does nothing. **Bans never expire.** An emergency notice expires after 1 hour, so it can't be replayed to keep towers awake and drain their batteries.
 - **By client:** each client keeps recent notices and gives them to any tower it connects to.
 - **By MeshCore:** an admin can also send a notice on the network's private MeshCore channel. Towers and clients that hear it use it.
 - New passes need no notice. Any tower can check a pass using the owner's public key and the admin's pass.
