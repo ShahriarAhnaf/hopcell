@@ -1,0 +1,4 @@
+# The saved keys and bans get 256 KB, enough to replace a full list of bans safely.
+nvs,data,nvs,0x9000,256K,
+phy_init,data,phy,0x49000,4K,
+factory,app,factory,0x50000,3M,

@@ -11,7 +11,7 @@ if(SODIUM_DIR)  # the official Windows build of libsodium uses the static runtim
 endif()
 option(HOPCELL_SANITIZE "Build with address and undefined-behaviour checks" OFF)
 
-add_library(hopcell_core STATIC src/crypto.cpp src/pass.cpp src/notice.cpp src/join.cpp)
+add_library(hopcell_core STATIC src/crypto.cpp src/pass.cpp src/notice.cpp src/join.cpp src/node.cpp)
 target_include_directories(hopcell_core PUBLIC include)
 
 # Set SODIUM_DIR on Windows, to the folder that holds include/ and x64/.
@@ -39,6 +39,14 @@ enable_testing()
 add_executable(hopcell_tests tests/tests.cpp)
 target_link_libraries(hopcell_tests PRIVATE hopcell_core)
 add_test(NAME hopcell_tests COMMAND hopcell_tests)
+
+add_executable(hopcell_node_tests tests/node_tests.cpp)
+target_link_libraries(hopcell_node_tests PRIVATE hopcell_core)
+add_test(NAME hopcell_node_tests COMMAND hopcell_node_tests)
+
+# The network owner's tool: makes the network, keys and notices.
+add_executable(hopcell_admin tools/admin.cpp)
+target_link_libraries(hopcell_admin PRIVATE hopcell_core)
 
 # For testing other programs against this one. See the reference in the Winternet repository.
 add_executable(hopcell_tower_lines tests/tower_lines.cpp)

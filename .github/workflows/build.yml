@@ -20,3 +20,31 @@ jobs:
           python-version: "3.12"
       - run: pip install platformio==6.1.19
       - run: pio run -d firmware/selftest
+  halow:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.4.4
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [tower, radio]
+    defaults:
+      run:
+        shell: bash
+        working-directory: firmware/halow
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the firmware
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.${{ matrix.role }}" build
+      - name: Check that other hardware and channels are refused
+        if: matrix.role == 'tower'
+        run: ./check_refused.sh
+      - name: Make one file to flash
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py merge-bin -o hopcell-${{ matrix.role }}.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hopcell-${{ matrix.role }}
+          path: firmware/halow/build/hopcell-${{ matrix.role }}.bin

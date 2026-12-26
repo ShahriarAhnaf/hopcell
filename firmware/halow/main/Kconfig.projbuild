@@ -1,0 +1,16 @@
+menu "HopCell"
+    choice HOPCELL_ROLE
+        prompt "What this board is"
+        default HOPCELL_ROLE_RADIO
+        config HOPCELL_ROLE_RADIO
+            bool "Radio"
+        config HOPCELL_ROLE_TOWER
+            bool "Tower"
+    endchoice
+    config HOPCELL_CHANNEL
+        int "Tower channel number"
+        default 44
+        help
+            44 is 8 MHz wide at 924 MHz. The 1 MHz channels are 37, 39, 41, 43, 45, 47 and 49.
+            Radios find the tower's channel by themselves.
+endmenu

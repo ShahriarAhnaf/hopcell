@@ -1,0 +1,4 @@
+dependencies:
+  espressif/libsodium:
+    version: "1.0.22~1"
+    public: true

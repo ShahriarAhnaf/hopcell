@@ -9,3 +9,7 @@ SPEC-v*.md
 .deps/
 build/
 .pio/
+firmware/halow/managed_components/
+firmware/halow/sdkconfig
+firmware/halow/sdkconfig.old
+firmware/halow/dependencies.lock
