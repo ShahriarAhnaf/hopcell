@@ -105,14 +105,15 @@ std::optional<Envelope> Envelope::decode(const Bytes& b) {
   e.minutes = r.u16();
   e.content = r.rest();
   if (!r.ok() || v != version || e.content.empty() || e.content.size() > max_content) return std::nullopt;
-  if (kind < uint8_t(Kind::text) || kind > uint8_t(Kind::group_key)) return std::nullopt;
+  if (kind < uint8_t(Kind::text) || kind > uint8_t(Kind::file)) return std::nullopt;
   e.kind = Kind(kind);
   const uint8_t shape = e.flags & uint8_t(~is_emergency);
   const bool anyone = e.kind == Kind::text || e.kind == Kind::voice || e.kind == Kind::live;
+  if (e.kind == Kind::file && e.emergency()) return std::nullopt;  // a file can't jump the queue
   if (e.is_public()) {
     if ((shape & 7) != 0 || shape >> range_shift > uint8_t(Range::cluster) || !(anyone || e.kind == Kind::emergency)) return std::nullopt;
   } else if (shape == (is_private | for_group)) {
-    if (!anyone) return std::nullopt;
+    if (!anyone && e.kind != Kind::file) return std::nullopt;
   } else if (shape != is_private || e.kind == Kind::emergency) {
     return std::nullopt;
   }
@@ -147,7 +148,7 @@ std::optional<Envelope> to_group(Kind kind, const SigningKey& from, const Group&
 }
 
 std::optional<Envelope> to_all(Kind kind, const SigningKey& from, const Bytes& plain, Time now, Range range, bool emergency) {
-  if (!allowed_size(kind, plain, now)) return std::nullopt;
+  if (kind == Kind::file || !allowed_size(kind, plain, now)) return std::nullopt;
   Envelope e = start(kind, from, now);
   e.flags = uint8_t(uint8_t(range) << Envelope::range_shift | (emergency ? Envelope::is_emergency : 0));
   Writer w;
@@ -223,6 +224,44 @@ std::optional<VoicePiece> VoicePiece::decode(const Bytes& b) {
   if (!r.ok() || p.index >= p.count || p.count > max_pieces || p.data.empty() || p.data.size() > max_data) return std::nullopt;
   if (p.codec != Codec::opus && p.codec != Codec::codec2_1600) return std::nullopt;
   return p;
+}
+
+Bytes FilePiece::encode() const {
+  Writer w;
+  w.arr(file);
+  w.u8(index);
+  w.u8(count);
+  w.raw(data);
+  return w.out;
+}
+std::optional<FilePiece> FilePiece::decode(const Bytes& b) {
+  Reader r(b);
+  FilePiece p;
+  p.file = r.arr<8>();
+  p.index = r.u8();
+  p.count = r.u8();
+  p.data = r.rest();
+  if (!r.ok() || p.index >= p.count || p.count > max_pieces || p.data.empty() || p.data.size() > max_data) return std::nullopt;
+  return p;
+}
+
+bool SmallFile::good_name(const std::string& name) {
+  if (name.empty() || name.size() > max_file_name || name[0] == '.') return false;
+  return std::none_of(name.begin(), name.end(), [](char c) { return uint8_t(c) < 32 || c == 127 || std::string("/\\:*?\"<>|").find(c) != std::string::npos; });
+}
+Bytes SmallFile::encode() const {
+  Writer w;
+  w.text(name);
+  w.raw(content);
+  return w.out;
+}
+std::optional<SmallFile> SmallFile::decode(const Bytes& b) {
+  Reader r(b);
+  SmallFile f;
+  f.name = r.text(max_file_name);
+  f.content = r.rest();
+  if (!r.ok() || !good_name(f.name) || f.content.empty() || f.content.size() > max_file) return std::nullopt;
+  return f;
 }
 
 Bytes LiveFrame::encode() const {

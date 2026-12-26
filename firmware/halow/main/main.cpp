@@ -194,6 +194,7 @@ extern "C" void app_main() {
   } else {
     radio = std::make_unique<RadioNode>(flash, hardware, module, Peer(6, '\xff'), send, print);
     node = radio.get();
+    radio->allow_files(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0);
   }
 
   inbox = xQueueCreate(48, sizeof(Event*));

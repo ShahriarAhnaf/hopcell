@@ -48,7 +48,7 @@ bool TowerNode::save_notices() {
 }
 
 // Private texts are saved, so a power cut doesn't lose them. They stay locked: the tower can't
-// read them. Recordings are too big for the board's memory and are kept only while it is on.
+// read them. Recordings and files are too big for the board's memory and are kept only while it is on.
 void TowerNode::save_held() {
   if (!tower_ || !held_changed_ || now() == 0) return;
   held_changed_ = false;
@@ -57,7 +57,7 @@ void TowerNode::save_held() {
   Writer messages;
   uint16_t count = 0;
   for (const auto& w : waiting_) {
-    if (!w.keep || w.for_tower || w.kind == Kind::voice || messages.out.size() > most / 2) continue;
+    if (!w.keep || w.for_tower || w.kind == Kind::voice || w.kind == Kind::file || messages.out.size() > most / 2) continue;
     const auto from = people_.find(w.from), to = people_.find(w.to);
     if (from == people_.end() || to == people_.end()) continue;
     needed[w.from] = &from->second;
@@ -421,7 +421,7 @@ void TowerNode::on_routes(const Id& neighbour, Reader& r) {
 // What a member sends is checked here, by their own tower. A changed radio can't get around it.
 Answer TowerNode::permission(Person& who, const Envelope& e) {
   const Pass& p = who.credential.pass;
-  if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.receipts = who.live = 0; }
+  if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = 0; }
   const bool open_channel = e.is_public() || e.to_group();
   if (e.kind == Kind::live) {
     if (!may_talk_live(p.level, emergency_open())) return Answer::no_permission;
@@ -455,6 +455,9 @@ Answer TowerNode::permission(Person& who, const Envelope& e) {
       who.emergencies++;
     }
     who.pieces++;
+  } else if (e.kind == Kind::file) {
+    if (who.files >= file_pieces_per_minute) return Answer::slow_down;
+    who.files++;
   } else {
     int& used = e.kind == Kind::receipt ? who.receipts : who.texts;
     if (used >= (e.kind == Kind::receipt ? receipts_per_minute : texts_per_minute)) return Answer::slow_down;
@@ -580,6 +583,17 @@ Answer TowerNode::spread(Envelope e, const Id* came_from) {
     for (const auto& w : waiting_) held += w.to == e.to && w.kind == Kind::voice;
     if (held >= max_voice_each) return Answer::slow_down;
   }
+  if (e.kind == Kind::file) {
+    // Files only use room that is free. In a group, whoever is here comes first.
+    if (person) {
+      size_t held = 0;
+      for (const auto& w : waiting_) held += w.to == e.to && w.kind == Kind::file;
+      if (held >= max_files_each) return Answer::slow_down;
+    } else if (!room_for_file(people.size() + towers.size(), cost(*here))) {
+      people.erase(std::remove_if(people.begin(), people.end(), [&](const Id& id) { return link_of(id) == links_.end(); }), people.end());
+    }
+    if (!room_for_file(people.size() + towers.size(), cost(*here))) return Answer::slow_down;
+  }
   const bool keep = !e.is_public();
   const Time left = e.time_left(now());
   const size_t copies = people.size() + towers.size();
@@ -598,11 +612,27 @@ void TowerNode::hold(const Envelope& e, const Id& to, bool for_tower, const std:
   if (keep) held_changed_ = true;
 }
 
-// When memory is full, whoever is using the most loses their oldest message. So one person can't
+bool TowerNode::room_for_file(size_t copies, size_t bytes) const {
+  size_t count = copies, size = copies * bytes;
+  for (const auto& w : waiting_) if (w.kind == Kind::file) { count++; size += cost(*w.packet); }
+  return count <= max_file_waiting && size <= memory_ / 2 && waiting_.size() + copies <= max_waiting && used_ + copies * bytes <= memory_;
+}
+
+// When memory is full, files go first: without one piece, the rest is no use. Then whoever is using the most loses their oldest message. So one person can't
 // push out everyone else's.
 bool TowerNode::make_room(size_t bytes, const Id& sender) {
   if (bytes > memory_) return false;
   while (used_ + bytes > memory_ || waiting_.size() >= max_waiting) {
+    const auto file = std::find_if(waiting_.begin(), waiting_.end(), [](const Waiting& w) { return w.kind == Kind::file; });
+    if (file != waiting_.end()) {
+      const Id from = file->from, to = file->to;
+      for (auto w = waiting_.begin(); w != waiting_.end();) {
+        if (w->kind != Kind::file || w->from != from || w->to != to) { ++w; continue; }
+        used_ -= cost(*w->packet);
+        w = waiting_.erase(w);
+      }
+      continue;
+    }
     std::map<Id, size_t> use;
     use[sender] += bytes;
     for (const auto& w : waiting_) use[w.from] += cost(*w.packet);
@@ -616,7 +646,7 @@ bool TowerNode::make_room(size_t bytes, const Id& sender) {
 }
 
 void TowerNode::deliver() {
-  // A few at a time for each radio: emergencies first, then text, then voice, oldest first.
+  // A few at a time for each radio: emergencies first, then text, voice and files, oldest first.
   // Repeated until that radio says it has them.
   for (auto w = waiting_.begin(); w != waiting_.end();) {
     if (seconds_ < w->until) { ++w; continue; }
@@ -625,15 +655,16 @@ void TowerNode::deliver() {
     w = waiting_.erase(w);
   }
   std::map<Peer, int> sent;
-  for (int turn = 0; turn < 3; turn++)
+  for (int turn = 0; turn < 4; turn++)
     for (auto& w : waiting_) {
       const bool urgent = (*w.packet)[3] & Envelope::is_emergency;
-      if (turn != (urgent ? 0 : w.kind == Kind::voice ? 2 : 1)) continue;
+      if (turn != (urgent ? 0 : w.kind == Kind::voice ? 2 : w.kind == Kind::file ? 3 : 1)) continue;
       const auto l = w.for_tower ? link_of(w.to) : next_hop(people_.at(w.to), w.to);
       if (l == links_.end() || sent[l->first] >= 6) continue;
       sent[l->first]++;
       if (seconds_ < w.next) continue;
-      w.next = seconds_ + 3;
+      // A radio with older firmware never confirms a file, so ask it less and less often.
+      w.next = seconds_ + (w.kind == Kind::file && ++w.tries > 20 ? w.tries = 20, 60 : 3);
       if (!w.for_tower && is_tower(*l)) {  // on its way to someone at another tower
         Bytes onward = *w.packet;
         if (onward[4] == 0) { w.next = seconds_ + 60; continue; }
@@ -736,7 +767,7 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
       if (tower) return;
       const Bytes packet = r.rest();
       Person& who = people_.at(me);
-      if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.receipts = who.live = 0; }
+      if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = 0; }
       if (packet.empty() || packet.size() > 255 || ++who.texts > 2 * texts_per_minute) return;
       // The tower's LoRa radio can't hear itself, so people on this tower get it from here.
       for (auto o = links_.begin(); o != links_.end(); ++o)

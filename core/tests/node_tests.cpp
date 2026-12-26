@@ -502,6 +502,205 @@ static void voice_survives_losses_and_absence() {
   CHECK(ben.count(Kind::voice) == 2 && ben.heard.back().sound == b && t.w.tower->waiting() == 0);
 }
 
+static int texts(const Ear& e) { return e.count(Kind::text); }
+static const Incoming& last_file(const Ear& e) { return *std::find_if(e.heard.rbegin(), e.heard.rend(), [](const Incoming& i) { return i.kind == Kind::file; }); }
+
+static void small_files() {
+  Town t({"Ana", "Ben", "Cam"});
+  Ear ben, cam;
+  ben.listen(t["Ben"]);
+  cam.listen(t["Cam"]);
+  std::vector<Progress> progress;
+  t["Ana"].on_progress = [&](const MessageId&, Progress p) { progress.push_back(p); };
+  const Id to_ben = permanent_id(t["Ben"].key()), ana = permanent_id(t["Ana"].key());
+  const Bytes big = sound_of(max_file, 1);
+  t.w.air.seen.clear();
+  CHECK(t["Ana"].send_file(to_ben, "trail map.pdf", big));
+  t.w.air.run(5);
+  CHECK(ben.count(Kind::file) == 1 && last_file(ben).sound == big && last_file(ben).text == "trail map.pdf" && cam.heard.empty());
+  // Nobody is told that it arrived until the phone has it.
+  CHECK(progress == std::vector<Progress>{Progress::sent});
+  t["Ben"].received(ana, last_file(ben).id);
+  t.w.air.run(2);
+  CHECK((progress == std::vector<Progress>{Progress::sent, Progress::delivered}) && t.w.tower->waiting() == 0);
+  for (const auto& i : t.w.air.seen) {
+    CHECK(i.data.size() <= 1400);
+    CHECK(std::search(i.data.begin(), i.data.end(), big.begin(), big.begin() + 40) == i.data.end());
+  }
+  // Too big, empty, to everyone, to nobody, or with a name that could fool someone.
+  CHECK(!t["Ana"].send_file(to_ben, "a", sound_of(max_file + 1, 1)) && !t["Ana"].send_file(to_ben, "a", {}));
+  CHECK(!t["Ana"].send_file(to_everyone, "a", {1}) && !t["Ana"].send_file(Id{9}, "a", {1}));
+  for (const std::string& bad : {std::string(), std::string("../a"), std::string("a/b"), std::string("a\\b"), std::string(".hidden"), std::string("a\nb"), std::string("a\0b", 3), std::string(65, 'a')})
+    CHECK(!t["Ana"].send_file(to_ben, bad, {1}) && !SmallFile::decode(SmallFile{bad, {1}}.encode()));
+  // Two at a time. A third waits its turn in the app.
+  CHECK(t["Ana"].send_file(to_ben, "one", big) && t["Ana"].send_file(to_ben, "two", {2}) && !t["Ana"].send_file(to_ben, "three", {3}));
+  t.w.air.run(200);
+  CHECK(ben.count(Kind::file) == 3 && last_file(ben).text == "two" && t.w.tower->waiting() == 0);
+  // A board without the memory for it says no, and isn't harmed by one that comes.
+  t["Cam"].allow_files(false);
+  CHECK(!t["Cam"].send_file(to_ben, "a", {1}));
+  CHECK(t["Ana"].send_file(permanent_id(t["Cam"].key()), "a", {1}));
+  t.w.air.run(5);
+  CHECK(cam.heard.empty() && t.w.tower->waiting() == 0);
+}
+
+static void files_survive_losses_and_absence() {
+  Town t({"Ana", "Ben"});
+  Ear ben;
+  ben.listen(t["Ben"]);
+  const Id to_ben = permanent_id(t["Ben"].key());
+  uint32_t n = 3;
+  t.w.air.lose = [&n](const Air::Item&) { return ((n = n * 1103515245 + 12345) >> 16) % 4 == 0; };
+  const Bytes a = sound_of(60000, 4), b = sound_of(30000, 5);
+  CHECK(t["Ana"].send_file(to_ben, "a", a));
+  t.w.air.run(400);
+  CHECK(ben.count(Kind::file) == 1 && last_file(ben).sound == a);
+  t.w.air.lose = [](const Air::Item&) { return false; };
+  t.w.air.run(60);
+  t.away("Ben");
+  t.w.air.run(60);
+  CHECK(t["Ana"].send_file(to_ben, "b", b));
+  t.w.air.run(600);
+  CHECK(t.w.tower->waiting() == 36);
+  t.back("Ben");
+  t.w.air.run(60);
+  CHECK(ben.count(Kind::file) == 2 && last_file(ben).sound == b && t.w.tower->waiting() == 0);
+  // The sender loses the tower halfway, for longer than a silent tower is given.
+  uint32_t passed = 0;
+  t.w.air.lose = [&](const Air::Item& i) { return i.from == "Ana" && i.data.size() > 800 && ++passed > 20; };
+  CHECK(t["Ana"].send_file(to_ben, "c", a));
+  t.w.air.run(5);
+  t.w.air.lose = [](const Air::Item&) { return false; };
+  t.away("Ana");
+  t.w.air.run(300);
+  t.back("Ana");
+  t.w.air.run(60);
+  CHECK(ben.count(Kind::file) == 3 && last_file(ben).sound == a);
+}
+
+static void files_wait_their_turn() {
+  Town t({"Ana", "Ben"});
+  Ear ben;
+  ben.listen(t["Ben"]);
+  const Id to_ben = permanent_id(t["Ben"].key());
+  // A slow network: only a few big packets a second in each direction.
+  int budget = 0;
+  t.w.air.each_second = [&] { budget = 12; };
+  t.w.air.lose = [&](const Air::Item& i) { return i.data.size() > 800 && --budget < 0; };
+  CHECK(t["Ana"].send_file(to_ben, "big", sound_of(max_file, 1)));
+  t.w.air.run(3);
+  CHECK(ben.heard.empty());
+  t["Ana"].command("text Ben: first");
+  CHECK(t["Ana"].send_voice(to_ben, Codec::opus, 5, sound_of(5000, 2)));
+  t.w.air.run(20);
+  CHECK(texts(ben) == 1 && ben.count(Kind::voice) == 1 && ben.count(Kind::file) == 0);
+  CHECK(!ben.heard.empty() && ben.heard[0].kind == Kind::text);
+  t.w.air.run(600);
+  CHECK(ben.count(Kind::file) == 1);
+  // An emergency message overtakes an ordinary one, and refusing it doesn't stop the other.
+  t.w.air.lose = [](const Air::Item&) { return false; };
+  t.w.air.run(70);
+  CHECK(t["Ana"].send_file(to_ben, "again", sound_of(50000, 3)));
+  t.w.notice(Action::ban);  // of someone who isn't here
+  CHECK(t["Ana"].send_voice(to_everyone, Codec::opus, 1, sound_of(900, 1), Range::cluster));  // refused: only a user
+  t.w.air.run(30);
+  CHECK(t.says("Ana").has("Voice message not sent") && ben.count(Kind::file) == 2);
+}
+
+static void files_in_groups_and_a_full_tower() {
+  Town t({"Ana", "Ben", "Cam", "Dee"});
+  Ear ben, cam, dee;
+  ben.listen(t["Ben"]);
+  cam.listen(t["Cam"]);
+  dee.listen(t["Dee"]);
+  t["Ana"].command("group new Hikers");
+  t["Ana"].command("group add Hikers: Ben");
+  t["Ana"].command("group add Hikers: Cam");
+  t.w.air.run(5);
+  const Id hikers = t["Ana"].groups()[0].id();
+  const Bytes f = sound_of(40000, 1), big = sound_of(max_file, 2);
+  CHECK(t["Ana"].send_file(hikers, "route.gpx", f));
+  t.w.air.run(10);
+  for (Ear* e : {&ben, &cam}) CHECK(e->count(Kind::file) == 1 && last_file(*e).sound == f && last_file(*e).where == "Hikers");
+  CHECK(dee.heard.empty());
+  // Away members are held for while there is room. Then files wait, and never push out a text.
+  t.away("Cam");
+  t.away("Ben");
+  t.w.air.run(60);
+  t["Ana"].command("text Cam: keep me");
+  const Id to_cam = permanent_id(t["Cam"].key()), to_ben = permanent_id(t["Ben"].key());
+  int accepted = 0;
+  for (int i = 0; i < 12; i++) {
+    accepted += t["Ana"].send_file(i % 2 ? to_cam : to_ben, "f" + std::to_string(i), big).has_value();
+    t.w.air.run(90);
+    CHECK(t.w.tower->waiting() <= TowerNode::max_file_waiting + 1);
+  }
+  CHECK(accepted >= 4 && t.w.tower->waiting() > 400);
+  t.w.air.run(700);
+  CHECK(t.says("Ana").has("File not sent. The tower is full."));
+  // Someone who is here still gets one straight away.
+  CHECK(t["Dee"].send_file(permanent_id(t["Ana"].key()), "small", sound_of(5000, 3)));
+  t.w.air.run(5);
+  CHECK(t.count("Ana", "file, small, 5 kB") == 1);
+  t.back("Cam");
+  t.w.air.run(90);
+  CHECK(texts(cam) == 1 && cam.count(Kind::file) >= 2 && last_file(cam).sound == big);
+  // Texts need the room more than files do.
+  t.w.tower->set_memory(160000);
+  t.w.air.run(5);
+  for (int i = 0; i < 20; i++) { t["Dee"].command("text Ben: note " + std::to_string(i)); t.w.air.run(8); }
+  t.back("Ben");
+  t.w.air.run(90);
+  CHECK(texts(ben) == 20);
+}
+
+static void files_and_older_firmware() {
+  Town t({"Ana", "Ben"});
+  Ear ben;
+  ben.listen(t["Ben"]);
+  std::vector<Progress> progress;
+  t["Ana"].on_progress = [&](const MessageId&, Progress p) { progress.push_back(p); };
+  // An older tower drops what it doesn't know, without a word. Everything else goes on.
+  t.w.air.lose = [](const Air::Item& i) { return i.from == "Ana" && i.data.size() > 800; };
+  CHECK(t["Ana"].send_file(permanent_id(t["Ben"].key()), "a", sound_of(20000, 1)));
+  t.w.air.run(30);
+  t["Ana"].command("text Ben: still here");
+  t.w.air.run(60);
+  CHECK(texts(ben) == 1 && t.says("Ana").has("may need a firmware update") && t.count("Ana", "File not sent") == 1);
+  CHECK(std::count(progress.begin(), progress.end(), Progress::failed) == 1);
+  // An older radio never confirms. The tower asks it less and less often.
+  t.w.air.lose = [](const Air::Item& i) { return i.to == "Ben" && i.data.size() > 800; };
+  CHECK(t["Ana"].send_file(permanent_id(t["Ben"].key()), "b", sound_of(20000, 1)));
+  t.w.air.run(200);
+  t.w.air.seen.clear();
+  t.w.air.run(300);
+  CHECK(std::count_if(t.w.air.seen.begin(), t.w.air.seen.end(), [](const Air::Item& i) { return i.to == "Ben" && i.data.size() > 800; }) <= 36);
+}
+
+static void hostile_files() {
+  const SigningKey k = SigningKey::generate();
+  const Group g = Group::create("G");
+  const Bytes piece = FilePiece{MessageId{1}, 0, 1, {1, 2}}.encode();
+  CHECK(!to_all(Kind::file, k, piece, today));
+  auto e = to_group(Kind::file, k, g, piece, today);
+  CHECK(e && Envelope::decode(e->encode()));
+  e->flags |= Envelope::is_emergency;  // can't jump the queue
+  CHECK(!Envelope::decode(e->encode()));
+  e->flags = 0;
+  e->to = to_everyone;
+  CHECK(!Envelope::decode(e->encode()));
+  CHECK(!FilePiece::decode(FilePiece{MessageId{1}, 5, 5, {1}}.encode()) && !FilePiece::decode(FilePiece{MessageId{1}, 0, 255, {1}}.encode()) && !FilePiece::decode(FilePiece{MessageId{1}, 0, 1, {}}.encode()));
+  CHECK(FilePiece::max_pieces == 121);
+  for (int i = 0; i < 5000; i++) {
+    uint8_t n;
+    random_bytes(&n, 1);
+    Bytes b(n);
+    if (n) random_bytes(b.data(), n);
+    FilePiece::decode(b);
+    if (const auto f = SmallFile::decode(b)) CHECK(SmallFile::good_name(f->name));
+  }
+}
+
 static void levels_limit_public_voice() {
   Town t({"Ana"});
   t.add("Ann", Level::announcer);
@@ -694,6 +893,10 @@ static void linked_towers() {
   t["Bro"].send_voice(to_everyone, Codec::opus, 2, sound_of(2000, 1), Range::cluster);
   t.w.air.run(10);
   CHECK(bea.count(Kind::voice) == 2 && cat.count(Kind::voice) == 1);
+  const Bytes f = sound_of(max_file, 7);
+  CHECK(t["Ana"].send_file(permanent_id(t["Cat"].key()), "map", f));
+  t.w.air.run(10);
+  CHECK(cat.count(Kind::file) == 1 && last_file(cat).sound == f && bea.count(Kind::file) == 0);
   for (const char* x : {"B", "C"}) CHECK(t.tower_at(x).waiting() == 0);
   CHECK(t.w.tower->waiting() == 0);
 
@@ -989,6 +1192,12 @@ int main(int argc, char** argv) {
       {"a hostile member", hostile_member},
       {"voice messages", voice_messages},
       {"voice survives losses and absence", voice_survives_losses_and_absence},
+      {"small files", small_files},
+      {"files survive losses and absence", files_survive_losses_and_absence},
+      {"files wait their turn", files_wait_their_turn},
+      {"files in groups, and a full tower", files_in_groups_and_a_full_tower},
+      {"files and older firmware", files_and_older_firmware},
+      {"hostile files", hostile_files},
       {"levels limit public voice", levels_limit_public_voice},
       {"private groups", private_groups},
       {"emergencies", emergencies},

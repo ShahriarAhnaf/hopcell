@@ -310,6 +310,11 @@ void Handset::start() {
         const int slot = i.to == to_everyone ? public_channel : slot_of(i.to);
         if (slot >= 0) channel_for_app(uint8_t(slot), i.sent, i.from.name + ": " + say, {});
       }
+    } else if (i.kind == Kind::file) {
+      if (files_.size() >= max_held) files_.pop_front();  // its sender is never told that it arrived
+      files_.push_back({i.id, i.from.id(), i.from.key, i.where.empty(), i.to, i.sent, i.text, i.sound});
+      if (hopcell_app_) offer(files_.back());
+      else text_for_app(i.from.key, i.sent, "File: " + i.text + ". Use the HopCell app to get it.", {});
     } else if (hopcell_app_) {
       voice_for_app(i);
     } else if (i.kind == Kind::voice) {
@@ -481,7 +486,7 @@ void Handset::on_print(const std::string& line) {
 void Handset::app_connected(bool yes) {
   app_ = yes;
   hopcell_app_ = false;
-  upload_ = {};
+  upload_ = file_upload_ = {};
   sounds_.clear();
 }
 
@@ -552,6 +557,27 @@ void Handset::voice_for_app(const Incoming& i) {
     d.insert(d.end(), i.sound.begin() + long(at), i.sound.begin() + long(std::min(i.sound.size(), at + 150)));
     frame(d);
   }
+}
+
+// Only the name and size. The app asks for the rest a little at a time.
+void Handset::offer(const Held& h) {
+  const int place = h.person ? 0xFF : slot_of(h.to);
+  if (place < 0) return;  // the group was left
+  Bytes b{0xDD};
+  add(b, h.id);
+  add(b, h.key);
+  b.push_back(uint8_t(place));
+  le32(b, h.sent);
+  le32(b, uint32_t(h.content.size()));
+  add(b, h.name);
+  frame(b);
+}
+
+std::optional<Id> Handset::app_place(const uint8_t* p) {
+  if (p[0] == 0xFF) return person_with(p + 1, 32);
+  if (p[0] == public_channel) return to_everyone;
+  if (p[0] < first_group || p[0] >= channel_count || slots_[p[0] - first_group] == Id{}) return std::nullopt;  // there is no voice on MeshCore
+  return slots_[p[0] - first_group];
 }
 
 void Handset::contact_frame(uint8_t code, const MeshContact& c) {
@@ -852,23 +878,18 @@ void Handset::hopcell_command(const Bytes& f) {
   switch (f[0]) {
     case 0xC0:  // the HopCell app says hello
       hopcell_app_ = true;
-      return status_for_app();
+      status_for_app();
+      for (const Held& h : files_) offer(h);
+      return;
     case 0xC1: command(whole_line(f)); return done(0xC1, true);
     case 0xCB: return part_of_line(f);
     case 0xC2: {  // start of a recording: token 8, place 1 + key 32, codec, seconds, range, emergency, size 3
       if (n != 49) return done(0xC2, false);
       Upload u;
       std::copy(f.begin() + 1, f.begin() + 9, u.token.begin());
-      if (f[9] == 0xFF) {
-        const auto p = person_with(&f[10], 32);
-        if (!p) return done(0xC2, false);
-        u.to = *p;
-      } else if (f[9] >= first_group && f[9] < channel_count) {
-        u.to = slots_[f[9] - first_group];
-        if (u.to == Id{}) return done(0xC2, false);
-      } else if (f[9] != public_channel) {
-        return done(0xC2, false);  // there is no voice on MeshCore
-      }
+      const auto to = app_place(&f[9]);
+      if (!to) return done(0xC2, false);
+      u.to = *to;
       u.codec = f[42];
       u.seconds = f[43];
       u.range = f[44];
@@ -889,6 +910,50 @@ void Handset::hopcell_command(const Bytes& f) {
       add(b, id.value_or(MessageId{}));  // zeros: not sent
       upload_ = {};
       return frame(b);
+    }
+    case 0xCC: {  // start of a file: token 8, place 1 + key 32, size 3, name
+      if (n < 46) return done(0xCC, false);
+      Upload u;
+      std::copy(f.begin() + 1, f.begin() + 9, u.token.begin());
+      const auto to = app_place(&f[9]);
+      u.size = le16(&f[42]) | uint32_t(f[44]) << 16;
+      const std::string name(f.begin() + 45, f.end());
+      if (!to || *to == to_everyone || !u.size || u.size > max_file || !SmallFile::good_name(name) || !node_.connected()) return done(0xCC, false);
+      u.to = *to;
+      file_upload_ = u;
+      file_name_ = name;
+      return done(0xCC, true);
+    }
+    case 0xCD: {  // the next part: offset 4, then content
+      Upload& u = file_upload_;
+      if (n < 6 || le32(&f[1]) != u.sound.size() || u.sound.size() + n - 5 > u.size) return done(0xCD, false);
+      u.sound.insert(u.sound.end(), f.begin() + 5, f.end());
+      if (u.sound.size() < u.size) return;
+      const auto id = node_.send_file(u.to, file_name_, u.sound);
+      Bytes b{0xD7};
+      add(b, u.token);
+      add(b, id.value_or(MessageId{}));  // zeros: not sent
+      file_upload_ = {};
+      return frame(b);
+    }
+    case 0xC9: {  // a file that came: ID 8, then offset 4 and how many parts. Without those, the app has it all
+      if (n != 9 && n != 14) return;
+      const auto h = std::find_if(files_.begin(), files_.end(), [&](const Held& x) { return std::equal(x.id.begin(), x.id.end(), f.begin() + 1); });
+      if (h == files_.end()) return done(0xC9, false);
+      if (n == 9) {
+        if (h->person) node_.received(h->from, h->id);
+        files_.erase(h);
+        return done(0xC9, true);
+      }
+      size_t at = le32(&f[9]);
+      for (int i = 0; i < std::min<int>(f[13], 32) && at < h->content.size(); i++, at += 150) {
+        Bytes d{0xDE};
+        add(d, h->id);
+        le32(d, uint32_t(at));
+        d.insert(d.end(), h->content.begin() + long(at), h->content.begin() + long(std::min(h->content.size(), at + 150)));
+        frame(d);
+      }
+      return;
     }
     case 0xC4: for (const Bytes& b : signals(seconds_)) frame(b); return done(0xC4, true);
     case 0xC5: {  // live voice: talk 8, number 2, then sound

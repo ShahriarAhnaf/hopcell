@@ -115,8 +115,14 @@ class Handset : public DeviceSettings {
   struct Repeat { Bytes key; uint32_t ack; };
   struct Upload { MessageId token{}; Id to{}; uint8_t codec = 1, seconds = 0, range = 0; bool emergency = false; uint32_t size = 0; Bytes sound; };
 
+  // Kept here until the phone has taken it.
+  struct Held { MessageId id{}; Id from{}; PublicKey key{}; bool person = false; Id to{}; Time sent = 0; std::string name; Bytes content; };
+  static constexpr size_t max_held = 3;
+
   std::optional<Place> find(const std::string& name);
   void save_ready();
+  std::optional<Id> app_place(const uint8_t* p);  // 1 byte, then a person's key
+  void offer(const Held& h);
   void frame(const Bytes& b) { if (to_app && app_) to_app(b); }
   void ok() { frame({0}); }
   void error(uint8_t code) { frame({1, code}); }
@@ -144,7 +150,9 @@ class Handset : public DeviceSettings {
   std::deque<Bytes> for_app_, sounds_;
   std::deque<Expected> expected_;
   std::deque<Repeat> repeats_;
-  Upload upload_;
+  Upload upload_, file_upload_;
+  std::string file_name_;
+  std::deque<Held> files_;
   bool app_ = false, hopcell_app_ = false, from_app_ = false;
   uint8_t app_version_ = 0;
   uint32_t seconds_ = 0, last_status_ = 0;

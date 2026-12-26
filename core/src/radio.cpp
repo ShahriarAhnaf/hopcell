@@ -54,6 +54,17 @@ void RadioNode::tick(uint32_t seconds) {
     }
   }
   if (link_) ask_people();
+  for (size_t i = 0; i < recordings_.size();) {
+    Recording& r = recordings_[i];
+    if (!link_) r.answered = r.moved = seconds_;
+    const bool silent = seconds_ - r.answered > file_no_answer;
+    if (r.kind != Kind::file || (!silent && seconds_ - r.moved <= file_stuck)) { i++; continue; }
+    print_(silent ? "File not sent. The tower doesn't answer. It may need a firmware update." : "File not sent. The tower is full.");
+    const MessageId id = r.id;
+    drop(id);
+    unconfirmed_.erase(std::remove_if(unconfirmed_.begin(), unconfirmed_.end(), [&](const Unconfirmed& u) { return u.id == id; }), unconfirmed_.end());
+    tell(id, Progress::failed);
+  }
   if (link_) send_waiting();
   while (!unconfirmed_.empty() && now() >= unconfirmed_.front().until) {
     print_("Not confirmed: your message to " + printable(unconfirmed_.front().name) + ".");
@@ -243,11 +254,22 @@ std::optional<Envelope> RadioNode::make(Kind kind, const Id& to, const Bytes& pl
   return to_person(kind, key_, p->second.pass.key, plain, now(), emergency);
 }
 
-bool RadioNode::queue(const Envelope& e, bool from_recording) {
+// What goes first: emergencies, then text, then voice, then files.
+static int rank(Kind k, bool emergency) { return emergency ? 0 : k == Kind::voice ? 2 : k == Kind::file ? 3 : 1; }
+
+void RadioNode::line_up(const Envelope& e, const MessageId& part_of) {
+  const int mine = rank(e.kind, e.emergency());
+  const auto at = std::find_if(outgoing_.begin(), outgoing_.end(), [&](const Outgoing& o) { return rank(o.message.kind, o.message.emergency()) > mine; });
+  outgoing_.insert(at, {e, seconds_, part_of});
+}
+void RadioNode::drop(const MessageId& recording) {
+  outgoing_.erase(std::remove_if(outgoing_.begin(), outgoing_.end(), [&](const Outgoing& o) { return o.part_of == recording; }), outgoing_.end());
+  recordings_.erase(std::remove_if(recordings_.begin(), recordings_.end(), [&](const Recording& r) { return r.id == recording; }), recordings_.end());
+}
+
+bool RadioNode::queue(const Envelope& e) {
   if (outgoing_.size() >= max_outgoing) return false;
-  // An emergency goes ahead of everything else.
-  const auto at = e.emergency() ? std::find_if(outgoing_.begin(), outgoing_.end(), [](const Outgoing& o) { return !o.message.emergency(); }) : outgoing_.end();
-  outgoing_.insert(at, {e, seconds_, from_recording});
+  line_up(e, {});
   if (link_) send_waiting();
   return true;
 }
@@ -274,16 +296,32 @@ std::optional<MessageId> RadioNode::send_text(const Id& to, const std::string& t
 std::optional<MessageId> RadioNode::send_voice(const Id& to, Codec codec, uint8_t seconds, const Bytes& sound, Range range, bool emergency) {
   if (!radio_.credential || !link_ || sound.empty() || sound.size() > VoicePiece::max_data * VoicePiece::max_pieces) return std::nullopt;
   if (to != to_everyone && !group(to) && !people_.count(to)) return std::nullopt;
-  if (recordings_.size() >= max_recordings) return std::nullopt;
+  if (std::count_if(recordings_.begin(), recordings_.end(), [](const Recording& r) { return r.kind == Kind::voice; }) >= long(max_recordings)) return std::nullopt;
   // One at a time for each person or channel.
-  if (!emergency) for (const auto& r : recordings_) if (r.to == to) return std::nullopt;
+  if (!emergency) for (const auto& r : recordings_) if (r.to == to && r.kind == Kind::voice) return std::nullopt;
   Recording r{{}, to, codec, seconds, sound, range, emergency};
   random_bytes(r.id.data(), r.id.size());
-  const auto at = emergency ? std::find_if(recordings_.begin(), recordings_.end(), [](const Recording& x) { return !x.emergency; }) : recordings_.end();
+  const auto at = std::find_if(recordings_.begin(), recordings_.end(), [&](const Recording& x) { return rank(x.kind, x.emergency) > rank(Kind::voice, emergency); });
   recordings_.insert(at, r);
   if (people_.count(to)) unconfirmed_.push_back({r.id, {}, to, name_for(to), now() + 24 * 3600});
   send_waiting();
   return r.id;
+}
+
+std::optional<MessageId> RadioNode::send_file(const Id& to, const std::string& name, const Bytes& content) {
+  if (!files_ok_ || !radio_.credential || !link_ || content.empty() || content.size() > max_file || !SmallFile::good_name(name)) return std::nullopt;
+  if (to == to_everyone || (!group(to) && !people_.count(to))) return std::nullopt;
+  if (std::count_if(recordings_.begin(), recordings_.end(), [](const Recording& r) { return r.kind == Kind::file; }) >= long(max_files)) return std::nullopt;
+  Recording r{{}, to, Codec::opus, 0, SmallFile{name, content}.encode(), Range::cluster, false, 0, Kind::file, seconds_, seconds_};
+  random_bytes(r.id.data(), r.id.size());
+  recordings_.push_back(r);
+  if (people_.count(to)) unconfirmed_.push_back({r.id, {}, to, name_for(to), now() + 24 * 3600});
+  send_waiting();
+  return r.id;
+}
+
+void RadioNode::received(const Id& from, const MessageId& file) {
+  if (const auto e = make(Kind::receipt, from, Receipt{file, false}.encode(), Range::cluster, false)) queue(*e);
 }
 
 bool RadioNode::send_live(const Id& to, const MessageId& talk, uint16_t number, Codec codec, const Bytes& sound) {
@@ -317,23 +355,33 @@ size_t RadioNode::call_for_help(const std::string& place) {
 }
 
 void RadioNode::send_waiting() {
-  for (auto o = outgoing_.begin(); o != outgoing_.end();) o = o->message.time_left(now()) == 0 ? outgoing_.erase(o) : std::next(o);
-  // Pieces of a recording are made a few at a time, so signing them doesn't hold up everything else.
-  while (!recordings_.empty() && std::count_if(outgoing_.begin(), outgoing_.end(), [](const Outgoing& o) { return o.from_recording; }) < 4) {
-    Recording& r = recordings_.front();
+  for (auto o = outgoing_.begin(); o != outgoing_.end();) {
+    if (o->message.time_left(now())) { ++o; continue; }
+    const MessageId whole = o->part_of;
+    if (whole == MessageId{}) { o = outgoing_.erase(o); continue; }
+    drop(whole);  // without one piece, the rest is no use
+    tell(whole, Progress::failed);
+    o = outgoing_.begin();
+  }
+  // Pieces of a recording or file are made a few at a time, so signing them doesn't hold up
+  // everything else. Something less urgent never takes the place of something more urgent.
+  for (;;) {
+    const auto next = std::find_if(recordings_.begin(), recordings_.end(), [](const Recording& r) { return r.next * VoicePiece::max_data < r.sound.size(); });
+    if (next == recordings_.end()) break;  // all made; the last ones are on their way
+    Recording& r = *next;
+    const int mine = rank(r.kind, r.emergency);
+    if (std::count_if(outgoing_.begin(), outgoing_.end(), [&](const Outgoing& o) { return o.part_of != MessageId{} && rank(o.message.kind, o.message.emergency()) <= mine; }) >= 4) break;
     const size_t at = r.next * VoicePiece::max_data;
-    if (at >= r.sound.size()) break;  // all made; the last ones are on their way
-    VoicePiece p;
-    p.recording = r.id;
-    p.index = uint8_t(r.next++);
-    p.count = uint8_t((r.sound.size() + VoicePiece::max_data - 1) / VoicePiece::max_data);
-    p.codec = r.codec;
-    p.seconds = r.seconds;
-    p.data.assign(r.sound.begin() + long(at), r.sound.begin() + long(std::min(r.sound.size(), at + VoicePiece::max_data)));
-    const auto e = make(Kind::voice, r.to, p.encode(), r.range, r.emergency);
-    if (!e) { tell(r.id, Progress::failed); recordings_.pop_front(); break; }
-    const auto place = r.emergency ? std::find_if(outgoing_.begin(), outgoing_.end(), [](const Outgoing& o) { return !o.message.emergency(); }) : outgoing_.end();
-    outgoing_.insert(place, {*e, seconds_, true});
+    const uint8_t index = uint8_t(r.next++), count = uint8_t((r.sound.size() + VoicePiece::max_data - 1) / VoicePiece::max_data);
+    const Bytes data(r.sound.begin() + long(at), r.sound.begin() + long(std::min(r.sound.size(), at + VoicePiece::max_data)));
+    const auto e = make(r.kind, r.to, r.kind == Kind::file ? FilePiece{r.id, index, count, data}.encode() : VoicePiece{r.id, index, count, r.codec, r.seconds, data}.encode(), r.range, r.emergency);
+    if (!e) {
+      const MessageId id = r.id;
+      drop(id);
+      tell(id, Progress::failed);
+      break;
+    }
+    line_up(*e, r.id);
   }
   int sent = 0;
   for (auto& o : outgoing_) {
@@ -356,6 +404,8 @@ void RadioNode::on_answer(const MessageId& id, Answer a) {
     if (a == Answer::no_permission) print_(std::string("Not sent. ") + why[int(a)]);  // live voice
     return;
   }
+  const auto r = std::find_if(recordings_.begin(), recordings_.end(), [&](const Recording& x) { return x.id == o->part_of; });
+  if (r != recordings_.end()) r->answered = seconds_;
   if (a == Answer::slow_down) {
     if (o->message.kind == Kind::text) print_("The tower is busy. Trying again in 15 seconds.");
     o->next = seconds_ + 15;
@@ -364,15 +414,16 @@ void RadioNode::on_answer(const MessageId& id, Answer a) {
   const bool good = a == Answer::sent || a == Answer::holding;
   const Outgoing done = *o;
   outgoing_.erase(o);
-  if (done.from_recording && !recordings_.empty()) {
-    const Recording r = recordings_.front();
-    const bool more = r.next * VoicePiece::max_data < r.sound.size() || std::any_of(outgoing_.begin(), outgoing_.end(), [](const Outgoing& x) { return x.from_recording; });
+  if (done.part_of != MessageId{}) {
+    if (r == recordings_.end()) return;
+    r->moved = seconds_;
+    const bool more = r->next * VoicePiece::max_data < r->sound.size() || std::any_of(outgoing_.begin(), outgoing_.end(), [&](const Outgoing& x) { return x.part_of == done.part_of; });
     if (good && more) { send_waiting(); return; }
-    recordings_.pop_front();
-    outgoing_.erase(std::remove_if(outgoing_.begin(), outgoing_.end(), [](const Outgoing& x) { return x.from_recording; }), outgoing_.end());
-    tell(r.id, !good ? Progress::failed : a == Answer::sent ? Progress::sent : Progress::held);
-    if (!good) unconfirmed_.erase(std::remove_if(unconfirmed_.begin(), unconfirmed_.end(), [&](const Unconfirmed& u) { return u.id == r.id; }), unconfirmed_.end());
-    print_(good ? "Voice message sent to " + printable(name_for(r.to)) + "." : std::string("Voice message not sent. ") + why[int(a)]);
+    const std::string what = r->kind == Kind::file ? "File" : "Voice message", who = printable(name_for(r->to));
+    drop(done.part_of);
+    if (!good) unconfirmed_.erase(std::remove_if(unconfirmed_.begin(), unconfirmed_.end(), [&](const Unconfirmed& u) { return u.id == done.part_of; }), unconfirmed_.end());
+    tell(done.part_of, !good ? Progress::failed : a == Answer::sent ? Progress::sent : Progress::held);
+    print_(good ? what + " sent to " + who + "." : what + " not sent. " + why[int(a)]);
     if (link_) send_waiting();
     return;
   }
@@ -491,28 +542,27 @@ bool RadioNode::on_message(const Envelope& e) {
     case Kind::voice: {
       const auto v = VoicePiece::decode(m.plain);
       if (!v) return true;
-      const Key which{e.from, v->recording};
-      if (std::find(finished_.begin(), finished_.end(), which) != finished_.end()) return true;
-      auto a = arriving_.find(which);
-      if (a == arriving_.end()) {
-        if (arriving_.size() >= 3)  // make room: drop the one that has been quiet the longest
-          arriving_.erase(std::min_element(arriving_.begin(), arriving_.end(), [](const auto& x, const auto& y) { return x.second.last < y.second.last; }));
-        a = arriving_.emplace(which, Arriving{}).first;
-        a->second.pieces.resize(v->count);
-      }
-      Arriving& r = a->second;
-      if (r.pieces.size() != v->count) return true;
-      r.last = seconds_;
-      if (r.pieces[v->index].empty()) { r.pieces[v->index] = v->data; r.have++; }
-      if (r.have < r.pieces.size()) return true;
-      for (const Bytes& x : r.pieces) i.sound.insert(i.sound.end(), x.begin(), x.end());
-      arriving_.erase(a);
-      first_time(finished_, which, 64);
+      auto whole = piece(e.from, v->recording, v->index, v->count, v->data, Kind::voice);
+      if (!whole) return true;
+      i.sound = std::move(*whole);
       i.id = v->recording;
       i.codec = v->codec;
       i.seconds = v->seconds;
       show(i);
       confirm(v->recording);
+      return true;
+    }
+    case Kind::file: {
+      const auto v = files_ok_ ? FilePiece::decode(m.plain) : std::nullopt;
+      if (!v) return true;
+      const auto whole = piece(e.from, v->file, v->index, v->count, v->data, Kind::file);
+      if (!whole) return true;
+      auto f = SmallFile::decode(*whole);
+      if (!f) return true;
+      i.id = v->file;
+      i.text = f->name;
+      i.sound = std::move(f->content);
+      show(i);  // the sender is told once the phone has it: see received()
       return true;
     }
     case Kind::live: {
@@ -571,11 +621,43 @@ bool RadioNode::on_message(const Envelope& e) {
   return true;
 }
 
+// Keeps one piece. Returns everything once the last one is here.
+std::optional<Bytes> RadioNode::piece(const Id& from, const MessageId& of, size_t index, size_t count, const Bytes& data, Kind kind) {
+  const Key which{from, of};
+  if (std::find(finished_.begin(), finished_.end(), which) != finished_.end()) return std::nullopt;
+  auto a = arriving_.find(which);
+  if (a == arriving_.end()) {
+    // Make room: drop the one that has been quiet the longest. Files don't push out voice.
+    auto oldest = arriving_.end();
+    size_t same = 0;
+    for (auto x = arriving_.begin(); x != arriving_.end(); ++x) {
+      if (x->second.kind != kind) continue;
+      same++;
+      if (oldest == arriving_.end() || x->second.last < oldest->second.last) oldest = x;
+    }
+    if (same >= (kind == Kind::file ? 2u : 3u)) arriving_.erase(oldest);
+    a = arriving_.emplace(which, Arriving{}).first;
+    a->second.pieces.resize(count);
+    a->second.kind = kind;
+  }
+  Arriving& r = a->second;
+  if (r.pieces.size() != count || r.kind != kind) return std::nullopt;
+  r.last = seconds_;
+  if (r.pieces[index].empty()) { r.pieces[index] = data; r.have++; }
+  if (r.have < count) return std::nullopt;
+  Bytes all;
+  for (Bytes& x : r.pieces) { all.insert(all.end(), x.begin(), x.end()); Bytes().swap(x); }
+  arriving_.erase(a);
+  first_time(finished_, which, 64);
+  return all;
+}
+
 void RadioNode::show(const Incoming& i) {
   const Time age = now() > i.sent ? (now() - i.sent) / 60 : 0;
   const std::string where = i.where.empty() ? "[Private] " : i.to == to_everyone ? "[Public - not private] " : "[" + printable(i.where) + "] ";
   print_((i.emergency ? "*** " : "") + where + printable(i.from.name) + ": " +
-         (i.kind == Kind::voice ? "voice message, " + std::to_string(i.seconds) + " seconds" : printable(i.text)) +
+         (i.kind == Kind::voice ? "voice message, " + std::to_string(i.seconds) + " seconds"
+          : i.kind == Kind::file ? "file, " + printable(i.text) + ", " + std::to_string((i.sound.size() + 1023) / 1024) + " kB" : printable(i.text)) +
          (age >= 5 ? "  (sent " + std::to_string(age) + " minutes ago)" : ""));
   if (i.emergency && level() == Level::admin) {
     alarm_ = i.from.id();

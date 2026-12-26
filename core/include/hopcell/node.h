@@ -129,6 +129,9 @@ class TowerNode : public Node {
   static constexpr uint32_t public_for = 30;         // seconds a Public message is retried
   static constexpr int texts_per_minute = 10;
   static constexpr int pieces_per_minute = 2 * VoicePiece::max_pieces;
+  static constexpr int file_pieces_per_minute = 2 * FilePiece::max_pieces;
+  static constexpr size_t max_files_each = 2 * FilePiece::max_pieces;  // held for one person
+  static constexpr size_t max_file_waiting = max_waiting / 2;          // files never fill the tower
   static constexpr int receipts_per_minute = 60;
   static constexpr int live_per_minute = 900;
   static constexpr int emergency_recordings = 3;     // for each person, until an admin answers
@@ -177,7 +180,7 @@ class TowerNode : public Node {
     uint8_t hops = 0;             // 0: not reachable through another tower
     uint32_t route_seen = 0;
     uint32_t seen = 0, minute = 0, checked = 0;
-    int texts = 0, pieces = 0, receipts = 0, live = 0, emergencies = 0;
+    int texts = 0, pieces = 0, files = 0, receipts = 0, live = 0, emergencies = 0;
   };
   struct Waiting {
     MessageId id;
@@ -186,6 +189,7 @@ class TowerNode : public Node {
     Kind kind;
     bool for_tower, keep;
     uint32_t until, next;
+    uint8_t tries = 0;
   };
   using Links = std::map<Peer, Connected>;
   using Key = std::pair<Id, MessageId>;
@@ -219,6 +223,7 @@ class TowerNode : public Node {
   Answer spread(Envelope e, const Id* came_from);
   bool take_emergency(const Envelope& e);
   bool make_room(size_t bytes, const Id& sender);
+  bool room_for_file(size_t copies, size_t bytes) const;
   void hold(const Envelope& e, const Id& to, bool for_tower, const std::shared_ptr<const Bytes>& packet, uint32_t until, bool keep);
   void deliver();
   void note(const std::string& line);
@@ -253,18 +258,18 @@ class TowerNode : public Node {
 
 // Something for the person holding the radio, or for the app.
 struct Incoming {
-  Kind kind = Kind::text;       // text, voice, live, emergency or group_key
+  Kind kind = Kind::text;       // text, voice, live, emergency, group_key or file
   MessageId id{};
   Pass from;
   std::string where;            // a group's name, "Public", or empty for a private message
   Id to{};
   bool emergency = false;
   Time sent = 0;
-  std::string text;
+  std::string text;             // or the file's name
   Codec codec = Codec::opus;
   uint8_t seconds = 0;
   uint16_t number = 0;          // live voice only
-  Bytes sound;
+  Bytes sound;                  // or what is in the file
   EmergencyNews news;
 };
 // Whether the radio is on the network, and if not, what is missing. The app explains each one.
@@ -282,6 +287,9 @@ class RadioNode : public Node {
   static constexpr uint32_t silent_timeout = 35;
   static constexpr size_t max_outgoing = 40;
   static constexpr size_t max_recordings = 6;
+  static constexpr size_t max_files = 2;            // waiting to go
+  static constexpr uint32_t file_no_answer = 60;    // an older tower doesn't know about files
+  static constexpr uint32_t file_stuck = 600;
   static constexpr uint32_t people_every = 600;
   static constexpr size_t max_people = 128;
   static constexpr size_t max_groups = 16;
@@ -312,6 +320,10 @@ class RadioNode : public Node {
   std::optional<MessageId> send_text(const Id& to, const std::string& text, bool emergency = false);
   std::optional<MessageId> send_voice(const Id& to, Codec codec, uint8_t seconds, const Bytes& sound, Range range = Range::local, bool emergency = false);
   bool send_live(const Id& to, const MessageId& talk, uint16_t number, Codec codec, const Bytes& sound);
+  // To a person or a group, only while on a tower. It keeps going if the tower is lost for a while.
+  std::optional<MessageId> send_file(const Id& to, const std::string& name, const Bytes& content);
+  void received(const Id& from, const MessageId& file);  // the file is safe on the phone
+  void allow_files(bool yes) { files_ok_ = yes; }        // a board needs extra memory for them
   void played(const Id& from, const MessageId& recording);
   // Text to every admin, and to Public. Returns how many admins it is going to.
   size_t call_for_help(const std::string& place);
@@ -331,10 +343,10 @@ class RadioNode : public Node {
   void status() override;
 
  private:
-  struct Outgoing { Envelope message; uint32_t next = 0; bool from_recording = false; };
-  struct Recording { MessageId id; Id to; Codec codec; uint8_t seconds; Bytes sound; Range range; bool emergency; size_t next = 0; };
+  struct Outgoing { Envelope message; uint32_t next = 0; MessageId part_of{}; };  // part_of: the recording or file, if any
+  struct Recording { MessageId id; Id to; Codec codec; uint8_t seconds; Bytes sound; Range range; bool emergency; size_t next = 0; Kind kind = Kind::voice; uint32_t answered = 0, moved = 0; };
   struct Unconfirmed { MessageId id, envelope; Id to; std::string name; Time until; };
-  struct Arriving { std::vector<Bytes> pieces; size_t have = 0; uint32_t last = 0; };
+  struct Arriving { std::vector<Bytes> pieces; size_t have = 0; uint32_t last = 0; Kind kind = Kind::voice; };
   using Key = std::pair<Id, MessageId>;
 
   void begin();
@@ -349,7 +361,10 @@ class RadioNode : public Node {
   void ask_people();
   void send_groups();
   std::optional<Envelope> make(Kind kind, const Id& to, const Bytes& plain, Range range, bool emergency);
-  bool queue(const Envelope& e, bool from_recording = false);
+  bool queue(const Envelope& e);
+  void line_up(const Envelope& e, const MessageId& part_of);
+  void drop(const MessageId& recording);
+  std::optional<Bytes> piece(const Id& from, const MessageId& of, size_t index, size_t count, const Bytes& data, Kind kind);
   const Group* group(const Id& id) const;
   std::string name_for(const Id& to) const;
   // By name or code. Says why if there isn't exactly one.
@@ -369,6 +384,7 @@ class RadioNode : public Node {
   Radio radio_;
   std::unique_ptr<RadioJoin> join_;
   std::unique_ptr<Link> link_;
+  bool files_ok_ = true;
   Result last_answer_ = Result::ok;
   uint32_t answered_at_ = 0;
   uint32_t next_ = 0, heard_ = 0, last_check_ = 0, next_people_ = 0, show_people_until_ = 0;

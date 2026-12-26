@@ -14,6 +14,7 @@ enum class Kind : uint8_t {
   receipt = 4,    // delivered, or played
   emergency = 5,  // an admin opens, closes or answers an emergency
   group_key = 6,  // an invitation to a private group
+  file = 7,       // one piece of a small file. HaLow only, never to Public
 };
 enum class Read : uint8_t { ok, malformed, wrong_sender, not_for_me, expired, damaged };
 
@@ -79,6 +80,27 @@ struct VoicePiece {
   Bytes data;
   Bytes encode() const;
   static std::optional<VoicePiece> decode(const Bytes& b);
+};
+// A small file travels the same way. Its name goes first, so nobody else can read that either.
+inline constexpr size_t max_file = 100 * 1024;
+inline constexpr size_t max_file_name = 64;
+struct FilePiece {
+  static constexpr size_t max_data = VoicePiece::max_data;
+  static constexpr size_t max_pieces = (1 + max_file_name + max_file + max_data - 1) / max_data;
+  MessageId file{};
+  uint8_t index = 0, count = 0;
+  Bytes data;
+  Bytes encode() const;
+  static std::optional<FilePiece> decode(const Bytes& b);
+};
+static_assert(FilePiece::max_pieces <= 255);
+struct SmallFile {
+  std::string name;
+  Bytes content;
+  // One name, not a path, with nothing in it that could hide what it is.
+  static bool good_name(const std::string& name);
+  Bytes encode() const;
+  static std::optional<SmallFile> decode(const Bytes& b);
 };
 struct LiveFrame {
   static constexpr size_t max_data = 400;

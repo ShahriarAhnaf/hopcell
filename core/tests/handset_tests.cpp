@@ -339,6 +339,70 @@ static void the_app_sends_voice() {
   CHECK(a.ask(s) == (Bytes{0xDF, 0xC2, 0}));
 }
 
+static void the_app_sends_files() {
+  Town t({"Ana", "Ben"});
+  App a(t, "Ana"), b(t, "Ben");
+  t.w.air.run(5);
+  a.ask({0xC0});
+  Bytes content(max_file);
+  random_bytes(content.data(), content.size());
+  auto start = [&](size_t size, const std::string& name, uint8_t place = 0xFF) {
+    Bytes s{0xCC, 1, 2, 3, 4, 5, 6, 7, 8, place};
+    s.insert(s.end(), t["Ben"].key().begin(), t["Ben"].key().end());
+    s.insert(s.end(), {uint8_t(size), uint8_t(size >> 8), uint8_t(size >> 16)});
+    s.insert(s.end(), name.begin(), name.end());
+    return s;
+  };
+  const Bytes no{0xDF, 0xCC, 0}, yes{0xDF, 0xCC, 1};
+  CHECK(a.ask(start(content.size() + 1, "a")) == no && a.ask(start(0, "a")) == no && a.ask(start(9, "")) == no && a.ask(start(9, "../a")) == no);
+  CHECK(a.ask(start(9, "a", 0)) == no && a.ask(start(9, "a", Handset::public_channel)) == no && a.ask(start(9, "a", Handset::first_group)) == no);
+  CHECK(a.ask(start(content.size(), "photo.jpg")) == yes);
+  a.got.clear();
+  b.got.clear();
+  for (size_t at = 0; at < content.size(); at += 150) {
+    Bytes d{0xCD};
+    le32(d, uint32_t(at));
+    d.insert(d.end(), content.begin() + long(at), content.begin() + long(std::min(content.size(), at + 150)));
+    a.h->from_app(d);
+  }
+  CHECK(a.has(0xD7) && Bytes(a.got.back().begin() + 9, a.got.back().end()) != Bytes(8));
+  t.w.air.run(10);
+  // Ben's app was closed. It is offered when it opens.
+  CHECK(!b.has(0xDD));
+  b.got.clear();
+  b.h->from_app({0xC0});
+  CHECK(b.has(0xDD));
+  if (!b.has(0xDD)) return;
+  const Bytes o = b.got.back();
+  CHECK(o[0] == 0xDD && o[41] == 0xFF && le32(&o[46]) == content.size() && std::string(o.begin() + 50, o.end()) == "photo.jpg" && o.size() <= Handset::max_frame);
+  Bytes got;
+  int asked = 0;
+  while (got.size() < content.size() && ++asked < 1000) {
+    Bytes w{0xC9};
+    w.insert(w.end(), o.begin() + 1, o.begin() + 9);
+    le32(w, uint32_t(got.size()));
+    w.push_back(16);
+    b.got.clear();
+    b.h->from_app(w);
+    CHECK(b.got.size() <= 16);
+    for (const auto& f : b.got) {
+      CHECK(f[0] == 0xDE && le32(&f[9]) == got.size() && f.size() <= Handset::max_frame);
+      got.insert(got.end(), f.begin() + 13, f.end());
+    }
+  }
+  CHECK(got == content);
+  a.got.clear();
+  t.w.air.run(5);
+  CHECK(!a.has(0xD4));  // not delivered until Ben's app says so
+  Bytes all{0xC9};
+  all.insert(all.end(), o.begin() + 1, o.begin() + 9);
+  CHECK(b.ask(all) == (Bytes{0xDF, 0xC9, 1}) && b.ask(all) == (Bytes{0xDF, 0xC9, 0}));
+  t.w.air.run(5);
+  bool delivered = false;
+  for (const auto& f : a.got) delivered |= f[0] == 0xD4 && f.back() == uint8_t(Progress::delivered);
+  CHECK(delivered);
+}
+
 static void group_names() {
   Town t({"Ana"});
   auto& ana = *t.people["Ana"].radio;
@@ -545,7 +609,7 @@ int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
-      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
     const int before = failures;
