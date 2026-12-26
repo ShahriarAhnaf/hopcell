@@ -1,33 +1,35 @@
 # HopCell specification
 
-Version 0.6 (draft), 2026-12-26
+Version 0.7 (draft), 2026-12-26
 
-HopCell is a push-to-talk voice and text network for low-cost 902-928 MHz radio boards. It uses two radios:
+HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients live push-to-talk voice and a fast local connection.
 
-- **HaLow** (long-range WiFi, 802.11ah) carries **live voice** between nearby clients and towers.
-- **LoRa** carries **text and short voice messages** over long distances.
+- **HaLow** (802.11ah) connects clients to towers. It carries **live voice and text**.
+- **LoRa with MeshCore** joins towers and repeaters over long distances. It carries **text only**.
+- **Clients use HaLow whenever a tower is in range, and fall back to MeshCore over their own LoRa radio when it isn't.** Either way, each person texts under **their own MeshCore name**.
 
 It needs no internet, cellular service, ordinary WiFi network or central hub.
 
-**Status of the numbers:** airtimes are calculated from modem formulas. Range, capacity and delay are estimates until the radio tests (M1) and simulator (M2) confirm them. Tower and client distribution comes from a working regional mesh (section 9). Only its layout is used, not its radio settings.
+**Status of the numbers:** range, capacity and delay are estimates until the radio tests (M1) and simulator (M2) confirm them.
 
 ## 1. Fixed decisions
 
-1. There are two firmwares: **client** and **tower**. Every tower runs the same image and has the same role.
-2. Towers link directly to each other by radio: over HaLow when close enough, otherwise over LoRa.
-3. Clients never relay for others.
-4. **HopCell carries push-to-talk voice and text messages.** All voice is push-to-talk. There are no phone-style calls: only one person talks at a time.
-5. **Live voice uses HaLow only.** This covers Public, private groups, and one-to-one calls inside a cluster.
-6. **One-to-one voice beyond HaLow goes over LoRa as a recorded message of up to 10 seconds.** It is not live.
-7. **Group and Public voice never goes over LoRa**, except in an emergency. Group and Public text does.
-8. LoRa priority is emergency first, then text, then voice messages.
-9. Every client has a **Public** group, selected by default.
+1. There are two HopCell firmwares: **client** and **tower**. Every tower runs the same image and has the same role.
+2. **Towers connect clients over HaLow and pass their text into MeshCore over LoRa.** Voice stays on HaLow.
+3. **Each client is its own MeshCore node**, with its own key, name and private messages. A tower passes on a client's packets unchanged and never puts its own name on them.
+4. **Clients prefer HaLow, with LoRa as the fallback.** People with ordinary MeshCore devices keep using LoRa and lose nothing.
+5. **No existing repeater has to change.** An owner may choose to turn theirs into a tower (4.3).
+6. Clients never relay voice or text for others. The one exception is passing on signed network notices (5.9).
+7. All voice is push-to-talk. There are no phone-style calls: only one person talks at a time.
+8. **Voice never goes over the MeshCore channel.** A 10-second message would take about 6-7 seconds of its shared airtime at every hop.
+9. Every client has a **Public** voice group, selected by default.
 10. Talking requires registration. Unregistered clients can listen to Public, make emergency calls and request access.
-11. The network owner controls registration and permission levels. Registration can be removed.
+11. The network owner controls voice registration and permission levels. Registration can be removed. **HopCell can't control who uses MeshCore.**
 12. A new tower either joins an existing network with approval or creates its own.
 13. Every device has a unique identity.
 14. A new tower joins on probation, and its installer can be made an **Operator**, a step below Admin. Promotion is never automatic. This is added after version 1.
-15. **Version 1** is 3-5 towers with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
+15. **Long-range voice messages** of up to 10 seconds, one-to-one, are added after version 1 on HopCell's own LoRa channels (section 10).
+16. **Version 1** is 3-5 towers with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
 
 A **cluster** is a set of towers joined by HaLow links. A tower with no HaLow neighbour is a cluster of one.
 
@@ -37,13 +39,13 @@ Not included: connecting ordinary phones over cellular, web browsing, both-ways-
 
 | Device | HaLow radio | LoRa radio | Other parts |
 |---|---|---|---|
-| Client | 1 module, about 23 dBm | 1 x SX1262, 22 dBm | ESP32-S3, microphone, speaker, talk button, emergency button, screen, battery; GPS optional |
-| Tower | 1 module, about 27 dBm | 1 x SX1262 with a power amplifier, up to 29 dBm (0.8 W) | Processor (question 2), a 6 dBi outdoor antenna and band filter for each radio, backup power; GPS recommended |
+| Client | 1 module, about 23 dBm | 1 x SX1262, running MeshCore | ESP32-S3, microphone, speaker, talk button, emergency button, screen, battery; GPS optional |
+| Tower | 1 module, about 27 dBm | 1 radio on the local MeshCore channel, built in or a connected MeshCore repeater (4.3) | Processor (question 2), a 6 dBi HaLow antenna, a LoRa antenna, a filter for each radio, backup power; GPS optional |
 
-- A client with only a LoRa radio can still send text and voice messages, but can't hear live voice.
-- **The two radios share a band and can deafen each other.** They use channels at opposite ends of it (3.2) with a filter on each. Until M1 proves this works, a tower doesn't transmit LoRa while it carries a live call, except in an emergency. Text and voice messages wait.
-- A client doesn't use both radios at the same moment.
-- **LoRa towers must be strong.** In simulation, cutting towers from 29 to 22 dBm dropped text reach from 66-82% of clients to 36-65%.
+- A tower can go anywhere with power and a good view, including beside a MeshCore repeater.
+- **HaLow and LoRa share a band and can deafen each other.** A tower near a repeater needs antenna spacing and a filter. M1c measures how much. **If a tower makes a repeater worse, it moves or turns its power down.** The repeater was there first.
+- **A client uses one radio at a time.** Its LoRa radio sleeps while HaLow is connected, which saves battery and avoids interference between the two. It wakes when HaLow is lost.
+- **Ordinary MeshCore devices have no HaLow radio.** Their owners need new or add-on hardware to switch. Until then they can text HopCell users as usual, but can't use voice.
 - One HaLow radio may not be able to serve clients and link to other towers at once. If not, linked towers need a second HaLow module (question 1).
 - The exact boards and modules are **not chosen yet**.
 
@@ -61,66 +63,46 @@ From ISED **RSS-247 Issue 4**, section 6, for 902-928 MHz:
 | Power, conducted / radiated | 1 W / 4 W with 50+ channels; 0.25 W / 1 W with fewer | 1 W / 4 W |
 | Power density | - | 8 dBm per 3 kHz |
 
-- HopCell uses only the digital (wide, fixed channel) rules. It does no frequency hopping.
+- HopCell's HaLow radio uses the digital (wide, fixed channel) rules. It does no frequency hopping.
 - There is no extra allowance for directional antennas in this band. Radiated power must stay within 4 W (36 dBm).
-- **LoRa towers:** 29 dBm with a 6 dBi antenna is 35 dBm radiated. Over 500 kHz this is about 6.8 dBm per 3 kHz against the limit of 8. Measure it, because LoRa's power is not perfectly even. LoRa's 6 dB bandwidth must also measure at least 500 kHz.
+- **MeshCore settings** are not HopCell's to choose. See question 4 about how its narrow channel fits these rules.
 - **HaLow towers:** 27 dBm with a 6 dBi antenna is 33 dBm radiated, or about 2 dBm per 3 kHz over 1 MHz.
 - **A module's certification may cover only certain antennas.** At least one HaLow module is certified for Canada with a 1 dBi antenna. A 6 dBi antenna may need new testing.
 
-### 3.2 Channel plan
+### 3.2 Channels
 
-| Block | Channels | Use |
+| Radio | Channels | Use |
 |---|---|---|
-| LoRa | 11 channels, 500 kHz wide, 902.4 to 908.4 MHz, 600 kHz apart | 1 calling channel (902.4), 10 tower home channels |
-| HaLow | 8 channels, 1 MHz wide, centred at 920.5 to 927.5 MHz | One per cluster |
+| HaLow | 8 channels, 1 MHz wide, centred at 920.5 to 927.5 MHz | Voice, one channel per cluster |
+| LoRa | The local MeshCore channel, 909.000 MHz here | Text between towers, repeaters and clients out of HaLow range, using that network's settings |
 
 - All towers in a cluster share one HaLow channel. Neighbouring clusters pick different ones.
-- Neighbouring towers pick different LoRa home channels.
-- The plan leaves 909.000 and 910.525 MHz clear, because existing meshes use them.
+- HaLow stays at least 11 MHz above the local MeshCore channel, so filters can separate them.
+- MeshCore's frequency and settings must match the local network exactly, or clients can't join it. They are a client setting, so HopCell works in areas that use another channel.
 - Check that the chosen HaLow module allows these channels in Canada.
 - HaLow starts at 1 MHz wide because that reaches furthest. Each doubling of width costs about 3 dB. Wider channels are an option for towers close together, after version 1.
 
-### 3.3 LoRa modes
+### 3.3 Being a good MeshCore neighbour
 
-A voice message packet is 92 bytes (3.5). A 10-second message is 21 packets.
+The MeshCore channel belongs to everyone using it. HopCell clients and towers:
 
-| Mode | LoRa setting | Speed | One packet | 10 s voice message, per hop | Estimated sensitivity |
-|---|---|---|---|---|---|
-| **L5** | SF5 / 500 kHz | 62.5 kbps | 13.8 ms | 0.3 s | about -113 dBm |
-| **L6** | SF6 / 500 kHz | 37.5 kbps | 23.8 ms | 0.5 s | about -116 dBm |
-| **L7** | SF7 / 500 kHz | 21.9 kbps | 39.7 ms | 0.8 s | about -118 dBm |
-| **L8** | SF8 / 500 kHz | 12.5 kbps | 71.8 ms | 1.5 s | about -121 dBm |
-| **L9** | SF9 / 500 kHz | 7.0 kbps | 128.3 ms | 2.7 s | about -123 dBm |
-| **L10** | SF10 / 500 kHz | 3.9 kbps | 236 ms | not allowed | about -126 dBm |
+- behave as standard nodes. Clients don't repeat, and **towers don't repeat other people's traffic unless they replace a repeater**. A hundred extra repeaters would crowd the channel
+- send only what a person writes, emergency messages, MeshCore's normal announcements and rare signed notices (5.9)
+- never send voice, location updates or status automatically
 
-L10 is the **base mode**. Every device listens in L10 when idle, and beacons, requests and emergency text use it. Faster modes are agreed for each transfer.
+### 3.4 Voice format
 
-### 3.4 Sharing the LoRa channel
+Live voice uses Codec2 at 1600 bps, in packets covering 240 ms.
 
-LoRa needs no time slots, so towers don't need GPS timing.
+| Field | Bytes |
+|---|---|
+| Header | 8 |
+| Voice | 48 |
+| End-to-end tag | 8 |
+| Hop tag | 4 |
+| **Total** | **68** |
 
-1. An idle tower listens on its home channel in L10. Its clients listen there too.
-2. To send, a device checks that the receiver's home channel is quiet, then sends a short L10 request: who, how much, what priority.
-3. The receiver answers with the fastest mode the signal allows, with 10 dB to spare where possible, or "wait".
-4. The sender sends its packets in that mode, for **at most 1 second**, then stops and listens. Longer transfers continue in further turns, so emergencies and text can get in between.
-5. The receiver lists the missing packets, and only those are sent again.
-6. With no answer, the sender waits a random time that grows with each try, and tries again. After 5 failed tries it picks another route.
-
-Each tower sends an L10 beacon on the calling channel about every 30 seconds, at a slightly random time. It holds network, tower, home channel, HaLow channel, load, flags and a tag. New clients listen for beacons on the calling channel. Towers also listen there when they start up and briefly at random times, to find new neighbours.
-
-### 3.5 Voice formats
-
-| | Live (HaLow) | Voice message (LoRa) |
-|---|---|---|
-| Codec | Codec2, 1600 bps | Codec2, 1200 bps |
-| Packet covers | 240 ms | 480 ms |
-| Header | 8 bytes | 8 bytes |
-| Voice | 48 bytes | 72 bytes |
-| End-to-end tag | 8 bytes | 8 bytes |
-| Hop tag | 4 bytes | 4 bytes |
-| **Total** | **68 bytes** | **92 bytes** |
-
-- The header is type 1, source 2, call or message number 2, counter 3. The destination is given when the call or transfer starts.
+- The header is type 1, source 2, call number 2, counter 3. The destination is given when the call starts.
 - The **end-to-end tag** lets the receiving client check the talker (private and one-to-one voice). The **hop tag** lets the next radio check the sender before relaying (5.8).
 - HaLow resends lost packets itself. What is still missing in live voice is faded over.
 - Clearer live voice at about 16 kbps is possible after version 1, but cuts the number of calls to about a third (9.3).
@@ -130,31 +112,47 @@ Each tower sends an L10 beacon on the calling channel about every 30 seconds, at
 ### 4.1 Clusters over HaLow
 
 - Towers in HaLow range of each other link up and form a cluster. A link needs 10 dB of spare signal.
-- Live voice should cross **3 tower links or fewer. 5 is the limit.** Beyond that, one-to-one voice becomes a voice message.
+- Live voice should cross **3 tower links or fewer. 5 is the limit.**
 - Each tower measures how busy the HaLow channel is. New live calls are refused with "busy" once voice would use more than half of the channel's time. Emergency calls are never refused; the lowest-priority call is dropped instead.
-- Clusters are never joined into one large live network. If two clusters come into HaLow range, they move to one channel when no call is active.
+- If two clusters come into HaLow range, they move to one channel when no call is active.
+- **There is no live voice between clusters.** They are joined for text only, through MeshCore.
 
-### 4.2 Long distance over LoRa
+### 4.2 Routing and upkeep
 
-- LoRa joins the clusters and single towers into one network for text and voice messages.
-- Each message is passed from tower to tower and stored until the next tower confirms it.
-- **Mixed routes:** a message uses HaLow links wherever they exist and LoRa only for the gaps. This saves LoRa airtime.
+- **Finding neighbours:** towers hear each other's HaLow beacons, check each other's passes, then measure the link.
+- **Routing:** each tower shares its link qualities with its cluster. All compute the route with the least total airtime, counting expected resends.
+- **Failure:** a neighbour is lost after three missed keepalives. Towers recompute and move active calls.
+- **Client list:** each tower knows which clients are connected in its cluster. The newest connection wins.
+- **Joining clients** choose the tower with the best signal in both directions, and roam when another is clearly better for several checks.
+- **Time:** devices need the correct date to check passes. Towers get it from GPS, a neighbour, or an admin's client.
 
-### 4.3 Routing and upkeep
+### 4.3 Passing text between HaLow and MeshCore
 
-- **Finding neighbours:** towers hear each other's beacons, check each other's passes, then measure the link on both radios.
-- **Routing:** each tower shares its link qualities with the others. All compute the route with the least total airtime, counting expected resends. Updates are sent only when something changes noticeably, to save airtime.
-- **Failure:** a neighbour is lost after three missed keepalives on HaLow or three missed beacons on LoRa. Towers recompute; messages continue from the last tower holding them.
-- **Isolation:** a cut-off tower keeps serving its own clients.
-- **User directory:** each tower keeps every client's short number, current tower and last-seen time. The newest signed registration wins.
-- **Joining clients** choose the tower with the best signal in both directions, preferring one within HaLow range. They roam when another is clearly better for several checks.
-- **Time:** devices need the correct date to check passes. Towers get it from GPS or a neighbour; clients get it from their tower.
+MeshCore already has a bridge feature that passes whole packets, unchanged, between two repeaters over a serial cable or ESP-NOW. HopCell adds HaLow as another way to do this.
+
+1. The client builds a normal MeshCore packet, encrypted and signed with its own key where MeshCore does so.
+2. Over HaLow it hands the packet to its tower.
+3. The tower sends the packet over LoRa **unchanged**. Only the client's own tower does this, so it goes out once.
+4. In the other direction, the tower passes MeshCore packets it hears to its HaLow clients.
+5. Both sides remember recent packets and drop duplicates.
+
+- **Inside a cluster**, a private message is tried over HaLow first and uses no LoRa airtime if it is confirmed. Channel messages also go out over LoRa, so ordinary MeshCore users see them.
+- If the tower's LoRa side fails, the client is told and switches to its own LoRa radio.
+- Towers can't read private messages.
+
+**Three ways to build a tower**
+
+| Type | How | Effect on MeshCore |
+|---|---|---|
+| **New tower** (default) | Own LoRa radio that only passes its clients' packets | Doesn't repeat, so adds little traffic |
+| **Attached to a repeater** | HaLow box wired to a repeater's serial port. The repeater needs MeshCore's bridge build, with its owner's agreement | Repeater keeps working as before |
+| **Combined repeater** | One device with HaLow and MeshCore repeater functions | Replaces a repeater, with its owner's agreement |
 
 ## 5. Identity and registration
 
 ### 5.1 Unique identity
 
-- On first start, each device generates its own signing key pair (Ed25519) using the hardware random generator.
+- On first start, each device generates its own signing key pair (Ed25519) using the hardware random generator. MeshCore identities also use Ed25519, so a client should use **one key for both**. That links a person's voice and text contact automatically. M4 must confirm this is safe and works; if not, the client keeps two keys and signs one with the other.
 - **Permanent ID:** the first 16 bytes of the SHA-256 of its public key. An accidental duplicate is practically impossible.
 - **Short number:** assigned at registration and used on air. Admins get separate number ranges so two can't issue the same one while disconnected. Towers reject duplicates.
 - Copying a device means extracting its secret key. Turn on the chip's secure boot and flash encryption. If one ID appears at two distant towers at once, both are flagged to admins.
@@ -182,7 +180,7 @@ Towers check the level on every talk request. The client firmware is never trust
 
 1. The user picks **Request access** and enters a name and note.
 2. The client sends these with its public key. Its secret key never leaves the device.
-3. Towers deliver the request to the owner and admins, and hold it if none are online (up to 7 days).
+3. Towers in the cluster deliver the request to the owner and admins, and hold it if none are connected (up to 7 days). An admin elsewhere can be shown the request in person, or sent the code by text.
 4. Both screens show the same 10-character code, derived from the client's public key. The admin compares it in person or by phone.
 5. The admin approves with a level, declines, or blocks.
 6. The client receives a signed **pass**: permanent ID, short number, name, level, issue date, expiry date, network ID.
@@ -191,10 +189,10 @@ Limits: one open request per device, and at most 5 new requests per tower per ho
 
 ### 5.5 Removal
 
-- The owner or an admin signs a removal, which spreads to all reachable towers. Others receive it when they reconnect.
+- The owner or an admin signs a removal, which spreads to all towers in the cluster. Other clusters receive it as a signed notice (5.9).
 - Towers then refuse the device. Passes also expire after one year unless renewed.
-- Private groups it belonged to get new keys.
-- A removed device can still hear Public and can physically transmit. Towers ignore it.
+- Private groups it belonged to get new voice keys and a new MeshCore channel.
+- A removed device can still hear Public and can physically transmit. Towers ignore it. **It can still use MeshCore**; people can block it on their own clients.
 
 ### 5.6 Towers
 
@@ -238,26 +236,35 @@ Either can happen without the other. If nobody reviews it, the tower stays on pr
 
 ### 5.8 Hop keys
 
-- When a client joins a tower, each checks the other's pass and they agree a **session key** (X25519). Neighbouring towers do the same. One key set covers both radios.
+- When a client joins a tower, each checks the other's pass and they agree a **session key** (X25519). Neighbouring towers do the same. MeshCore text uses MeshCore's own encryption instead.
 - Every packet sent to a tower carries a hop tag made with that key. The tower drops packets that fail, then adds a new tag for the next hop.
-- **HaLow's own WiFi password is not relied on.** Any HopCell device may connect to a tower's HaLow, and HopCell's passes decide what it can do.
+- **HaLow's own WiFi password is not relied on.** Any HopCell device may connect to a tower's HaLow, and HopCell's passes decide what it can do. **Text needs no pass:** a tower passes MeshCore packets for any connected device, within a rate limit, because the same person could send them by LoRa anyway.
 - For broadcasts to clients, the tower uses a **tower key** given to its registered clients. Any of them could misuse it to forge a broadcast nearby, but towers would not relay the forgery.
 - Unregistered clients also agree a session key, tied only to their device ID. It allows access requests and emergency calls, nothing else.
-- An L10 emergency message from a registered client carries an 8-byte tag. One from an unregistered client has no tag and is marked "Unregistered".
+- Emergency calls from unregistered clients are marked "Unregistered".
 - The hop tag is only 4 bytes to save airtime. Towers drop a sender after repeated failures.
+
+### 5.9 Signed notices between clusters
+
+Clusters share no HaLow link, so changes such as removals must be carried between them.
+
+- A notice is small and signed by the owner or an admin. It can't be forged or altered, so it doesn't matter who carries it.
+- **By client:** each client keeps recent notices and gives them to any tower it connects to.
+- **By MeshCore:** an admin can also send a notice on the network's private MeshCore channel. Towers and clients that hear it use it.
+- New passes need no notice. Any tower can check a pass using the owner's public key and the admin's pass.
+- Until a notice arrives, a removed device can still talk in a cluster that hasn't heard. Passes also expire after one year.
 
 ## 6. Voice and text
 
-### 6.1 Which path voice takes
+### 6.1 What you can do from where
 
-| Who you are talking to | Path | Screen shows |
+| Who you are talking to | In your cluster | Anywhere else MeshCore reaches |
 |---|---|---|
-| One person, reachable over HaLow within 5 tower links | Live, HaLow | **Live** |
-| One person, anywhere else on the network | Voice message, LoRa | **Long range, 10 s** |
-| Private group | Live, HaLow. Reaches members in your cluster | **Live**, with how many members can hear |
-| Public | Live, HaLow. Reaches the chosen range in your cluster (6.5) | **Live, Public - not private** |
+| One person | Live voice and text | Text |
+| Private group | Live voice and text | Text |
+| Public | Live voice and text | Text |
 
-The client picks the path before the talk beep, so the user knows which rules apply. If someone moves out of HaLow range during a call, the next press of the button uses long range.
+The client shows **Live** or **Text only** before the user presses the button. It also shows whether it is connected by **HaLow** or **LoRa**. Text works on both, so it carries on when towers are down.
 
 ### 6.2 Live push-to-talk
 
@@ -275,39 +282,26 @@ Goal: beep within 0.5 seconds inside a cluster.
 |---|---|---|---|
 | Encryption | Key shared by two devices | Group key | Published key, not private |
 | Talk limit | 60 s | 60 s | 30 s, then 5 s pause |
-| Not reachable | Switches to long range | Continues without them | - |
+| Not reachable | "Text only" | Continues without them | - |
 
 - Late joiners hear the current talker within a second or so.
 - The talker's name or number is shown.
 - Private and one-to-one voice is encrypted from client to client. Towers can see who is calling, but not the content.
 - The group creator distributes its key, encrypted to each member.
 
-### 6.3 Long-range voice messages
+### 6.3 Text messages over MeshCore
 
-1. The user holds the button and talks for **up to 10 seconds**. The client beeps at 8 seconds and stops at 10.
-2. On release, the client sends the recording to its tower, over HaLow if in range, otherwise over LoRa.
-3. Towers pass it along (4.2). Missing pieces are resent, so it arrives complete.
-4. The other client plays it once enough has arrived to play without gaps, and confirms. The sender sees "Delivered".
+- **Path:** HaLow to the tower when in range, otherwise the client's own LoRa radio. The switch is automatic and the person's name, contacts and messages stay the same.
+- Texts are ordinary MeshCore messages **under that person's own MeshCore name**, whichever path they take.
+- **One-to-one:** MeshCore private messages, with its own encryption and delivery confirmation.
+- **Private groups:** each HopCell group has a matching private MeshCore channel. Members get both keys together.
+- **Public:** the local MeshCore Public channel, shared with everyone on that network. The screen shows **"Public - not private"**.
+- Messages are limited to about 133 characters.
+- HopCell levels don't apply to text. MeshCore gives no message priority over another, but a tower sends its own clients' emergency texts first.
+- In MeshCore channels, a sender's name isn't proven: anyone with the channel key can use any name. Private messages don't have this weakness in the same way, so use them when identity matters.
+- There is no offline storage in version 1, beyond what the local MeshCore network offers, such as room servers.
 
-**Limits**
-
-- **One message at a time per person.** The next can be sent once the last is delivered or has failed, and at least 10 seconds after it was sent.
-- Voice messages may use at most **30% of a LoRa channel's time**, measured over 5 minutes. Above that, the client shows "Long range busy" and offers to send text.
-- A message not delivered within 2 minutes to someone who is online is marked "Failed".
-- If the person is offline, their last tower holds up to 3 voice messages for 7 days.
-
-Expected delivery is about 4-8 seconds after release on a typical 4-tower route using LoRa throughout, and less when part of the route is HaLow. It takes longer when the channel is busy.
-
-### 6.4 Text messages
-
-- Registered users can text one person, a private group or Public. Unregistered clients can only send emergency text and access requests.
-- **Text reaches the whole network**, over HaLow inside a cluster and LoRa between clusters. This keeps group members in other clusters included when they can't hear the group's voice.
-- One-to-one and group texts are encrypted from client to client, with the same keys as voice. Public text is not private, and is rate-limited.
-- A message can be up to 160 bytes (about 160 English characters; fewer with accents or emoji). That is 3 LoRa packets at most.
-- Each hop confirms delivery and resends if needed. For one-to-one texts, the sender sees "Delivered" once the other client confirms.
-- If the person is offline, their last tower holds the message for up to 7 days.
-
-### 6.5 Public voice ranges
+### 6.4 Public voice ranges
 
 | Range | Reaches |
 |---|---|
@@ -317,27 +311,26 @@ Expected delivery is about 4-8 seconds after release on a typical 4-tower route 
 
 Every tower in range must repeat Public voice on the same channel, so wide ranges are expensive. Only one Cluster talker is allowed at a time. Public can be muted but not deleted.
 
-### 6.6 Priority
+### 6.5 Voice priority
 
-| Order | Live voice (HaLow) | LoRa |
-|---|---|---|
-| 1 | Emergency, registered | Emergency, registered |
-| 2 | Emergency, unregistered | Emergency, unregistered |
-| 3 | One-to-one | Network control |
-| 4 | Private group | Text |
-| 5 | Public | Voice messages |
+1. Emergency, registered
+2. Emergency, unregistered
+3. One-to-one
+4. Private group
+5. Public
 
-Users may swap one-to-one and private group for what they hear. On HaLow, a higher-priority call can end a lower one. On LoRa, higher priority goes first at the next turn, within about a second.
+Users may swap 3 and 4 for what they hear. A higher-priority call can end a lower one.
 
 ## 7. Emergency calls
 
 - Hold the emergency button for 3 seconds.
-- The client first sends an **emergency text with device ID, and location if available**, on both radios. This is the part most likely to get through.
-- **Inside the cluster**, voice is live and reaches nearby towers, admins and chosen responders. A responder can extend it to the whole cluster.
-- **Beyond the cluster**, emergency voice goes over LoRa as 10-second messages to all admins and chosen responders. This is the one case where LoRa voice goes to several people. The 30% limit and the pause between messages don't apply to registered users.
-- Unregistered calls are marked **"Unregistered"**. Their content, including location, is not private.
-- Unregistered limits: 30 s live talk, then 5 s pause, or one 10-second message every 30 seconds. After 3 turns, a responder must keep the call open. Limits also apply per tower, because wiping a device gives it a new ID.
-- Admins can block repeat abusers.
+- **By MeshCore:** the client sends an emergency text with its name, and location if available, as a private message to each chosen responder. It repeats until someone confirms, up to 5 times. It goes by HaLow and by the client's own LoRa radio, so it works without a tower, but **MeshCore gives it no priority and delivery isn't guaranteed**.
+- **By HaLow:** if a tower is in range, voice is live and reaches nearby towers, admins and chosen responders. A responder can extend it to the whole cluster.
+- The screen shows separately whether the text was confirmed and whether anyone is hearing the voice.
+- A client needs at least one responder saved as a MeshCore contact. It warns the user if there is none.
+- Unregistered voice calls are marked **"Unregistered"**. Their content, including location, is not private.
+- Unregistered voice limits: 30 s talk, then 5 s pause. After 3 turns, a responder must keep the call open. Limits also apply per tower, because wiping a device gives it a new ID.
+- Admins can block repeat abusers from voice.
 - **The emergency screen must say: "This does not call 911."** Each network should have at least two responders.
 
 ## 8. Security summary
@@ -346,13 +339,14 @@ Users may swap one-to-one and private group for what they hear. On HaLow, a high
 |---|---|---|
 | Modified client seeks more range | Towers enforce levels | - |
 | Cloned device | Secret key, locked storage, duplicate alert | Skilled physical attack |
-| Stolen tower | No owner key on it; remove its pass | It can disrupt until removed. Stored messages stay encrypted, except Public |
+| Stolen tower | No owner key on it; remove its pass | It can disrupt its cluster until removed. It can't read private messages |
 | Recorded transmissions replayed | Counters and session keys | - |
 | Fake Public traffic near a listener | Towers check a hop tag before relaying (5.8) | A direct forged broadcast using the published key is possible |
-| Flooding LoRa with voice messages | One at a time per person, 30% limit, text goes first | Many devices together can still slow it |
-| Jamming | Two radios at different ends of the band | Can't be fully prevented |
+| Removed person keeps talking elsewhere | Signed notices, yearly expiry | A distant cluster may hear late |
+| Forged or unwanted text | MeshCore's own protection; blocking on the client | HopCell can't enforce its rules on MeshCore |
+| Jamming | Voice and text use different parts of the band | Can't be fully prevented |
 
-Encryption: X25519 key agreement and ChaCha20-Poly1305, using an existing, reviewed library. On-air tags are shortened to 8 bytes end to end and 4 bytes per hop.
+Voice encryption: X25519 key agreement and ChaCha20-Poly1305, using an existing, reviewed library. On-air tags are shortened to 8 bytes end to end and 4 bytes per hop.
 
 ## 9. Planning target: 100 towers, 100 clients
 
@@ -374,11 +368,12 @@ Distances use the 304 repeaters and 104 clients that share a believable position
 What this tells us:
 
 - **About one tower per client is realistic**, so the 100/100 target stays.
-- **Towers cluster.** This suits HaLow inside the clusters and LoRa between them.
-- **High sites matter for LoRa.** Counting distance only, 5 km links leave the repeaters in 65 separate groups, 12 km in 19, and 30 km in 2.
-- **The layout doesn't prove HopCell's range.** That network's links were made with different radio settings, which HopCell doesn't use.
+- **Towers cluster.** This suits HaLow voice inside the clusters, with MeshCore text between them.
+- **MeshCore already joins the region for text**, so HopCell only needs to connect to it.
+- **HaLow reaches 67-80% of clients at best** (9.2), so the LoRa fallback is needed.
+- **The layout doesn't prove HaLow's range.** Its links were made with LoRa, which reaches much further.
 
-### 9.2 Simulated reach
+### 9.2 Simulated live voice reach
 
 Simulated on 2026-12-26 using those positions and three terrain assumptions, tuned to roughly match that network's hop counts. Links need 10 dB of spare signal.
 
@@ -389,9 +384,8 @@ Simulated on 2026-12-26 using those positions and three terrain assumptions, tun
 | Clients a typical user can reach live | 3-5 | 3-9 |
 | Clusters of 2 or more towers | 6-9 | 24-32 |
 | Towers on their own | 15-18 | 54-94 |
-| Clients reached by text (L10) | 66-82% | 89-92% |
 
-- The 100 towers were chosen for HaLow reach. Chosen for LoRa instead, 100 towers reached 86-90% of clients with L9 or better, which is enough for voice messages. **Real sites must balance both.**
+- The 100 towers were chosen for HaLow reach. Text reach is whatever the local MeshCore network gives each client, and isn't simulated here.
 - There is no real terrain in this model, and antennas are assumed. Treat it as a comparison, not a coverage promise.
 
 ### 9.3 Live calls at once
@@ -413,45 +407,100 @@ Assumes voice uses half of the channel's time. Group calls cost more, because ev
 | Item | Figure |
 |---|---|
 | Live voice delay | about 0.3-0.5 s up to 5 tower links (estimate) |
-| Voice messages per minute on one shared LoRa channel, 4-tower route | about 4 with L7, 2-3 with L8, at 30% use |
-| Boards | 100 for towers, 100 for clients, each with a HaLow module and a LoRa radio |
+| Text delay | Set by MeshCore, typically 4 repeaters away from the measuring radio |
+| Boards | 100 towers and 100 clients, each with a HaLow module and a LoRa radio |
 
-## 10. Build plan
+## 10. After version 1: long-range voice messages
+
+One-to-one voice of up to 10 seconds, sent as a recording between clusters. It needs a second LoRa radio in the towers, on HopCell's own channels, never on the MeshCore channel. The design is kept here so the hardware can allow for it.
+
+- **Channels:** 11 LoRa channels, 500 kHz wide, 902.4 to 908.4 MHz, 600 kHz apart: 1 calling channel (902.4) and 10 tower home channels.
+- **Towers:** SX1262 with an amplifier, 29 dBm and a 6 dBi antenna. That is about 6.8 dBm per 3 kHz against the limit of 8, so it must be measured.
+- **Clients:** within HaLow range they send recordings through the tower. A client using its own LoRa radio must leave the MeshCore channel for a few seconds and may miss texts.
+- **Format:** Codec2 at 1200 bps, 92-byte packets covering 480 ms each, 21 packets for 10 seconds.
+
+### 10.1 LoRa modes
+
+| Mode | LoRa setting | Speed | One packet | 10 s voice message, per hop | Estimated sensitivity |
+|---|---|---|---|---|---|
+| **L5** | SF5 / 500 kHz | 62.5 kbps | 13.8 ms | 0.3 s | about -113 dBm |
+| **L6** | SF6 / 500 kHz | 37.5 kbps | 23.8 ms | 0.5 s | about -116 dBm |
+| **L7** | SF7 / 500 kHz | 21.9 kbps | 39.7 ms | 0.8 s | about -118 dBm |
+| **L8** | SF8 / 500 kHz | 12.5 kbps | 71.8 ms | 1.5 s | about -121 dBm |
+| **L9** | SF9 / 500 kHz | 7.0 kbps | 128.3 ms | 2.7 s | about -123 dBm |
+| **L10** | SF10 / 500 kHz | 3.9 kbps | 236 ms | not allowed | about -126 dBm |
+
+L10 is the **base mode**. Every device listens in L10 when idle, and beacons and requests use it. Faster modes are agreed for each transfer.
+
+### 10.2 Sharing the LoRa channel
+
+LoRa needs no time slots, so towers don't need GPS timing.
+
+1. An idle tower listens on its home channel in L10. Its clients listen there too.
+2. To send, a device checks that the receiver's home channel is quiet, then sends a short L10 request: who, how much, what priority.
+3. The receiver answers with the fastest mode the signal allows, with 10 dB to spare where possible, or "wait".
+4. The sender sends its packets in that mode, for **at most 1 second**, then stops and listens. Longer transfers continue in further turns, so other messages can get in between.
+5. The receiver lists the missing packets, and only those are sent again.
+6. With no answer, the sender waits a random time that grows with each try, and tries again. After 5 failed tries it picks another route.
+
+Each tower sends an L10 beacon on the calling channel about every 30 seconds, at a slightly random time. It holds network, tower, home channel, HaLow channel, load, flags and a tag. New clients listen for beacons on the calling channel. Towers also listen there when they start up and briefly at random times, to find new neighbours.
+
+### 10.3 Sending a voice message
+
+1. The user holds the button and talks for **up to 10 seconds**. The client beeps at 8 seconds and stops at 10.
+2. On release, the client sends the recording to its tower, over HaLow if in range, otherwise over LoRa.
+3. Towers pass it along, using HaLow links where they exist and LoRa for the gaps. Missing pieces are resent, so it arrives complete.
+4. The other client plays it once enough has arrived to play without gaps, and confirms. The sender sees "Delivered".
+
+**Limits**
+
+- **One message at a time per person.** The next can be sent once the last is delivered or has failed, and at least 10 seconds after it was sent.
+- Voice messages may use at most **30% of a LoRa channel's time**, measured over 5 minutes. Above that, the client shows "Long range busy" and offers to send text.
+- A message not delivered within 2 minutes to someone who is online is marked "Failed".
+- If the person is offline, their last tower holds up to 3 voice messages for 7 days.
+
+Expected delivery is about 4-8 seconds after release on a typical 4-tower route using LoRa throughout, and less when part of the route is HaLow. It takes longer when the channel is busy.
+
+Emergency voice may use these messages to reach all admins and responders, ahead of everything else.
+
+## 11. Build plan
 
 | Step | Work | Done when |
 |---|---|---|
-| **M0** | Voice test on a PC: Codec2 1600 with 240 ms gaps at 0, 2, 5 and 10% loss, and a clean 10-second Codec2 1200 message | Both are understandable; highest acceptable live loss is known |
+| **M0** | Voice test on a PC: Codec2 1600 with 240 ms gaps at 0, 2, 5 and 10% loss | Speech is understandable; highest acceptable loss is known |
 | **M1a** | **HaLow test, the riskiest part.** Client to tower, tower to tower, and both at once on one module | It is known whether one module can do both, on which processor, and with what range and delay |
-| **M1b** | LoRa test of every mode with a 29 dBm tower board, on a hilltop link, a street-level link and client to tower | Range and loss logged; power density and bandwidth measured |
-| **M1c** | Both radios on one mast, with filters | Loss on each radio while the other transmits is known; the rule in section 2 is kept or dropped |
-| **M2** | PC simulator using the real positions, terrain and M1 results: first a 100-tower area, then all 304 | Live loss within the M0 limit over 3 links; 95% of voice messages on 4-tower routes delivered within 15 s at 30% use; text not delayed by voice messages beyond 2 s per hop |
-| **M3** | Live voice between two clients through one tower | Beep within 0.5 s; speech understood reliably |
-| **M4** | One tower, 3-5 clients, registration, Public | Levels enforced; removal works; packets with a bad hop tag are dropped |
+| **M1b** | Pass real MeshCore packets from a HaLow client through a tower's LoRa radio and back, then switch the client between HaLow and LoRa | Texts and confirmations work both ways under the client's own name; no duplicates; switching loses no messages |
+| **M1c** | HaLow and LoRa on one tower, then beside your own MeshCore repeater, with filters | Loss on each radio while the other transmits is known; the repeater is not noticeably worse |
+| **M2** | PC simulator of HaLow clusters using the real positions, terrain and M1 results | Live loss within the M0 limit over 3 links; call limits confirmed |
+| **M3** | Live voice between two clients through one tower | Beep within 0.5 s; speech understood reliably; battery life measured |
+| **M4** | One tower, 3-5 clients, registration, Public, matching MeshCore contacts and channels | Levels enforced; removal works; packets with a bad hop tag are dropped; one key for both networks is confirmed or replaced |
 | **M5** | Three towers linked by HaLow, with roaming | Live calls recover within 5 s after one tower is unplugged |
-| **M6** | Two clusters joined only by LoRa: text and voice messages | All four LoRa rules hold: 10-second limit, one at a time, priority order, and group text without group voice |
+| **M6** | Two separate clusters | Text works between them; a removal made in one reaches the other as a signed notice |
 | **M7** | Private groups and emergency | All of sections 6 and 7 pass |
-| **M8** | Outdoor pilot of version 1, 3-5 towers, at least one on a high site | Two weeks of use with logs reviewed |
-| **M9** | After version 1: Operators, tower probation and promotion, clearer live voice, wider HaLow channels | Operator can't act outside their tower; probation and promotion work |
+| **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use with logs reviewed; no complaints from the MeshCore network |
+| **M9** | After version 1: long-range voice messages (section 10), Operators, tower probation and promotion, clearer live voice, wider HaLow channels | Voice messages arrive within 15 s on 95% of 4-tower routes; Operator can't act outside their tower |
 
-M0 and M1 can run in parallel. **Don't order parts for more than a test set until M1a and M1c pass.**
+M0 and M1 can run in parallel. **Don't order parts for more than a test set until M1a, M1b and M1c pass.**
 
-**If M1a fails:** use a second HaLow module on linked towers, or a small Linux computer. If neither works, each tower becomes its own cluster: live voice stays on one tower, and LoRa carries everything else.
+**If M1a fails:** use a second HaLow module on linked towers, or a small Linux computer. If neither works, each tower becomes its own cluster, with live voice on one tower and text everywhere else.
+
+**If M1b fails:** clients send all text by their own LoRa radio, and HaLow carries voice only. If the software can't share one processor, the client gets a second small one just for MeshCore. Either way, people keep their own names.
 
 Node positions for M2 come from the mcIRC node database. Keep them out of anything published, since they include people's home locations.
 
-## 11. Open questions
+## 12. Open questions
 
 1. **Can one HaLow module serve clients and link to other towers at once?** Not confirmed. Morse Micro's 802.11s mesh is still beta on Linux, and its relay feature for small boards is alpha. M1a decides.
 2. **Which processor for towers?** An ESP32-S3 is cheapest, and Morse Micro's ESP32 software includes access-point and client examples, but it is a pre-release. A small Linux computer has better HaLow support but costs more and uses more power.
-3. **Which boards and modules?** Towers need an SX1262 with an amplifier that reaches 29 dBm. HaLow modules should be certified for Canada; some are listed as such, but the ones in the ESP32 guides read so far don't mention it.
-4. **Certification.** What do custom firmware, higher-gain antennas and two transmitters in one box need in Canada? Ask ISED or a test lab now, and resolve it before wide deployment.
-5. **Will filters separate the two radios?** If not, LoRa waits whenever a tower carries a live call, which could delay messages on busy towers.
-6. **Are 10 LoRa home channels enough where towers cluster?** A typical tower has 13 others within 10 km, and the densest 44. M2 decides.
-7. **How long will a client's battery last?** It must listen on both radios. Measure in M3.
-8. **Can the ESP32-S3 run Codec2 and both radios together comfortably?** Measure in M3. Codec2 is LGPL 2.1, which adds conditions if firmware is distributed.
-9. **Which sites can be high sites?** They decide whether LoRa joins the clusters together.
+3. **Which boards and modules?** HaLow modules should be certified for Canada; some are listed as such, but the ones in the ESP32 guides read so far don't mention it.
+4. **Regulatory check.** What do custom firmware, higher-gain antennas and two transmitters in one box need in Canada? Also ask which rule covers MeshCore's setup: its fixed 62.5 kHz channel is neither hopping nor 500 kHz wide, so it matches neither column in 3.1. HopCell clients would be transmitting that way too.
+5. **Can MeshCore and the HaLow software share one ESP32-S3, along with Codec2?** Both are open source (MIT and Apache 2.0), but they come from different build systems. M1b decides. Codec2 is LGPL 2.1, which adds conditions if firmware is distributed.
+6. **How long will a client's battery last?** Its LoRa radio sleeps on HaLow, but HaLow must stay connected. Measure in M3.
+7. **Is one key for MeshCore and HopCell safe?** Have it reviewed before M4 finishes.
+8. **How will MeshCore updates be followed?** Clients and towers must stay compatible as that network changes. Offer the HaLow bridge to the MeshCore project, so HopCell doesn't have to maintain its own copy.
+9. **Will the local MeshCore community want this?** Ask before adding towers or changing repeaters.
 
-## 12. Sources
+## 13. Sources
 
 - Network distribution: mcIRC node database and Public channel log, one radio, read 2026-12-26.
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local)
@@ -459,3 +508,4 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 - [Codec2 source](https://raw.githubusercontent.com/drowe67/codec2/main/src/codec2.c)
 - WiFi HaLow: [MM8108-M20 datasheet](https://docs.morsemicro.com/datasheets/mm8108-m20-preliminary-data-sheet), [mesh on ESP32-S3](https://community.morsemicro.com/t/can-i-create-a-mesh-network-using-an-esp32-s3-and-a-fgh100maamd/1734)
 - HaLow software and modules: [Morse Micro for ESP32](https://components.espressif.com/components/morsemicro/halow), [OpenWrt release notes](https://docs.morsemicro.com/software-releases/openwrt-software-release-notes), [module list](https://morsemicro.com/products/modules)
+- [MeshCore](https://github.com/meshcore-dev/MeshCore), its [packet format](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/packet_format.md) and [bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md)
