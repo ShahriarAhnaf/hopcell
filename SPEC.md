@@ -1,8 +1,8 @@
 # HopCell specification
 
-Version 0.18 (draft), 2026-12-26
+Version 0.19 (draft), 2026-12-26
 
-**Winternet** is a wireless network of its own, separate from the regular internet. **HopCell** is the radios and app that people use to join it. HopCell radios include the towers.
+**[Winternet](https://github.com/bclml/winternet)** links different kinds of wireless connection, such as HaLow, LoRa and ham radio, into one network that is separate from the regular internet. **HopCell** is a set of radios and an app that connect to it. The network's rules and protocol have their own repository. **If the two ever differ, the Winternet repository is right.** HopCell radios include the towers.
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients recorded voice messages and a fast local connection. Live voice is kept for admins in emergencies. Towers are designed to run on solar power.
 
@@ -216,6 +216,8 @@ MeshCore already has a bridge feature that passes whole packets, unchanged, betw
 | **Combined repeater** | One device with HaLow and MeshCore repeater functions | Replaces a repeater, with its owner's agreement |
 
 ### 4.4 Plugging in other networks (after version 1)
+
+This is the job of the [Winternet hub](https://github.com/bclml/winternet/blob/main/HUB.md), a Raspberry Pi with the different radios plugged in. HopCell towers connect to it.
 
 The long-term aim is a new, independent internet that people can join with whatever they have. Other equipment and networks connect through a **gateway**: a tower, or a box wired to one, that speaks both languages.
 

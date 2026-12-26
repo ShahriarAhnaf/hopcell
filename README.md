@@ -1,6 +1,6 @@
 # HopCell
 
-**Winternet** is a wireless network of its own, separate from the regular internet. **HopCell** is the radios and app that people use to join it.
+**[Winternet](https://github.com/bclml/winternet)** links different kinds of wireless connection, such as HaLow, LoRa and ham radio, into one network that is separate from the regular internet. **HopCell** is a set of radios and an app that connect to it.
 
 A design that adds long-range WiFi (HaLow) and recorded voice messages to an existing [MeshCore](https://github.com/meshcore-dev/MeshCore) LoRa text network. It needs no internet, cellular service or central server.
 

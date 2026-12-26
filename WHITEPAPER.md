@@ -4,7 +4,7 @@ December 26, 2026
 
 ## Summary
 
-**Winternet** is a wireless network of its own, separate from the regular internet. **HopCell** is the radios and app that people use to join it.
+**[Winternet](https://github.com/bclml/winternet)** links different kinds of wireless connection, such as HaLow, LoRa and ham radio, into one network that is separate from the regular internet. **HopCell** is a set of radios and an app that connect to it.
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore text network. **Text works at every level. Voice messages work wherever towers are linked by HaLow. Live voice is kept for admins in emergencies.**
 
@@ -111,7 +111,7 @@ Each level has a chosen technology and at least one alternative.
 
 ## Other networks can plug in, but not the internet
 
-After version 1, anything that helps the network may connect through a **gateway**, which speaks both languages. The one exception is the regular internet. Every gateway needs a key from an admin and can be banned.
+Anything that helps the network may connect through a **gateway**, which speaks both languages. The plan is a **hub**: a Raspberry Pi with the different radios plugged in. One per city may be enough where local repeaters already give coverage, as long as the hubs can reach each other without the internet. The one exception is the regular internet. Every gateway needs a key from an admin and can be banned.
 
 | Candidate | What it would add | Main limit |
 | --- | --- | --- |
@@ -166,7 +166,7 @@ The first code, for network keys and bans, is written and tested on a PC. No rad
 
 ## Sources
 
-- [HopCell specification](SPEC.md), version 0.18, including its simulations and power estimates
+- [HopCell specification](SPEC.md), version 0.19, including its simulations and power estimates
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local), the rules for 902-928 MHz
 - [MeshCore bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md) and [OpenMANET voice](https://openmanet.github.io/docs/comms/how-it-works)
 - [LR2021 support in MeshCore](https://mesh101.com/news/post-33-lora-plus-family-complete/)
