@@ -1,6 +1,6 @@
 # HopCell
 
-A design for solar-powered towers that add long-range WiFi (HaLow) and recorded voice messages to an existing [MeshCore](https://github.com/meshcore-dev/MeshCore) LoRa text network. It needs no internet, cellular service or central server.
+A design that adds long-range WiFi (HaLow) and recorded voice messages to an existing [MeshCore](https://github.com/meshcore-dev/MeshCore) LoRa text network. It needs no internet, cellular service or central server.
 
 **This is a design on paper.** Nothing has been built or radio-tested yet. Range, capacity and solar figures are estimates. HopCell does not call 911.
 
@@ -14,6 +14,14 @@ A design for solar-powered towers that add long-range WiFi (HaLow) and recorded 
 | No tower at all | LoRa, radio to radio | Text, if close enough |
 
 Live voice is kept for admins in emergencies.
+
+People can carry any of three companions, and all of them can text each other:
+
+| Companion | HaLow tower in range | Only a LoRa tower in range | No tower in range |
+|---|---|---|---|
+| LoRa only (any MeshCore companion) | Text | Text | Text, direct only |
+| HaLow only | Text and voice | Nothing | Nothing |
+| LoRa and HaLow (recommended) | Text and voice | Text | Text, direct only |
 
 - **[White paper](WHITEPAPER.md):** a short overview with diagrams
 - **[Specification](SPEC.md):** the full design, test plan and open questions

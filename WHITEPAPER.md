@@ -4,7 +4,7 @@ December 26, 2026
 
 ## Summary
 
-HopCell adds long-range WiFi (HaLow) and solar towers to an existing MeshCore text network. **Text works at every level. Voice messages work wherever towers are linked by HaLow. Live voice is kept for admins in emergencies.**
+HopCell adds long-range WiFi (HaLow) to an existing MeshCore text network. **Text works at every level. Voice messages work wherever towers are linked by HaLow. Live voice is kept for admins in emergencies.**
 
 It needs no internet, cellular service or central server. Ordinary MeshCore users change nothing and can text HopCell users as usual.
 
@@ -34,9 +34,19 @@ The further a message travels, the slower the link and the fewer the options.
 
 **There are two kinds of tower.** A **HaLow tower** has HaLow and LoRa, and carries voice and text. A **LoRa tower** is an ordinary MeshCore repeater, and carries text only. With no tower of either kind in range, two LoRa radios can still text each other directly if they are close enough.
 
-- **Cluster:** a group of HaLow towers linked to each other.
+**There are three kinds of companion.** A companion is the radio a person carries, also called a client. What it can do depends on its radios and on what is in range:
+
+| Companion | HaLow tower in range | Only a LoRa tower in range | No tower in range |
+| --- | --- | --- | --- |
+| **LoRa only** (any MeshCore companion) | Text, by LoRa | Text | Text, direct only |
+| **HaLow only** | Text and voice | Nothing | Nothing |
+| **LoRa and HaLow** | Text and voice | Text | Text, direct only |
+
+Everyone can text each other, whichever companion they have. A HaLow-only companion reaches the region through its tower’s LoRa radio, but **without a HaLow tower it can’t send anything, including an emergency text**. LoRa and HaLow together is the safest choice.
+
+- **Cluster:** a group of HaLow towers linked to each other via HaLow.
 - **Sending voice needs registration.** Text doesn’t.
-- **People with an ordinary MeshCore device** get text at every level, but no voice.
+- **People with a LoRa-only companion** get text at every level, but no voice.
 - **Delivery of text across the region** depends on MeshCore and isn’t guaranteed, including for emergencies. HopCell does not call 911.
 
 ## Channel width trades range for speed
@@ -58,7 +68,7 @@ Across 3 tower links, that is about 12-30 ten-second voice messages a minute at 
 
 The sender doesn’t choose a radio. The app shows **Voice** or **Text only** for each contact before anything is sent.
 
-With no HaLow tower in range, the pocket radio uses its own LoRa radio. If a LoRa tower is in range, the text goes through it. With no tower at all, it goes direct only, from radio to radio.
+With no HaLow tower in range, a companion with LoRa uses its own LoRa radio. If a LoRa tower is in range, the text goes through it. With no tower at all, it goes direct only, from radio to radio. A HaLow-only companion has to wait until a HaLow tower is in range.
 
 ## Emergencies get live voice
 
@@ -74,8 +84,8 @@ Each level has a chosen technology and at least one alternative.
 
 | Level | Chosen | Why | Alternative | Status of the alternative |
 | --- | --- | --- | --- | --- |
-| Phone to pocket radio | Bluetooth | Every phone has it, and ordinary MeshCore apps can connect too | Standalone handheld with its own screen | After version 1 |
-| Pocket radio to tower | HaLow | Fast enough for voice messages; WiFi already handles joining and roaming | [LR2021 chip](https://www.semtech.com/products/wireless-rf/lora-plus/lr2021), one radio for text and voice | Range test planned; needs its own voice network |
+| Phone to companion | Bluetooth | Every phone has it, and ordinary MeshCore apps can connect too | Standalone handheld with its own screen | After version 1 |
+| Companion to HaLow tower | HaLow | Fast enough for voice messages; WiFi already handles joining and roaming | [LR2021 chip](https://www.semtech.com/products/wireless-rf/lora-plus/lr2021), one radio for text and voice | Range test planned; needs its own voice network |
 | Tower to tower | HaLow | One radio type for the whole cluster | [OpenMANET](https://github.com/OpenMANET/firmware), an existing HaLow mesh with push-to-talk | Test tool and fallback; needs at least twice the solar kit |
 | Across the region | LoRa with [MeshCore](https://github.com/meshcore-dev/MeshCore) | Already covers the region and reaches much further than HaLow | HopCell’s own LoRa channels for 10-second voice messages | After version 1; needs a second LoRa radio |
 
@@ -98,7 +108,7 @@ As the battery drops, a tower gives up features in this order:
 | Below 15% | Holding messages, listening on LoRa for an emergency notice | HaLow, and so all voice |
 | Nearly empty | Nothing; held messages are saved | The whole tower, until recharged to 25% |
 
-When HaLow goes off, clients switch to their own LoRa radio and keep texting. When an admin declares an emergency, towers that hear the notice turn everything back on for up to 1 hour, unless nearly empty.
+When HaLow goes off, companions with LoRa switch to it and keep texting. HaLow-only companions lose their connection unless another HaLow tower is in range. When an admin declares an emergency, towers that hear the notice turn everything back on for up to 1 hour, unless nearly empty.
 
 The sizes assume 1.1 hours of full sun a day, 60% panel efficiency, double the minimum panel and 7 days of battery. Each site needs its own check.
 
@@ -106,7 +116,7 @@ The sizes assume 1.1 hours of full sun a day, 60% panel efficiency, double the m
 
 ## What still has to be proven
 
-Nothing has been built or radio-tested yet. In a simulation without real terrain, HaLow reached 67-80% of clients at best, so every pocket radio also carries LoRa.
+Nothing has been built or radio-tested yet. In a simulation without real terrain, HaLow reached 67-80% of clients at best, so a companion with both radios is recommended.
 
 **Voice starts out local.** In the same simulation, only 2-6% of random pairs of clients could reach each other by voice with 100 towers, and a typical user could reach 3 to 5 people. That grows as more towers link up. Text reaches wherever MeshCore does.
 
@@ -126,7 +136,7 @@ Nothing has been built or radio-tested yet. In a simulation without real terrain
 
 ## Sources
 
-- [HopCell specification](SPEC.md), version 0.12, including its simulations and power estimates
+- [HopCell specification](SPEC.md), version 0.13, including its simulations and power estimates
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local), the rules for 902-928 MHz
 - [MeshCore bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md) and [OpenMANET voice](https://openmanet.github.io/docs/comms/how-it-works)
 - [LR2021 support in MeshCore](https://mesh101.com/news/post-33-lora-plus-family-complete/)
