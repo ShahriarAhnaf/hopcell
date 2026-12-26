@@ -6,17 +6,112 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:meshcore_open/connector/meshcore_connector.dart';
+import 'package:meshcore_open/hopcell/chat.dart';
+import 'package:meshcore_open/hopcell/connect.dart';
+import 'package:meshcore_open/hopcell/home.dart';
 import 'package:meshcore_open/hopcell/link.dart';
+import 'package:meshcore_open/hopcell/look.dart';
+import 'package:meshcore_open/hopcell/map.dart';
 import 'package:meshcore_open/hopcell/screens.dart';
+import 'package:meshcore_open/l10n/app_localizations.dart';
+import 'package:meshcore_open/models/channel.dart';
+import 'package:meshcore_open/models/channel_message.dart';
+import 'package:meshcore_open/models/contact.dart';
+import 'package:meshcore_open/models/message.dart';
 import 'package:meshcore_open/theme/mesh_theme.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+
+final now = DateTime.now();
+DateTime ago(int minutes) => now.subtract(Duration(minutes: minutes));
+Uint8List key(int n) => Uint8List.fromList(List.filled(32, n));
+Contact person(int n, String name, {int type = 1, double? lat, double? lon, int heard = 5}) =>
+    Contact(publicKey: key(n), name: name, type: type, pathLength: 0, path: Uint8List(0), latitude: lat, longitude: lon, lastSeen: ago(heard));
+Message direct(String text, int minutes, {bool mine = false, MessageStatus status = MessageStatus.delivered}) =>
+    Message(senderKey: key(1), text: text, timestamp: ago(minutes), isOutgoing: mine, status: status);
+ChannelMessage inGroup(String who, String text, int minutes, {bool mine = false}) =>
+    ChannelMessage(senderName: who, text: text, timestamp: ago(minutes), isOutgoing: mine, status: ChannelMessageStatus.sent);
 
 class PretendRadio extends MeshCoreConnector {
   final frames = StreamController<Uint8List>.broadcast(sync: true);
   final sent = <List<int>>[];
   bool on = true;
+  bool empty = false;
+  final texts = <String>[];
+  final people = [
+    person(1, 'Robin', lat: 51.04, lon: -104.02),
+    person(2, 'Sam Field', lat: 50.98, lon: -103.92, heard: 50),
+    person(3, 'Alex', heard: 3000),
+    person(4, 'Ridge', type: 2, lat: 51.08, lon: -103.9),
+    person(5, 'Hilltop', type: 2, lat: 51.0, lon: -104.1),
+  ];
+  final groups = [
+    Channel(index: 0, name: 'Public', psk: Uint8List.fromList(List.filled(16, 1))),
+    Channel(index: 8, name: 'Public', psk: Uint8List.fromList(List.filled(16, 2))),
+    Channel(index: 9, name: 'Family', psk: Uint8List.fromList(List.filled(16, 3)), unreadCount: 2),
+    Channel(index: 10, name: '#hiking', psk: Uint8List.fromList(List.filled(16, 4))),
+  ];
+  @override
+  List<Contact> get contacts => empty ? [] : people;
+  @override
+  List<Channel> get channels => empty ? [] : groups;
+  @override
+  Contact? getContactByPubKeyHex(String hex) => people.where((c) => c.publicKeyHex == hex).firstOrNull;
+  @override
+  List<Message> getMessages(Contact contact) => contact.name != 'Robin'
+      ? []
+      : [
+          direct('Are you up at the lake yet?', 42),
+          direct('Just got here. Water is calm, no wind.', 40, mine: true),
+          direct('Nice. We leave in ten minutes, and it is about an hour from the junction if the road is dry.', 38),
+          direct('m:51.04,-104.02|Boat launch|', 37),
+          direct('See you at the launch', 3, mine: true, status: MessageStatus.sent),
+          direct('Bring the blue rope', 2, mine: true, status: MessageStatus.failed),
+        ];
+  @override
+  List<ChannelMessage> getChannelMessages(Channel channel) => switch (channel.index) {
+    9 => [inGroup('Sam Field', 'Supper is at six', 70), inGroup('Robin', 'We will be there', 66), inGroup('Me', 'Me too', 65, mine: true)],
+    8 => [inGroup('Alex', 'Road is open past the bridge', 12)],
+    _ => [],
+  };
+  @override
+  Future<List<Message>> loadOlderMessages(String contactKeyHex, {int count = 50}) async => [];
+  @override
+  Future<List<ChannelMessage>> loadOlderChannelMessages(int channelIndex, {int count = 50}) async => [];
+  @override
+  int getUnreadCountForContact(Contact contact) => contact.name == 'Robin' ? 1 : 0;
+  @override
+  int getUnreadCountForChannel(Channel channel) => channel.unreadCount;
+  @override
+  int getTotalUnreadCount() => 3;
+  @override
+  String? get selfName => 'Jordan';
+  @override
+  int? get batteryPercent => 82;
+  @override
+  Future<void> sendMessage(Contact contact, String text, {String? originalText, String? translatedLanguageCode, String? translationModelId}) async => texts.add(text);
+  @override
+  double? get selfLatitude => empty ? null : 51.01;
+  @override
+  double? get selfLongitude => empty ? null : -104.0;
+  @override
+  MeshCoreConnectionState get state => on ? MeshCoreConnectionState.connected : MeshCoreConnectionState.disconnected;
+  @override
+  List<ScanResult> get scanResults => [
+    for (final (id, name, rssi) in [('AA:01', 'HopCell Jordan', -58), ('AA:02', 'HopCell Hilltop', -79), ('AA:03', 'MeshCore-3F9A', -88)])
+      ScanResult(
+        device: BluetoothDevice.fromId(id),
+        advertisementData: AdvertisementData(advName: name, txPowerLevel: null, appearance: null, connectable: true, manufacturerData: const {}, serviceData: const {}, serviceUuids: const []),
+        rssi: rssi,
+        timeStamp: now,
+      ),
+  ];
+  @override
+  Future<void> startScan({Duration timeout = const Duration(seconds: 10)}) async {}
+  @override
+  Future<void> stopScan() async {}
   @override
   Stream<Uint8List> get receivedFrames => frames.stream;
   @override
@@ -80,6 +175,8 @@ class PretendRadio extends MeshCoreConnector {
   }
 }
 
+void _nothing(int _) {}
+
 Future<void> font(String family, String path) async {
   final f = File(path);
   if (!f.existsSync()) return;
@@ -96,6 +193,13 @@ void main() {
     final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     m.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => folder.path);
     m.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (_) async => null);
+    for (final (family, file) in [('Barlow', 'Barlow'), ('Barlow Semi Condensed', 'BarlowSemiCondensed')]) {
+      final f = FontLoader(family);
+      for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+        f.addFont(Future.value(ByteData.sublistView(File('assets/fonts/$file-$w.ttf').readAsBytesSync())));
+      }
+      await f.load();
+    }
     await font('Inter', 'assets/fonts/Inter.ttf');
     await font('JetBrains Mono', 'assets/fonts/JetBrainsMono.ttf');
     final flutter = Platform.environment['FLUTTER_ROOT'];
@@ -104,12 +208,12 @@ void main() {
     radio.say([13, ...utf8.encode('HopCell')]);
   });
 
-  Future<void> open(WidgetTester tester, Widget screen, String picture, {Future<void> Function()? then}) async {
+  Future<void> open(WidgetTester tester, Widget screen, String picture, {Future<void> Function()? then, bool dark = false, Size size = const Size(1080, 2160), double text = 1}) async {
     HopCellLink.instance.attach(radio);  // in this test's own clock
-    tester.view.physicalSize = const Size(1080, 2160);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 2.6;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: MeshTheme.light(), home: screen));
+    await tester.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: dark ? MeshTheme.dark() : MeshTheme.light(), localizationsDelegates: AppLocalizations.localizationsDelegates, supportedLocales: AppLocalizations.supportedLocales, builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(text)), child: w!), home: screen));
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
     if (then != null) await then();
@@ -134,7 +238,6 @@ void main() {
         meter(0, true, 1, 4, -71);
         radio._devices();
       });
-      testWidgets('home', (t) => open(t, const HopCellHome(), '$kind-home'));
       testWidgets('access', (t) => open(t, const AccessScreen(), '$kind-access'));
       testWidgets('pins', (t) => open(t, const DevicesScreen(), '$kind-pins'));
       testWidgets('updates', (t) => open(t, const UpdatesScreen(), '$kind-updates'));
@@ -146,21 +249,86 @@ void main() {
     expect(HopCellLink.instance.heard.length, 5);
   });
   testWidgets('requests', (t) => open(t, const RequestsScreen(), 'requests', then: () async => expect(find.text('Code K7QF-2M9X'), findsOneWidget)));
-  testWidgets('talk', (t) async {
+
+  // The new screens: day, night, and on a small phone with large letters.
+  Widget shell(int tab) => HopShell(tab: tab);
+  for (final (kind, dark, size, text) in [('', false, const Size(1080, 2160), 1.0), ('-dark', true, const Size(1080, 2160), 1.0), ('-large', false, const Size(840, 1500), 1.6)]) {
+    group('design$kind', () {
+      setUp(() {
+        radio.on = true;
+        radio.empty = false;
+        radio.status(tower: false);
+        meter(0, true, 1, 4, -71);
+        radio._devices();
+        final link = HopCellLink.instance;
+        link.recordings
+          ..clear()
+          ..add(Recording(id: '01', idBytes: Uint8List(8), from: key(1), place: 255, seconds: 8, emergency: false, mine: false, sent: ago(4), sound: Uint8List(3), have: 3))
+          ..add(Recording(id: '02', idBytes: Uint8List(8), from: key(2), place: 9, seconds: 14, emergency: false, mine: false, sent: ago(6), sound: Uint8List(3), have: 3, state: 3));
+        radio.say([0xD9, ...key(1), 1, 1]);
+      });
+      Future<void> show(WidgetTester t, Widget w, String name, {Future<void> Function()? then}) => open(t, w, '$name$kind', dark: dark, size: size, text: text, then: then);
+      testWidgets('connect', (t) async {
+        radio.on = false;
+        await show(t, const FindRadioScreen(), 'connect', then: () async => expect(find.text('HopCell Hilltop'), findsOneWidget));
+        radio.on = true;
+      });
+      testWidgets('chats', (t) => show(t, shell(0), 'chats', then: () async => expect(find.text('Robin'), findsOneWidget)));
+      testWidgets('conversation', (t) => show(t, ConversationScreen(person: radio.people.first), 'conversation'));
+      testWidgets('group', (t) => show(t, ConversationScreen(group: radio.groups[2]), 'group'));
+      testWidgets('talk', (t) => show(t, shell(1), 'talk'));
+      testWidgets('map', (t) => show(t, const Scaffold(body: MapTab(ground: SizedBox.expand()), bottomNavigationBar: HopNav(tab: 2, onPick: _nothing)), 'map'));
+      testWidgets('radio', (t) => show(t, shell(3), 'radio'));
+    });
+  }
+  testWidgets('no radio, nothing saved', (t) async {
+    radio.on = false;
+    radio.empty = true;
+    for (var i = 0; i < 4; i++) {
+      await open(t, i == 2 ? const Scaffold(body: MapTab(ground: SizedBox.expand())) : shell(i), 'empty-$i');
+    }
+    radio.on = true;
+    radio.empty = false;
+  });
+  testWidgets('HaLow and LoRa are told apart', (t) async {
     radio.status(tower: false);
-    await open(t, const TalkScreen(), 'talk');
+    expect(RadioLink.all().map((x) => x.ok), [true, true]);
+    radio.status(tower: false, connected: false);
+    expect(RadioLink.all().map((x) => x.ok), [false, true]);
+    expect(RadioLink.all().first.words, 'no tower in range');
+    HopCellLink.instance.isHopCell = false;
+    expect(RadioLink.all().map((x) => x.ok), [false, true]);
+    expect(RadioLink.all().first.words, 'this radio has none');
+    HopCellLink.instance.isHopCell = true;
+  });
+  testWidgets('a message is written, counted and sent', (t) async {
+    radio.status(tower: false);
+    await t.pumpWidget(MaterialApp(theme: MeshTheme.light(), home: ConversationScreen(person: radio.people.first)));
+    await t.pump(const Duration(seconds: 1));
+    await t.enterText(find.byType(TextField), 'é' * 67);
+    await t.pump();
+    expect(find.text('-1'), findsOneWidget);
+    await t.tap(find.byTooltip('Send'));
+    expect(radio.texts, isEmpty);
+    await t.enterText(find.byType(TextField), 'On my way');
+    await t.pump();
+    await t.tap(find.byTooltip('Send'));
+    await t.pump(const Duration(seconds: 1));
+    expect(radio.texts, ['On my way']);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 10));
   });
   testWidgets('recordings', (t) => open(t, const RecordingsScreen(), 'recordings'));
   testWidgets('ready-made messages', (t) => open(t, const ReadyScreen(), 'messages'));
   testWidgets('command line', (t) => open(t, const CommandScreen(), 'commands'));
   testWidgets('report', (t) => open(t, const ReportScreen(), 'report'));
 
-  Widget bar() => const Scaffold(body: Align(alignment: Alignment.topRight, child: Padding(padding: EdgeInsets.all(24), child: TowerSignal())));
+  Widget bar() => const Scaffold(body: Align(alignment: Alignment.topRight, child: Padding(padding: EdgeInsets.all(24), child: SignalPill())));
   testWidgets('bars, registered', (t) async {
     radio.status(tower: false);
     meter(0, true, 1, 4, -71);
     await open(t, bar(), 'signal-registered', then: () async {
-      await t.tap(find.byType(TowerSignal));
+      await t.tap(find.byType(SignalPill));
       await t.pump(const Duration(seconds: 1));
       await t.pump(const Duration(seconds: 1));
       expect(find.text('Registered'), findsOneWidget);
@@ -171,7 +339,7 @@ void main() {
     radio.status(tower: false, connected: false);
     meter(6, false, 2, 2, -112);
     await open(t, bar(), 'signal-not-registered', then: () async {
-      await t.tap(find.byType(TowerSignal));
+      await t.tap(find.byType(SignalPill));
       await t.pump(const Duration(seconds: 1));
       await t.pump(const Duration(seconds: 1));
       expect(find.text('Not registered'), findsOneWidget);
@@ -182,8 +350,8 @@ void main() {
     radio.status(tower: false, connected: false);
     meter(5, false, 1, 0, 0);
     HopCellLink.instance.attach(radio);
-    await t.pumpWidget(MaterialApp(home: bar()));
-    await t.tap(find.byType(TowerSignal));
+    await t.pumpWidget(MaterialApp(theme: MeshTheme.light(), home: bar()));
+    await t.tap(find.byType(SignalPill));
     await t.pump(const Duration(seconds: 1));
     await t.pump(const Duration(seconds: 1));
     await t.tap(find.text('Ask for a key'));

@@ -9,12 +9,13 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../widgets/connect_sheet.dart';
 import 'link.dart';
+import 'look.dart';
 
 final _link = HopCellLink.instance;
 const _repo = 'bclml/hopcell';
 
-void openHopCell(BuildContext context) => _go(context, const HopCellHome());
 void _go(BuildContext c, Widget w) => Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => w));
 void _say(BuildContext c, String s) {
   if (c.mounted) ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(s)));
@@ -63,80 +64,6 @@ Future<String?> _askText(BuildContext context, String title, {String start = '',
 Future<void> _runAndShow(BuildContext context, String line) async {
   final said = await _link.ask(line);
   if (context.mounted) _say(context, said.isEmpty ? 'No answer from the radio.' : said.join('\n'));
-}
-
-class HopCellHome extends StatelessWidget {
-  const HopCellHome({super.key});
-  @override
-  Widget build(BuildContext context) => _Live(
-    title: 'HopCell',
-    children: (context) {
-      final s = _link.status;
-      final on = _link.isHopCell;
-      final waiting = _link.recordings.where((r) => !r.mine && r.state != 3 && r.complete).length;
-      return [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(_headline(s, on), style: Theme.of(context).textTheme.titleLarge),
-                const SizedBox(height: 4),
-                Text(_details(s, on)),
-                if (s != null && s.readings.isNotEmpty) Text(s.readings),
-              ],
-            ),
-          ),
-        ),
-        if (_link.emergencyFrom != null && _link.emergencyOpen)
-          Card(
-            color: Theme.of(context).colorScheme.errorContainer,
-            child: ListTile(leading: const Icon(Icons.warning), title: const Text('Emergency open'), subtitle: Text('Opened by ${_link.emergencyFrom}. Keep Public clear.')),
-          ),
-        if (_link.helperComing != null)
-          Card(
-            child: ListTile(leading: const Icon(Icons.volunteer_activism), title: Text('${_link.helperComing} is helping you')),
-          ),
-        const SizedBox(height: 8),
-        const EmergencyButton(),
-        const SizedBox(height: 8),
-        _item(context, Icons.mic, 'Talk', 'Record and send a voice message', const TalkScreen(), on && s?.isTower == false),
-        _item(context, Icons.graphic_eq, 'Recordings', waiting == 0 ? 'Voice messages you sent and received' : '$waiting not played yet', const RecordingsScreen(), true),
-        _item(context, Icons.vpn_key, 'Network access', 'Join a network, your name and your level', const AccessScreen(), on),
-        _item(context, Icons.format_list_numbered, 'Ready-made messages', 'What the rotary switch and send button send', const ReadyScreen(), on && s?.isTower == false),
-        _item(context, Icons.cable, 'Pins and sensors', 'Lights, beeper, buttons, sensors, GPS, LoRa', const DevicesScreen(), on),
-        _item(context, Icons.signal_cellular_alt, 'Placement test', 'Is this a good spot? Signal strength of every connection', const PlacementScreen(), on),
-        _item(context, Icons.system_update, 'Updates', 'App and firmware', const UpdatesScreen(), true),
-        _item(context, Icons.terminal, 'Command line', 'Everything the radio can do', const CommandScreen(), on),
-        _item(context, Icons.bug_report, 'Report a problem', 'Review the logs, then send them to GitHub', const ReportScreen(), true),
-        _note(context, 'Based on MeshCore Open (MIT). Normal MeshCore radios work in this app too, without the HopCell features.'),
-      ];
-    },
-  );
-
-  static String _headline(RadioStatus? s, bool on) {
-    if (!on) return 'No HopCell radio connected';
-    if (s == null) return 'Connecting...';
-    if (s.isTower) return 'Tower: ${s.tower}';
-    return s.connected ? 'Tower: ${s.tower}' : 'NO TOWER';
-  }
-
-  static String _details(RadioStatus? s, bool on) {
-    if (!on) return 'Texting still works with a MeshCore radio.';
-    if (s == null) return '';
-    return [
-      if (!s.isTower) 'Your level: ${levelNames[s.level.clamp(0, 5)]}',
-      if (!s.transmits) 'HaLow is off: confirm the module\'s label in Network access',
-      if (s.lora) 'LoRa connected',
-      if (s.millivolts > 0) 'Battery ${(s.millivolts / 1000).toStringAsFixed(2)} V',
-      'Firmware ${s.version}',
-      if (s.updateWaiting) 'a newer version is available',
-    ].join(' · ');
-  }
-
-  Widget _item(BuildContext c, IconData i, String t, String sub, Widget to, bool enabled) =>
-      Card(child: ListTile(enabled: enabled, leading: Icon(i), title: Text(t), subtitle: Text(sub), trailing: const Icon(Icons.chevron_right), onTap: () => _go(c, to)));
 }
 
 /// Three seconds, so it can't happen by accident.
@@ -223,175 +150,29 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
           animation: _hold,
           builder: (context, _) => Opacity(
             opacity: on ? 1 : .4,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: Stack(
-                children: [
-                  Container(height: 84, color: red),
-                  FractionallySizedBox(widthFactor: _hold.value, child: Container(height: 84, color: Colors.black38)),
-                  SizedBox(
-                    height: 84,
-                    width: double.infinity,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(_sending ? 'Sending...' : 'EMERGENCY: hold for 3 seconds', style: TextStyle(color: Theme.of(context).colorScheme.onError, fontWeight: FontWeight.bold, fontSize: 17)),
-                        Text('Tells every admin and Public. This does not call 911.', style: TextStyle(color: Theme.of(context).colorScheme.onError)),
-                      ],
-                    ),
+            child: Column(
+              children: [
+                Container(
+                  height: 58,
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(color: Look.of(context).card, borderRadius: BorderRadius.circular(14), border: Border.all(color: red, width: 2)),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      FractionallySizedBox(alignment: Alignment.centerLeft, widthFactor: _hold.value, child: ColoredBox(color: red.withValues(alpha: .3))),
+                      Center(child: Text(_sending ? 'Sending...' : 'Emergency: hold 3 seconds', style: TextStyle(color: red, fontWeight: FontWeight.w700, fontSize: 17))),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 6),
+                Text(on ? 'Tells every admin and Public. This does not call 911.' : 'Needs a HopCell radio. This does not call 911.', textAlign: TextAlign.center, style: softText(context, 14)),
+              ],
             ),
           ),
         ),
       ),
     );
   }
-}
-
-class _To {
-  final int place;
-  final Uint8List? key;
-  final String name;
-  _To(this.place, this.key, this.name);
-}
-
-List<_To> _voicePlaces() => [
-  _To(winternetPublic, null, 'Public (not private)'),
-  for (final c in _link.connector.channels)
-    if (c.index >= firstGroup && c.name.isNotEmpty) _To(c.index, null, 'Group: ${c.name}'),
-  for (final c in _link.connector.contacts)
-    if (_link.people.containsKey(keyHex(c.publicKey))) _To(255, c.publicKey, c.name),
-];
-
-class TalkScreen extends StatefulWidget {
-  const TalkScreen({super.key});
-  @override
-  State<TalkScreen> createState() => _TalkScreenState();
-}
-
-class _TalkScreenState extends State<TalkScreen> {
-  final _recorder = Recorder();
-  int _to = 0, _range = 0;
-  bool _busy = false, _on = false, _live = false, _letGo = false;
-  Timer? _clock;
-  int _seconds = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_link.refresh());
-  }
-
-  @override
-  void dispose() {
-    _clock?.cancel();
-    if (_on) unawaited(_recorder.stop());
-    super.dispose();
-  }
-
-  Future<void> _down(_To to) async {
-    if (_busy || _on) return;
-    _letGo = false;
-    final live = _live;
-    final talk = randomToken();
-    var n = 0;
-    final ok = await _recorder.start(live: live ? (p) => unawaited(_link.sendLive(talk, n++, p)) : null, full: () => unawaited(_up(to)));
-    if (!mounted) return;
-    if (!ok) return _say(context, 'Allow the microphone to send voice.');
-    HapticFeedback.mediumImpact();
-    _seconds = 0;
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) => setState(() => _seconds++));
-    setState(() => _on = true);
-    if (_letGo) unawaited(_up(to));
-  }
-
-  Future<void> _up(_To to) async {
-    _letGo = true;
-    if (!_on) return;
-    _clock?.cancel();
-    setState(() => _on = false);
-    final sound = await _recorder.stop();
-    if (_live || !mounted) return;
-    if (sound.length < 100) return _say(context, 'Hold the button while you talk.');
-    setState(() => _busy = true);
-    final wrong = await _link.sendRecording(to.place, to.key, to.place == winternetPublic ? _range : 0, false, _recorder.seconds.clamp(1, 30), sound);
-    if (!mounted) return;
-    setState(() => _busy = false);
-    _say(context, wrong ?? 'On its way to ${to.name}.');
-  }
-
-  @override
-  Widget build(BuildContext context) => _Live(
-    title: 'Talk',
-    children: (context) {
-      final places = _voicePlaces();
-      if (_to >= places.length) _to = 0;
-      final to = places[_to];
-      final level = _link.status?.level ?? 0;
-      final canLive = level == 5 && _link.emergencyOpen;
-      if (!canLive) _live = false;
-      return [
-        DropdownButtonFormField<int>(
-          key: ValueKey(places.length),
-          initialValue: _to,
-          isExpanded: true,
-          decoration: const InputDecoration(labelText: 'Send to'),
-          items: [for (var i = 0; i < places.length; i++) DropdownMenuItem(value: i, child: Text(places[i].name))],
-          onChanged: _on ? null : (v) => setState(() => _to = v ?? 0),
-        ),
-        if (to.place == winternetPublic && level >= 2) ...[
-          const SizedBox(height: 16),
-          SegmentedButton<int>(
-            segments: [
-              const ButtonSegment(value: 0, label: Text('Local')),
-              const ButtonSegment(value: 1, label: Text('Area')),
-              if (level == 3 || level == 5) const ButtonSegment(value: 2, label: Text('Cluster')),
-            ],
-            selected: {_range},
-            onSelectionChanged: (v) => setState(() => _range = v.first),
-          ),
-          _note(context, 'Local is your tower and the ones next to it. Area is up to 3 towers away. Cluster is every linked tower.'),
-        ],
-        if (canLive)
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Live voice'),
-            subtitle: const Text('Only for admins, while an emergency is open. 60 seconds at a time.'),
-            value: _live,
-            onChanged: _on ? null : (v) => setState(() { _live = v; if (v) _to = 0; }),
-          ),
-        const SizedBox(height: 32),
-        Center(
-          child: Semantics(
-            button: true,
-            label: 'Hold to talk',
-            child: GestureDetector(
-              onTapDown: (_) => _down(to),
-              onTapUp: (_) => _up(to),
-              onTapCancel: () => _up(to),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 120),
-                width: 200,
-                height: 200,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: _on ? Theme.of(context).colorScheme.error : Theme.of(context).colorScheme.primary),
-                child: Text(
-                  _busy ? 'Sending...' : _on ? (_live ? 'LIVE\n$_seconds s' : '$_seconds of 30 s') : 'Hold to talk',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Theme.of(context).colorScheme.onPrimary, fontSize: 22, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 24),
-        if (_link.someoneSpeaking) Center(child: Text('${_link.speaking} is speaking')),
-        if (_link.status?.connected != true) _note(context, 'NO TOWER. Voice needs a HopCell tower in range. Texts may still go over LoRa.'),
-      ];
-    },
-  );
 }
 
 class RecordingsScreen extends StatelessWidget {
@@ -703,46 +484,109 @@ class DevicesScreen extends StatelessWidget {
   );
 }
 
-/// Five bars, like a phone. Green: this radio has a key for the network. Red: it doesn't. Tap it to
-/// see why, and what to do.
-class TowerSignal extends StatelessWidget {
-  const TowerSignal({super.key});
+/// Whether HaLow and LoRa each work right now. A word and a mark, never colour alone.
+class RadioLink {
+  final String name, words;
+  final bool ok;
+  const RadioLink(this.name, this.ok, this.words);
 
-  static const _green = Color(0xFF2E9E4F), _red = Color(0xFFD93A3A);
+  static List<RadioLink> all() {
+    final s = _link.status;
+    if (!_link.connector.isConnected) return const [];
+    if (!_link.isHopCell) return const [RadioLink('HaLow', false, 'this radio has none'), RadioLink('LoRa', true, 'connected')];
+    if (s == null) return const [];
+    return [
+      RadioLink('HaLow', s.transmits && (s.isTower || s.connected), !s.transmits ? 'off' : s.isTower ? 'on' : s.connected ? 'connected' : 'no tower in range'),
+      RadioLink('LoRa', s.lora, s.lora ? 'connected' : 'not connected'),
+    ];
+  }
+}
+
+/// The same two, in words, for the Radio tab.
+class RadioLinks extends StatelessWidget {
+  const RadioLinks({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final l = Look.of(context);
+    return Wrap(
+      spacing: 18,
+      runSpacing: 8,
+      children: [
+        for (final x in RadioLink.all())
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(x.ok ? Icons.check_circle : Icons.cancel_outlined, size: 20, color: x.ok ? l.ok : l.soft),
+              const SizedBox(width: 6),
+              Text('${x.name}: ${x.words}', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: l.ink)),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+void showSignal(BuildContext context) => unawaited(showModalBottomSheet<void>(context: context, showDragHandle: true, isScrollControlled: true, builder: (_) => const _SignalSheet()));
+
+/// Five bars, like a phone, with HaLow and LoRa beside them. Green: this radio has a key for the
+/// network. Red: it doesn't. Tap it to see why, and what to do.
+class SignalPill extends StatelessWidget {
+  const SignalPill({super.key});
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _link,
+    listenable: Listenable.merge([_link, _link.connector]),
     builder: (context, _) {
-      final s = _link.status;
-      if (!_link.isHopCell || s == null || s.isTower) return const SizedBox.shrink();
-      final color = _link.hasKey ? _green : _red;
-      final words = '${_link.hasKey ? 'Registered' : 'Not registered'}, ${_link.bars} of 5 bars';
+      final l = Look.of(context), s = _link.status;
+      final on = _link.connector.isConnected, bars = on && _link.isHopCell && s != null && !s.isTower;
+      final links = RadioLink.all();
+      if (on && links.isEmpty) return const SizedBox.shrink();
+      final color = _link.hasKey ? l.ok : l.red;
+      final words = !on
+          ? 'No radio connected'
+          : [if (bars) '${_link.hasKey ? 'Registered' : 'Not registered'}, ${_link.bars} of 5 bars', for (final x in links) '${x.name} ${x.words}'].join('. ');
       return Tooltip(
         message: words,
         child: Semantics(
           button: true,
           label: words,
           excludeSemantics: true,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: () => showModalBottomSheet<void>(context: context, showDragHandle: true, isScrollControlled: true, builder: (_) => const _SignalSheet()),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  for (var i = 1; i <= 5; i++)
-                    Container(
-                      width: 4,
-                      height: 4.0 + i * 3,
-                      margin: const EdgeInsets.only(right: 2),
-                      decoration: BoxDecoration(color: i <= _link.bars ? color : color.withValues(alpha: .25), borderRadius: BorderRadius.circular(1)),
+          child: Material(
+            color: l.card,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => on ? showSignal(context) : unawaited(showConnectSheet(context)),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 11),
+                  child: MediaQuery.withNoTextScaling(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!on) ...[Icon(Icons.link_off, size: 20, color: l.red), const SizedBox(width: 6), Text('Connect', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: l.ink))],
+                        if (bars) ...[Bars(_link.bars, color: color), const SizedBox(width: 4), Icon(_link.hasKey ? Icons.check : Icons.close, size: 16, color: color), const SizedBox(width: 8)],
+                        if (on)
+                          Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final x in links)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(x.ok ? Icons.check_circle : Icons.cancel_outlined, size: 13, color: x.ok ? l.ok : l.soft),
+                                    const SizedBox(width: 4),
+                                    Text(x.name, style: TextStyle(fontSize: 13, height: 1.35, fontWeight: x.ok ? FontWeight.w700 : FontWeight.w500, color: x.ok ? l.ink : l.soft)),
+                                  ],
+                                ),
+                            ],
+                          ),
+                      ],
                     ),
-                  // Not by colour alone.
-                  Icon(_link.hasKey ? Icons.check : Icons.close, size: 14, color: color),
-                ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -773,6 +617,24 @@ class _SignalSheet extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _link,
     builder: (context, _) {
+      if (!_link.isHopCell || _link.status?.isTower == true) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_link.isHopCell ? 'HopCell tower' : 'MeshCore radio', style: smallTitle(context)),
+                const SizedBox(height: 12),
+                const RadioLinks(),
+                const SizedBox(height: 12),
+                Text(_link.isHopCell ? 'To measure the signal where it stands, use "Test a tower spot" in the Radio tab.' : 'Text goes over LoRa. Voice, signal bars and network keys need a HopCell radio.'),
+              ],
+            ),
+          ),
+        );
+      }
       final r = _link.registration;
       final why = _why(r);
       final setup = r >= 1 && r <= 3;
@@ -783,7 +645,7 @@ class _SignalSheet extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(_link.hasKey ? 'Registered' : 'Not registered', style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: _link.hasKey ? TowerSignal._green : TowerSignal._red)),
+              Text(_link.hasKey ? 'Registered' : 'Not registered', style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: _link.hasKey ? Look.of(context).ok : Look.of(context).red)),
               const SizedBox(height: 12),
               Text(why.$1, style: Theme.of(context).textTheme.titleMedium),
               Text(why.$2),
@@ -791,6 +653,8 @@ class _SignalSheet extends StatelessWidget {
               Text(_link.bars == 0
                   ? 'Signal: none'
                   : 'Signal: ${_link.bars} of 5${_link.rssi == 0 ? '' : ' (${_link.rssi} dBm)'}, ${_link.meterMethod == 2 ? 'from the nearest LoRa repeater' : 'HaLow, ${_link.status?.tower ?? ''}'}'),
+              const SizedBox(height: 12),
+              const RadioLinks(),
               const SizedBox(height: 20),
               if (setup)
                 FilledButton(

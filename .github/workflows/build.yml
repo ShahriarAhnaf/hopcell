@@ -68,6 +68,8 @@ jobs:
           repository: zjs81/meshcore-open
           ref: ${{ env.MESHCORE_OPEN }}
           path: app
+      - run: hopcell/app/fonts/get.sh
+      - run: python3 -m pip install --user --break-system-packages pillow
       - run: python3 hopcell/app/apply.py app
       - uses: actions/setup-java@v4
         with:
@@ -79,7 +81,7 @@ jobs:
           cache: true
       - run: flutter pub get
         working-directory: app
-      - run: dart analyze lib/hopcell test/hopcell lib/main.dart lib/widgets/quick_switch_bar.dart lib/screens/settings_screen.dart lib/screens/connect_screen.dart
+      - run: dart analyze lib/hopcell test/hopcell lib/main.dart lib/theme/mesh_theme.dart lib/utils/main_navigation.dart lib/services/notification_navigator.dart lib/widgets/quick_switch_bar.dart lib/widgets/app_bar.dart lib/widgets/connect_sheet.dart lib/widgets/node_info_sheet.dart lib/screens/connect_screen.dart
         working-directory: app
       # A crash here means a screen is broken. The pictures are for the wiki.
       - run: flutter test --no-pub --update-goldens test/hopcell

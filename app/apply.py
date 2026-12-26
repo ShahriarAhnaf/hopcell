@@ -4,6 +4,7 @@ Every change to their files is here. Each must match exactly once, so a new vers
 no longer fits stops the build instead of making a broken app."""
 import pathlib
 import shutil
+import subprocess
 import sys
 
 here = pathlib.Path(__file__).resolve().parent
@@ -24,26 +25,111 @@ shutil.copytree(here / "test/hopcell", app / "test/hopcell", dirs_exist_ok=True)
 (app / "android/app/src/main/hopcell").mkdir(exist_ok=True)
 shutil.copy(here / "android/CMakeLists.txt", app / "android/app/src/main/hopcell/CMakeLists.txt")
 
-edit("pubspec.yaml", ("  chess_vectors_flutter: ^1.1.0\n", "  chess_vectors_flutter: ^1.1.0\n  record: ^7.2.0\n  flutter_pcm_sound: ^3.3.3\n"))
+WEIGHTS = (("Regular", 400), ("Medium", 500), ("SemiBold", 600), ("Bold", 700))
+for f in (here / "fonts").glob("*.*"):
+    shutil.copy(f, app / "assets/fonts" / f.name)
+fonts = "".join(f"    - family: {family}\n      fonts:\n" + "".join(f"        - asset: assets/fonts/{file}-{name}.ttf\n          weight: {w}\n" for name, w in WEIGHTS)
+                for family, file in (("Barlow", "Barlow"), ("Barlow Semi Condensed", "BarlowSemiCondensed")))
+edit("pubspec.yaml",
+     ("  chess_vectors_flutter: ^1.1.0\n", "  chess_vectors_flutter: ^1.1.0\n  record: ^7.2.0\n  flutter_pcm_sound: ^3.3.3\n"),
+     ("  fonts:\n    - family: Inter\n", "  fonts:\n" + fonts + "    - family: Inter\n"))
+
+# Our own screens come first: the first page, the page after connecting, chats and notifications.
 edit("lib/main.dart",
-     ("import 'games/chess/chess_link.dart';\n", "import 'games/chess/chess_link.dart';\nimport 'hopcell/link.dart';\n"),
-     ("  final networkMapUploadService = NetworkMapUploadService(\n", "  HopCellLink.instance.attach(connector);\n\n  final networkMapUploadService = NetworkMapUploadService(\n"))
-edit("lib/widgets/quick_switch_bar.dart",
-     ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
-     ("                onDestinationSelected: onDestinationSelected,\n", "                onDestinationSelected: (i) => i == 3 ? openHopCell(context) : onDestinationSelected(i),\n"),
-     ("                    label: context.l10n.nav_map,\n                  ),\n", "                    label: context.l10n.nav_map,\n                  ),\n                  const NavigationDestination(icon: Icon(Icons.record_voice_over), label: 'HopCell'),\n"))
+     ("import 'games/chess/chess_link.dart';\n", "import 'games/chess/chess_link.dart';\nimport 'hopcell/connect.dart';\nimport 'hopcell/home.dart';\nimport 'hopcell/link.dart';\nimport 'hopcell/look.dart';\n"),
+     ("import 'screens/channels_screen.dart';\n", ""),
+     ("import 'screens/connect_screen.dart';\n", ""),
+     ("? const ChannelsScreen()\n      : const ConnectScreen()", "? const HopShell()\n      : const FindRadioScreen()"),
+     ("title: 'MeshCore Open'", "title: 'HopCell'"),
+     ("  final networkMapUploadService = NetworkMapUploadService(\n", "  HopCellLink.instance.attach(connector);\n  addFontLicence();\n\n  final networkMapUploadService = NetworkMapUploadService(\n"))
+edit("lib/utils/main_navigation.dart",
+     ("import '../screens/channels_screen.dart';", "import '../hopcell/home.dart';"),
+     ("const ChannelsScreen()", "const HopShell()"))
+edit("lib/services/notification_navigator.dart",
+     ("import '../screens/channel_chat_screen.dart';\n", "import '../hopcell/chat.dart';\n"),
+     ("          builder: (_) =>\n              ChatScreen(contact: contact, initialUnreadCount: unread),", "          builder: (_) => contact.type == advTypeChat\n              ? ConversationScreen(person: contact)\n              : ChatScreen(contact: contact, initialUnreadCount: unread),"),
+     ("      final unread = connector.getUnreadCountForChannelIndex(index);\n      connector.markChannelRead(index);\n", ""),
+     ("          builder: (_) =>\n              ChannelChatScreen(channel: channel, initialUnreadCount: unread),", "          builder: (_) => ConversationScreen(group: channel),"))
+edit("lib/widgets/node_info_sheet.dart",
+     ("import '../l10n/app_localizations.dart';\n", "import '../hopcell/chat.dart';\nimport '../l10n/app_localizations.dart';\n"),
+     ("              final unread = connector.getUnreadCountForContactKey(\n                contact.publicKeyHex,\n              );\n              Navigator.pop(sheetContext);\n", "              Navigator.pop(sheetContext);\n"),
+     ("                  builder: (context) =>\n                      ChatScreen(contact: contact, initialUnreadCount: unread),", "                  builder: (context) => ConversationScreen(person: contact),"))
+edit("lib/widgets/connect_sheet.dart",
+     ("import '../l10n/l10n.dart';\n", "import '../hopcell/connect.dart';\nimport '../l10n/l10n.dart';\n"),
+     ("import '../screens/connect_screen.dart';\n", ""),
+     ("    final transport = switch (lastRadio?.transport) {\n      LastRadio.transportUsb => MeshCoreTransportType.usb,\n      LastRadio.transportTcp => MeshCoreTransportType.tcp,\n      _ => MeshCoreTransportType.bluetooth,\n    };\n", ""),
+     ("        builder: (_) => ConnectScreen(initialTransport: transport),\n", "        builder: (_) => const FindRadioScreen(),\n"))
+# Their less-used screens keep their layout, with our tabs and signal on them.
+(app / "lib/widgets/quick_switch_bar.dart").write_text("""import 'package:flutter/material.dart';
+
+import '../hopcell/home.dart';
+
+/// HopCell's tabs, on the screens that came from MeshCore Open.
+class QuickSwitchBar extends StatelessWidget {
+  final int selectedIndex;
+  final ValueChanged<int> onDestinationSelected;
+  final int contactsUnreadCount;
+  final int channelsUnreadCount;
+  final bool highContrast;
+
+  const QuickSwitchBar({
+    super.key,
+    required this.selectedIndex,
+    required this.onDestinationSelected,
+    this.contactsUnreadCount = 0,
+    this.channelsUnreadCount = 0,
+    this.highContrast = false,
+  });
+
+  @override
+  Widget build(BuildContext context) => HopNav(
+    tab: selectedIndex == 2 ? 2 : 0,
+    onPick: (i) => HopShell.open(context, i),
+  );
+}
+""", encoding="utf-8", newline="\n")
 edit("lib/widgets/app_bar.dart",
      ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
-     ("                  if (showBattery) BatteryIndicator(connector: connector),\n", "                  const TowerSignal(),\n                  if (showBattery) BatteryIndicator(connector: connector),\n"))
-edit("lib/screens/settings_screen.dart",
-     ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
-     ("            // ABOUT\n", "            const SectionHeader('HopCell'),\n            MeshCard(\n              padding: EdgeInsets.zero,\n              child: MeshNavTile(\n                icon: Icons.record_voice_over,\n                title: 'Voice, pins, updates and reports',\n                onTap: () => openHopCell(context),\n              ),\n            ),\n\n            // ABOUT\n"))
+     ("                  if (showBattery) BatteryIndicator(connector: connector),\n                  if (showSnr) SNRIndicator(connector: connector),\n                  if (connector.supportsCompanionRadioStats)\n",
+      "                  if (availableWidth >= 220) const SignalPill(),\n                  if (showBattery && (availableWidth < 220 || availableWidth >= 300))\n                    BatteryIndicator(connector: connector),\n                  if (showSnr && availableWidth < 220)\n                    SNRIndicator(connector: connector),\n                  if (connector.supportsCompanionRadioStats)\n"))
 edit("lib/screens/connect_screen.dart",
-     ("  Widget build(BuildContext context) {\n    final l10n = context.l10n;\n    final state", "  Widget build(BuildContext context) {\n    // Once per start: is there a newer app?\n    WidgetsBinding.instance.addPostFrameCallback((_) => AppUpdate.tell(context));\n    final l10n = context.l10n;\n    final state"),
-     ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
      # No ads: theirs is a shop link, with its text looked up on the internet at every start.
      ("import '../widgets/get_node_banner.dart';\n", ""),
      ("      bottomNavigationBar: const GetNodeBanner(),\n", "      bottomNavigationBar: const SafeArea(top: false, child: SizedBox.shrink()),\n"))
+
+
+def between(text, start, end, new):
+    assert text.count(start) == 1, start
+    a = text.index(start)
+    return text[:a] + new + text[text.index(end, a):]
+
+
+# Colours, lettering and corners, for every screen.
+path = app / "lib/theme/mesh_theme.dart"
+text = path.read_text(encoding="utf-8")
+for name in ("dark", "light"):
+    look = {"dark": "night", "light": "day"}[name]
+    text = between(text, f"    const scheme = ColorScheme.{name}(", "    return _build(", f"    final scheme = Look.{look}.scheme;\n")
+stock = "      MeshBubbleTheme.standard,\n      MeshIconTheme.none,\n      MeshMapTheme.standard,\n"
+assert text.count(stock) == 2
+text = text.replace(stock, "      MeshBubbleTheme(me: scheme.primaryContainer, meBorder: scheme.primary, meInk: scheme.onSurface),\n      MeshIconTheme.none,\n      MeshMapTheme(accent: scheme.secondary, followsTheme: true),\n")
+a = text.index("  static ThemeData _build(")
+b = text.index("  /// Mono text style", a)
+body = text[a:b]
+assert body.count("MeshRadii.pill") == 6, body.count("MeshRadii.pill")
+body = body.replace("MeshRadii.pill", "MeshRadii.md")
+for old, new, n in (("fontWeight: FontWeight.w600,\n            fontSize: 14,", "fontWeight: FontWeight.w600,\n            fontSize: 16.5,", 2),
+                    ("          fontFamily: MeshFonts.sans,\n          fontFamilyFallback: MeshFonts.sansFallback,\n          fontSize: 20,\n          fontWeight: FontWeight.w600,", "          fontFamily: 'Barlow Semi Condensed',\n          fontFamilyFallback: MeshFonts.sansFallback,\n          fontSize: 23,\n          fontWeight: FontWeight.w700,", 1),
+                    ("          fontSize: 12.5,", "          fontSize: 15,", 1),
+                    ("        fillColor: scheme.surfaceContainerHigh,", "        fillColor: scheme.surfaceContainerLow,", 1)):
+    assert body.count(old) == n, (old, body.count(old))
+    body = body.replace(old, new)
+text = text[:a] + body + text[b:]
+for old, new in (("static const sans = 'Inter';", "static const sans = 'Barlow';"), ("import '../models/custom_theme.dart';\n", "import '../hopcell/look.dart';\nimport '../models/custom_theme.dart';\n")):
+    assert text.count(old) == 1, old
+    text = text.replace(old, new)
+path.write_text(text, encoding="utf-8", newline="\n")
+
 for name in ("lib/widgets/get_node_banner.dart", "lib/services/node_banner_service.dart",
              "test/widgets/get_node_banner_test.dart", "test/services/node_banner_service_test.dart"):
     (app / name).unlink()
@@ -56,4 +142,5 @@ edit("android/app/src/main/AndroidManifest.xml",
 edit("android/app/build.gradle.kts",
      ('applicationId = "com.meshcore.meshcore_open"', 'applicationId = "io.github.bclml.hopcell"'),
      ("    signingConfigs {\n        create", '    externalNativeBuild {\n        cmake {\n            path = file("src/main/hopcell/CMakeLists.txt")\n        }\n    }\n\n    signingConfigs {\n        create'))
+subprocess.run([sys.executable, here / "icon/make.py", app / "android/app/src/main/res"], check=True)
 print("HopCell added")

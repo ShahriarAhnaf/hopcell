@@ -13,3 +13,5 @@ firmware/halow/managed_components/
 firmware/halow/sdkconfig
 firmware/halow/sdkconfig.old
 firmware/halow/dependencies.lock
+app/fonts/*.ttf
+app/fonts/OFL-Barlow.txt
