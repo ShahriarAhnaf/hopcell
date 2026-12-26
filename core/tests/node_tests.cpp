@@ -881,7 +881,8 @@ static void updates_spread() {
   CHECK(asked.empty());
   auto feed = [&](const Bytes& program) {
     for (int i = 0; i < 100 && !asked.empty(); i++) {
-      Reader r(asked.back());
+      const Bytes ask = asked.back();
+      Reader r(ask);
       asked.clear();
       r.u8();
       const uint32_t v = r.u32(), at = r.u32(), n = r.u16();
