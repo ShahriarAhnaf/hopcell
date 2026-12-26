@@ -1,0 +1,32 @@
+# Publishes files that a finished build already made. The tag's message starts with "run <number>",
+# and the rest of it is the release's text. Tags that start with "test" are marked as test versions.
+name: release
+on:
+  push:
+    tags: ['v*', 'test*']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: |
+          sha=$(gh api "repos/$GH_REPO/git/ref/tags/$GITHUB_REF_NAME" -q .object.sha)
+          gh api "repos/$GH_REPO/git/tags/$sha" -q .message > message.txt
+          run=$(head -1 message.txt | grep -oE '^run [0-9]+$' | cut -d' ' -f2)
+          tail -n +2 message.txt > notes.md
+          mkdir files && gh run download "$run" -D files
+          rm -rf files/pictures
+          unzip -l files/app/hopcell.apk | grep -E 'lib/arm64-v8a/(libopus|libflutter|libapp)\.so'
+          test "$(unzip -l files/app/hopcell.apk | grep -cE 'lib/arm64-v8a/(libopus|libflutter|libapp)\.so')" = 3
+          find files -type f -exec mv -n {} . \;
+          rm -rf files message.txt
+          sha256sum hopcell* meshcore* 2>/dev/null > checksums.txt
+          ls -la
+          extra=""; case "$GITHUB_REF_NAME" in test*) extra="--prerelease" ;; esac
+          files=$(ls | grep -v notes.md)
+          gh release create "$GITHUB_REF_NAME" $files --verify-tag --title "HopCell $GITHUB_REF_NAME" --notes-file notes.md $extra
