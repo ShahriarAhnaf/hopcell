@@ -98,7 +98,7 @@ Id permanent_id(const PublicKey& key) {
 
 std::string request_code(const PublicKey& key) {
   static const char* letters = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";  // no I, L, O or U
-  Arr<32> h = hash("HopCell request code", Bytes(key.begin(), key.end()));
+  Arr<32> h = hash("Winternet request code", Bytes(key.begin(), key.end()));
   std::string s;
   for (int i = 0; i < 10; i++) {
     if (i == 5) s += '-';

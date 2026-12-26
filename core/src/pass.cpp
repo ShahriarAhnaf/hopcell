@@ -2,7 +2,7 @@
 
 namespace hopcell {
 namespace {
-constexpr const char* pass_domain = "HopCell pass v1";
+constexpr const char* pass_domain = "Winternet pass v1";
 constexpr uint8_t version = 1;
 constexpr Time clock_slack = 600;
 
@@ -46,14 +46,14 @@ const char* name_of(Result r) {
 }
 
 Id hardware_tag(const HardwareSecret& secret, const HardwareId& hw) {
-  Arr<32> h = keyed_hash(secret, "HopCell hardware", Bytes(hw.begin(), hw.end()));
+  Arr<32> h = keyed_hash(secret, "Winternet hardware", Bytes(hw.begin(), hw.end()));
   Id t{};
   std::memcpy(t.data(), h.data(), t.size());
   return t;
 }
 
 Id network_id(const PublicKey& owner) {
-  Arr<32> h = hash("HopCell network", Bytes(owner.begin(), owner.end()));
+  Arr<32> h = hash("Winternet network", Bytes(owner.begin(), owner.end()));
   Id t{};
   std::memcpy(t.data(), h.data(), t.size());
   return t;

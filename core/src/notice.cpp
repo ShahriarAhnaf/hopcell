@@ -5,7 +5,7 @@
 
 namespace hopcell {
 namespace {
-constexpr const char* notice_domain = "HopCell notice v1";
+constexpr const char* notice_domain = "Winternet notice v1";
 constexpr uint8_t version = 1;
 constexpr Time clock_slack = 600;
 bool is_zero(const Id& id) { return id == Id{}; }

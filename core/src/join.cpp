@@ -6,19 +6,19 @@ namespace hopcell {
 namespace {
 constexpr uint8_t version = 1;
 constexpr uint8_t kind_join = 1, kind_request = 2;
-constexpr const char* tower_domain = "HopCell join tower v1";
-constexpr const char* radio_domain = "HopCell join radio v1";
+constexpr const char* tower_domain = "Winternet join tower v1";
+constexpr const char* radio_domain = "Winternet join radio v1";
 
 Arr<32> mix(const Arr<32>& before, const Bytes& message) {
   Writer w;
   w.arr(before);
   w.raw(message);
-  return hash("HopCell join transcript", w.out);
+  return hash("Winternet join transcript", w.out);
 }
 Bytes as_bytes(const Arr<32>& a) { return Bytes(a.begin(), a.end()); }
 
 Arr<32> base_key(Arr<32>& shared, const Arr<32>& transcript) {
-  Arr<32> k = keyed_hash(shared, "HopCell join base", as_bytes(transcript));
+  Arr<32> k = keyed_hash(shared, "Winternet join base", as_bytes(transcript));
   wipe(shared.data(), shared.size());
   return k;
 }

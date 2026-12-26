@@ -39,3 +39,7 @@ enable_testing()
 add_executable(hopcell_tests tests/tests.cpp)
 target_link_libraries(hopcell_tests PRIVATE hopcell_core)
 add_test(NAME hopcell_tests COMMAND hopcell_tests)
+
+# For testing other programs against this one. See the reference in the Winternet repository.
+add_executable(hopcell_tower_lines tests/tower_lines.cpp)
+target_link_libraries(hopcell_tower_lines PRIVATE hopcell_core)
