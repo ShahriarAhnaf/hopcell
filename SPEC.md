@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.14 (draft), 2026-12-26
+Version 0.15 (draft), 2026-12-26
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients recorded voice messages and a fast local connection. Live voice is kept for admins in emergencies. Towers are designed to run on solar power.
 
@@ -25,8 +25,8 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 7. **Voice is sent as recorded messages.** Hold the button, speak, release, and it sends. **Only the owner and admins can talk live, and only during an emergency.** There are no phone-style calls.
 8. **Voice never goes over the MeshCore channel.** A 10-second message would take about 6-7 seconds of its shared airtime at every hop.
 9. Every client has a **Public** voice channel, selected by default.
-10. Sending voice requires registration. Unregistered clients can listen to Public, send emergency messages and request access.
-11. The network owner controls voice registration and permission levels. Registration can be removed. **HopCell can't control who uses MeshCore.**
+10. **Nobody gets on the HopCell network without a key from an admin.** Each key is tied to one radio (5.4). Without one, a radio can only ask for access: no text, voice, listening or emergency button over HaLow.
+11. The owner and admins control keys and permission levels. **A banned radio can't rejoin, even after it is wiped** (5.5). **HopCell can't control who uses MeshCore over LoRa.**
 12. A new tower either joins an existing network with approval or creates its own.
 13. Every device has a unique identity.
 14. A new tower joins on probation, and its installer can be made an **Operator**, a step below Admin. Promotion is never automatic. This is added after version 1.
@@ -52,6 +52,7 @@ A **cluster** is a set of towers joined by HaLow links. A tower with no HaLow ne
 - **Everyone can text everyone else**, whichever companion they have.
 - **A HaLow-only companion is still a MeshCore node** with its own key and name. It has no LoRa radio, so its tower sends its packets over LoRa for it.
 - **With no HaLow tower, a HaLow-only companion can't send anything, including an emergency text.** The app must say so when it is set up, and show **"Not connected"** whenever it has no tower. HaLow companions don't talk directly to each other.
+- **HaLow needs a network key from an admin** (5.4). A LoRa-only companion never joins HaLow, so it needs none.
 - **A LoRa-only companion can't send or hear voice**, and towers don't hold messages for it. It works with the HopCell app or any MeshCore app. A HaLow tower hears its texts and passes them to the people on that tower, but doesn't repeat them any further unless it also replaces a repeater (3.3).
 - Both pocket radios run the same firmware, which detects whether a LoRa radio is fitted.
 
@@ -230,34 +231,55 @@ MeshCore already has a bridge feature that passes whole packets, unchanged, betw
 
 | Level | Public Local | Public Area | Public Cluster | Emergency live voice | Manage devices |
 |---|---|---|---|---|---|
-| Unregistered | listen | listen | listen | listen | no |
+| No key, or banned | nothing | nothing | nothing | nothing | no |
 | User | send | listen | listen | listen | no |
 | Announcer | send | send | listen | listen | no |
 | Broadcaster | send | send | send | listen | no |
 | Operator | send | send | listen | listen | own tower only (5.7) |
 | Admin and owner | send | send | send | **talk** | yes |
 
-"Send" means recorded voice messages. Every registered level can also send private and group voice messages.
+"Send" means recorded voice messages. Every level with a key can also send private and group voice messages.
 
 Towers check the level on every voice message and every request to talk live. The client firmware is never trusted to enforce it.
 
-### 5.4 Requesting access
+### 5.4 Getting a network key
+
+The **network key** is what lets a radio onto HopCell. An admin makes it for one radio, and signs it so it can't be changed. The rest of this document calls it a **pass**.
 
 1. The user picks **Request access** and enters a name and note.
-2. The client sends these with its public key. Its secret key never leaves the device.
+2. The client sends these with its public key and its **hardware ID**, the serial number (MAC address) set in the chip at the factory. Wiping the radio doesn't change it. Its secret key never leaves the device.
 3. Towers in the cluster deliver the request to the owner and admins, and hold it if none are connected (up to 7 days). An admin elsewhere can be shown the request in person, or sent the code by text.
 4. Both screens show the same 10-character code, derived from the client's public key. The admin compares it in person or by phone.
-5. The admin approves with a level, declines, or blocks.
-6. The client receives a signed **pass**: permanent ID, short number, name, level, issue date, expiry date, network ID.
+5. The admin sees whether that hardware ID has been here before, and whether it is banned. A banned radio can't be approved. The admin approves with a level, declines, or bans.
+6. The client receives its signed **pass**: hardware ID, permanent ID, short number, name, level, issue date, expiry date, network ID.
+
+**Every time a radio joins a tower**, the tower checks that the pass is signed by an admin, that the radio holds the matching secret key, that its hardware ID matches the one in the pass, and that neither ID is banned.
+
+- **A pass copied to another radio doesn't work.** That radio has neither the secret key nor the right hardware ID.
+- **A wiped radio loses its pass** and must be approved again. If it wasn't banned, the admin sees who had it and can give a new pass quickly.
+- **Hardware IDs are shown only to admins**, and are kept by towers in scrambled form.
 
 Limits: one open request per device, and at most 5 new requests per tower per hour.
 
-### 5.5 Removal
+### 5.5 Removing and banning
 
-- The owner or an admin signs a removal, which spreads to all towers in the cluster. Other clusters receive it as a signed notice (5.9).
+| | Remove | Ban |
+|---|---|---|
+| Use it for | A lost radio, or someone leaving | Abuse |
+| Can the radio come back? | Yes, with a new pass from an admin | **No**, not even after a wipe |
+| Who can do it | Owner or an admin | Owner or an admin |
+| Who can undo it | - | Owner only |
+
+- **A ban covers the radio's hardware ID, permanent ID and pass.** Towers keep the ban list for good and refuse even its access requests. Every ban is logged with the admin's name and reason.
+- **What a ban can't stop.** Someone who changes the firmware can make a radio report a false hardware ID, and anyone can buy another radio. Either way it looks like a new radio and **still needs an admin to approve it**, so check who is asking, in person where you can.
+- **A ban covers HopCell only.** A banned radio that has LoRa can still use MeshCore, including texting for help. A banned HaLow-only radio can't send anything.
+- Later option: radios prepared by the network could carry a secret locked into the chip, which is much harder to fake than a hardware ID.
+
+- The owner or an admin signs a removal or ban, which spreads to all towers in the cluster. Other clusters receive it as a signed notice (5.9).
 - Towers then refuse the device. Passes also expire after one year unless renewed.
 - Private groups it belonged to get new voice keys and a new MeshCore channel.
-- A removed device can still hear Public and can physically transmit. Towers ignore it. **It can still use MeshCore**; people can block it on their own clients.
+- A removed or banned device can still physically transmit, but towers ignore it. **It can still use MeshCore over LoRa**; people can block it on their own clients.
+- The network changes its Public voice key after a ban, so a banned radio can't keep listening.
 
 ### 5.6 Towers
 
@@ -303,10 +325,9 @@ Either can happen without the other. If nobody reviews it, the tower stays on pr
 
 - When a client joins a tower, each checks the other's pass and they agree a **session key** (X25519). Neighbouring towers do the same. MeshCore text uses MeshCore's own encryption instead.
 - Every packet sent to a tower carries a hop tag made with that key. The tower drops packets that fail, then adds a new tag for the next hop.
-- **HaLow's own WiFi password is not relied on.** Any HopCell device may connect to a tower's HaLow, and HopCell's passes decide what it can do. **Text needs no pass:** a tower passes MeshCore packets for any connected device, within a rate limit, because the same person could send them by LoRa anyway.
-- For broadcasts to clients, the tower uses a **tower key** given to its registered clients. Any of them could misuse it to forge a broadcast nearby, but towers would not relay the forgery.
-- Unregistered clients also agree a session key, tied only to their device ID. It allows access requests and emergency messages, and no other HopCell messages. MeshCore text needs no pass, as above.
-- Emergency messages from unregistered clients are marked "Unregistered".
+- **HaLow's own WiFi password is not relied on.** HopCell's passes decide who gets on. A radio without a valid pass can only send an access request, and the tower drops everything else, **including text**. Clients with a pass have a rate limit on text.
+- For broadcasts to clients, the tower uses a **tower key** given to clients with a pass. Any of them could misuse it to forge a broadcast nearby, but towers would not relay the forgery.
+- A radio asking for access also agrees a session key, which allows the access request and its answer, and nothing else.
 - The hop tag is only 4 bytes to save airtime. Towers drop a sender after repeated failures.
 
 ### 5.9 Signed notices between clusters
@@ -314,11 +335,11 @@ Either can happen without the other. If nobody reviews it, the tower stays on pr
 Clusters share no HaLow link, so changes such as removals must be carried between them.
 
 - A notice is small and signed by the owner or an admin. It can't be forged or altered, so it doesn't matter who carries it.
-- **A recorded notice can't be reused.** Each carries a number that only goes up and an expiry time. Towers ignore repeats, old numbers and expired notices. An emergency notice expires after 1 hour, so it can't be replayed to keep towers awake and drain their batteries.
+- **A recorded notice can't be reused.** Each carries a number that only goes up and an expiry time. Towers ignore repeats, old numbers and expired notices. **Bans never expire.** An emergency notice expires after 1 hour, so it can't be replayed to keep towers awake and drain their batteries.
 - **By client:** each client keeps recent notices and gives them to any tower it connects to.
 - **By MeshCore:** an admin can also send a notice on the network's private MeshCore channel. Towers and clients that hear it use it.
 - New passes need no notice. Any tower can check a pass using the owner's public key and the admin's pass.
-- Until a notice arrives, a removed device can still send voice in a cluster that hasn't heard. Passes also expire after one year.
+- Until a notice arrives, a removed or banned device can still connect in a cluster that hasn't heard. Passes also expire after one year.
 
 ## 6. Voice and text
 
@@ -344,7 +365,7 @@ The client shows **Voice** or **Text only** before the user presses the button. 
 - **One message at a time per person.** The next can be sent once the last is delivered or has failed. Public also has a 5-second pause between messages.
 - **Auto-play** can be turned on for each chat, so it feels like a walkie-talkie. It is off by default for Public.
 - Goal: a 10-second message starts playing within 3 seconds of release, one tower link away on a quiet channel.
-- Private and group voice messages are encrypted from client to client. Towers see who is sending, but not the content. Public uses a published key and is not private.
+- Private and group voice messages are encrypted from client to client. Towers see who is sending, but not the content. Public uses a key that every member has, so treat it as not private.
 - The group creator distributes its key, encrypted to each member.
 - If part of a group is outside the cluster, the sender sees who can't be reached by voice.
 
@@ -373,7 +394,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 ### 6.5 Voice priority
 
 1. Emergency live voice from admins
-2. Emergency voice messages, registered then unregistered
+2. Emergency voice messages
 3. One-to-one voice messages
 4. Private group voice messages
 5. Public voice messages
@@ -430,7 +451,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 
 Towers keep texts and voice messages for their own clients who are out of reach, and deliver them later. A modified MeshCore repeater firmware already does something similar.
 
-- **Who:** registered clients that have connected to that tower in the last 7 days. The client can turn this off.
+- **Who:** clients that have connected to that tower in the last 7 days. The client can turn this off.
 - **What:** private messages and the client's private groups. Public messages are not held.
 - **Voice messages:** up to 3 per person and about 4 MB per tower in total, roughly 130 full-length messages. The oldest are dropped first.
 - **How long:** 24 hours by default, and up to 500 texts per tower. The oldest are dropped first.
@@ -444,7 +465,9 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 
 ## 7. Emergencies
 
-**Asking for help (anyone)**
+**Asking for help (anyone with a network key)**
+
+LoRa-only companions have no HopCell key. They can still text for help over MeshCore, without the voice message.
 
 **One press does everything.** Hold the emergency button for 3 seconds, on the pocket radio or in the app:
 
@@ -470,7 +493,7 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 
 **Admin alert**
 
-- Every use alerts all admins with a loud alarm that repeats until one of them answers. It shows who, when, where if known, which channels it reached, and whether the person is unregistered.
+- Every use alerts all admins with a loud alarm that repeats until one of them answers. It shows who, when, where if known, and which channels it reached.
 - Admins in other clusters are alerted by the emergency text, so only as reliably as MeshCore delivers it.
 - Each use is kept in a log that admins can read: who, when, which channels and which admin answered. The recording itself isn't kept by towers beyond normal delivery (6.7).
 
@@ -480,7 +503,8 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 - The admin gives a reason. The person is told in the app, and can ask for it back. Every revoke and restore is logged with the admin's name.
 - **Private emergency texts to admins and chosen responders always stay on**, so a revoked person can still ask for help. They are MeshCore messages, which HopCell couldn't fully block anyway. An admin can silence the alarm for one person, but still sees the text.
 - Towers enforce it, so modified firmware can't get around it. It spreads to other clusters as a signed notice (5.9), so a distant cluster may hear late.
-- An unregistered device can be revoked too, but wiping it gives it a new ID. The per-tower limits below cover that.
+- **Wiping the radio doesn't undo a revoke.** It is tied to the hardware ID and carries over to any new pass.
+- For serious or repeated abuse, an admin can **ban** the radio from the whole network (5.5).
 
 **Live voice (owner and admins only)**
 
@@ -489,14 +513,14 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 3. Everyone else hears it live and answers with voice messages or text, including the person asking for help.
 4. One admin talks at a time, for up to 60 seconds. If two press together, one tower acts as **referee** and picks one. Goal: ready to talk within 0.5 seconds.
 
-- Live voice to one person or a private group is encrypted from end to end. To everyone, it uses the published key and is not private.
+- Live voice to one person or a private group is encrypted from end to end. To everyone, it uses the Public key that every member has, so treat it as not private.
 - Live voice reaches one cluster only. Other clusters get text. **With no admin in the cluster, there is no live voice**, so each cluster needs at least one admin. The app shows admins which clusters have none.
 - Every use of live voice is recorded in the towers' logs: who, when and for how long, but not what was said.
 
 **Limits**
 
-- Emergency messages from unregistered clients are marked **"Unregistered"**. Their content, including location, is not private.
-- They are limited to 3 voice messages until a responder answers. Limits also apply per tower, because wiping a device gives it a new ID.
+- Each person can send 3 emergency voice messages until a responder or admin answers. Limits also apply per tower.
+- **A visitor without a key can't use the emergency button over HaLow.** They need a LoRa companion, or an admin's approval first.
 - **The emergency screen must say: "This does not call 911."** Each network should have at least two responders, and each cluster at least one admin, preferably two.
 
 ## 8. Security summary
@@ -507,13 +531,14 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 | Cloned device | Secret key, locked storage, duplicate alert | Skilled physical attack |
 | Stolen tower | No owner key on it; remove its pass | It can disrupt its cluster until removed. It can't read private messages, including held ones |
 | Recorded transmissions replayed | Counters and session keys; numbered, expiring notices (5.9) | - |
-| Fake Public traffic near a listener | Towers check a hop tag before relaying (5.8) | A direct forged broadcast using the published key is possible |
+| Fake Public traffic near a listener | Towers check a hop tag before relaying (5.8) | A member could forge a direct broadcast with the Public key |
 | Removed person keeps sending voice elsewhere | Signed notices, yearly expiry | A distant cluster may hear late |
 | Stranger connects to a pocket radio | Bluetooth pairing with a PIN | Someone holding both your radio and its PIN |
 | Lost pocket radio | Remove its pass; it holds no message history beyond unread texts | It could be used until removed |
 | Forged or unwanted text | MeshCore's own protection; blocking on the client | HopCell can't enforce its rules on MeshCore |
 | Tower battery drained by constant messages | Limits per person and per tower; low-battery steps (2.1) | A determined attacker can still shorten its life |
-| False or abusive emergency messages | Every use alerts admins and is logged; admins can revoke voice and channels; limits per person and per tower | Private emergency texts can't be fully blocked; an unregistered device can be wiped and start again |
+| False or abusive emergency messages | Every use alerts admins and is logged; admins can revoke voice and channels; limits per person and per tower | Private emergency texts can't be fully blocked |
+| Banned radio is wiped and tries to rejoin | The ban covers its hardware ID, and joining needs an admin (5.4, 5.5) | Changed firmware can report a false ID, and people can buy another radio; an admin must still approve either |
 | Jamming | Voice and text use different parts of the band | Can't be fully prevented |
 
 Voice encryption: X25519 key agreement and ChaCha20-Poly1305, using an existing, reviewed library. On-air tags are shortened to 8 bytes end to end and 4 bytes per hop.
@@ -666,9 +691,9 @@ Emergency voice may use these messages to reach all admins and responders, ahead
 | **A1** | **App, stage 1:** build MeshCore Open, connect it to an ordinary MeshCore radio, check the "Base" list | Every "Base" feature is confirmed or moved to "Add" |
 | **M2** | PC simulator of HaLow clusters using the real positions, terrain, winter sun and M1 results | Voice messages meet the goal in 6.2; emergency live loss within the M0 limit over 3 links; towers last through a cloudy December week |
 | **M3** | Voice messages between two phones through one tower, using the Talk tab and the radio's button | The 6.2 goal is met; speech understood reliably; works with the Android phone locked; battery life measured |
-| **M4** | One tower, 3-5 clients, registration, Public, matching MeshCore contacts and channels | Levels enforced; removal works; packets with a bad hop tag are dropped; one key for both networks is confirmed or replaced |
+| **M4** | One tower, 3-5 clients, registration, Public, matching MeshCore contacts and channels | Levels enforced; a radio without a pass gets nothing but an access request; a banned radio is still refused after being wiped; a pass copied to another radio is refused; removal works; packets with a bad hop tag are dropped; one key for both networks is confirmed or replaced |
 | **M5** | Three towers linked by HaLow, with roaming | A voice message still arrives after one tower on its route is unplugged |
-| **M6** | Two separate clusters, and holding messages (6.7) | Text works between clusters; a removal made in one reaches the other as a signed notice; a client switched off for an hour gets its held messages on reconnecting, with no duplicates |
+| **M6** | Two separate clusters, and holding messages (6.7) | Text works between clusters; a removal and a ban made in one reach the other as a signed notice; a client switched off for an hour gets its held messages on reconnecting, with no duplicates |
 | **M7** | Private groups and emergencies, including live voice from an admin | All of sections 6 and 7 pass, including an emergency text with the phone switched off; one press sends the text and a voice message to every emergency channel in the cluster, and alerts every admin; a revoked person loses voice and channels but can still text admins; a normal user can't talk live, even with modified firmware |
 | **A2** | **App, stage 2:** everything on the "Add" list | Each feature is checked side by side with the current MeshCore app |
 | **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use on solar power with logs reviewed; ordinary MeshCore users can text HopCell users normally; no complaints from the MeshCore network |

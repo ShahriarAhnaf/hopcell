@@ -45,9 +45,17 @@ The further a message travels, the slower the link and the fewer the options.
 Everyone can text each other, whichever companion they have. A HaLow-only companion reaches the region through its tower’s LoRa radio, but **without a HaLow tower it can’t send anything, including an emergency text**. LoRa and HaLow together is the safest choice.
 
 - **Cluster:** a group of HaLow towers linked to each other via HaLow.
-- **Sending voice needs registration.** Text doesn’t.
+- **Getting on HopCell needs a key from an admin.** Each key is tied to one radio’s serial number.
 - **People with a LoRa-only companion** get text at every level, but no voice.
 - **Delivery of text across the region** depends on MeshCore and isn’t guaranteed, including for emergencies. HopCell does not call 911.
+
+## Admins control who gets on
+
+**A radio needs a network key from an admin before it can do anything over HaLow,** including text, listening or the emergency button. The admin makes the key for that one radio, using the serial number set in its chip at the factory. Copied to another radio, the key doesn’t work.
+
+**A banned radio can’t rejoin, even after it is wiped,** because its serial number stays the same. Changed firmware could report a false number, and people can buy another radio, but either one looks new and still needs an admin’s approval.
+
+LoRa-only companions don’t need a key, because they use MeshCore and not HaLow. For the same reason, a ban can’t stop someone from using MeshCore.
 
 ## Channel width trades range for speed
 
@@ -72,11 +80,11 @@ With no HaLow tower in range, a companion with LoRa uses its own LoRa radio. If 
 
 ## Emergencies get live voice
 
-![Anyone can ask for help; only admins can talk live (Who can send what in an emergency)](images/emergencies.png)
+![Any member can ask for help; only admins can talk live (Who can send what in an emergency)](images/emergencies.png)
 
 **One press reaches everyone needed.** Holding the emergency button for 3 seconds sends a text at once, then records a voice message of up to 30 seconds. Both go to the admins, the responders the person chose, and every emergency channel that the admins have set up. Voice stays inside the cluster and needs the phone. The text carries on across the region by LoRa.
 
-**Admins are alerted every time,** with who, when, and where if known. If someone abuses it, an admin can revoke their emergency voice and channel messages, for a set time or until restored. They can still send a private emergency text to the admins and their responders, so nobody is cut off from help.
+**Admins are alerted every time,** with who, when, and where if known. If someone abuses it, an admin can revoke their emergency voice and channel messages, for a set time or until restored. They can still send a private emergency text to the admins and their responders. For serious abuse, an admin can ban the radio from the network.
 
 Towers enforce who may talk live, so modified firmware can’t get around it. An emergency closes after 1 hour unless an admin extends it.
 
@@ -140,7 +148,7 @@ Nothing has been built or radio-tested yet. In a simulation without real terrain
 
 ## Sources
 
-- [HopCell specification](SPEC.md), version 0.14, including its simulations and power estimates
+- [HopCell specification](SPEC.md), version 0.15, including its simulations and power estimates
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local), the rules for 902-928 MHz
 - [MeshCore bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md) and [OpenMANET voice](https://openmanet.github.io/docs/comms/how-it-works)
 - [LR2021 support in MeshCore](https://mesh101.com/news/post-33-lora-plus-family-complete/)

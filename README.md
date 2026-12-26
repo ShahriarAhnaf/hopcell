@@ -15,6 +15,8 @@ A design that adds long-range WiFi (HaLow) and recorded voice messages to an exi
 
 Live voice is kept for admins in emergencies.
 
+Joining over HaLow needs a key from an admin, tied to one radio. A banned radio can't rejoin, even after it is wiped.
+
 People can carry any of three companions, and all of them can text each other:
 
 | Companion | HaLow tower in range | Only a LoRa tower in range | No tower in range |
