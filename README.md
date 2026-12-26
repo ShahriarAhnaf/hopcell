@@ -20,3 +20,7 @@ Live voice is kept for admins in emergencies.
 - **[Simulations](sims/):** the scripts behind the reach and capacity estimates
 
 HopCell is not affiliated with the MeshCore project.
+
+## Licence
+
+[MIT](LICENSE)
