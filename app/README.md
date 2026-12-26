@@ -22,7 +22,7 @@ git -C meshcore-open checkout 57c07f5c3ea315882a41f05419d0b6f121810cff
 python app/apply.py meshcore-open
 cd meshcore-open
 flutter pub get
-flutter build apk --release
+flutter build apk --release --split-per-abi --target-platform android-arm64
 ```
 
 ## Licences
