@@ -39,7 +39,9 @@ jobs:
           idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.${{ matrix.role }}" build
       - name: Check that other hardware and channels are refused
         if: matrix.role == 'tower'
-        run: ./check_refused.sh
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          python check_refused.py
       - name: Make one file to flash
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
