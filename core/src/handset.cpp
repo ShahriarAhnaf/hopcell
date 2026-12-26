@@ -128,6 +128,25 @@ void DeviceSettings::saw_lora(const Bytes& packet, int rssi, int snr, uint32_t n
   if (s) saw(Method::lora, to_hex(&s->id, 1), printable(s->name), rssi, snr, now);
 }
 
+DeviceSettings::Meter DeviceSettings::meter(bool linked, uint32_t now) const {
+  Meter best;
+  if (linked) {
+    best.bars = 1;  // connected, even if the strength isn't known
+    const auto h = heard_.find({Method::halow, "linked"});
+    if (h != heard_.end() && h->second.rssi && now - h->second.at < 30) {
+      best.rssi = h->second.rssi;
+      best.bars = best.rssi >= -65 ? 5 : best.rssi >= -75 ? 4 : best.rssi >= -85 ? 3 : best.rssi >= -92 ? 2 : 1;
+    }
+    return best;
+  }
+  for (const auto& h : heard_) {
+    if (h.first.first != Method::lora || now - h.second.at > 120 || h.second.snr_times_4 == 127) continue;
+    const int snr = h.second.snr_times_4 / 4, bars = snr >= 8 ? 5 : snr >= 4 ? 4 : snr >= 0 ? 3 : snr >= -4 ? 2 : 1;
+    if (bars > best.bars) best = {Method::lora, bars, h.second.rssi};
+  }
+  return best;
+}
+
 void DeviceSettings::listen(uint32_t now) {
   // Not more often: it takes airtime, and repeaters limit how often they answer.
   if (listened_ && now - listened_ < 20) return;
@@ -802,6 +821,8 @@ void Handset::status_for_app() {
   b.push_back(0);
   add(b, readings_.substr(0, max_frame - b.size()));
   frame(b);
+  const Meter m = meter(node_.connected(), seconds_);
+  frame({0xDB, uint8_t(node_.registration()), node_.has_key(), uint8_t(m.method), uint8_t(m.bars), uint8_t(int8_t(m.rssi))});
 }
 
 void Handset::hopcell_command(const Bytes& f) {

@@ -184,6 +184,9 @@ class HopCellLink extends ChangeNotifier {
 
   int _lineCount = 0;
 
+  /// Why the radio isn't on the network (0: it is), and the nearest tower's signal.
+  int registration = 5, bars = 0, rssi = 0, meterMethod = 1;
+  bool hasKey = false;
   List<Heard> heard = [];
   final List<Heard> _hearing = [];
   Future<void> listenAround() async {
@@ -261,6 +264,13 @@ class HopCellLink extends ChangeNotifier {
           _describe(f);
         case 0xD9:
           people[_hex(f.sublist(1, 33))] = (f[33] != 0, f[34]);
+          notifyListeners();
+        case 0xDB:
+          registration = f[1];
+          hasKey = f[2] != 0;
+          meterMethod = f[3];
+          bars = f[4];
+          rssi = ByteData.sublistView(f).getInt8(5);
           notifyListeners();
         case 0xDA:
           _hearing.add(Heard(f));

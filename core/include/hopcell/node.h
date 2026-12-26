@@ -267,6 +267,11 @@ struct Incoming {
   Bytes sound;
   EmergencyNews news;
 };
+// Whether the radio is on the network, and if not, what is missing. The app explains each one.
+enum class Registration : uint8_t {
+  connected = 0, label = 1, no_network = 2, no_name = 3, no_time = 4, no_tower = 5, waiting_for_admin = 6,
+  banned = 7, asking_again = 8, refused = 9, too_many_requests = 10
+};
 enum class Progress : uint8_t { sent = 0, held = 1, delivered = 2, played = 3, failed = 4 };
 
 class RadioNode : public Node {
@@ -287,6 +292,9 @@ class RadioNode : public Node {
   void receive(const Peer& from, const Bytes& packet) override;
   void tick(uint32_t seconds) override;
   bool connected() const { return link_ != nullptr; }
+  Registration registration() const;
+  bool has_key() const { return radio_.credential.has_value(); }
+  void ask_now() { if (!link_) stop(0); }  // for a key, or to join, without waiting for the next try
   bool emergency_open() const { return emergency_until_ > now(); }
   std::string tower_name() const { return link_ ? link_->session().peer.pass.name : ""; }
   Level level() const { return radio_.credential ? radio_.credential->pass.level : Level::none; }
@@ -361,6 +369,8 @@ class RadioNode : public Node {
   Radio radio_;
   std::unique_ptr<RadioJoin> join_;
   std::unique_ptr<Link> link_;
+  Result last_answer_ = Result::ok;
+  uint32_t answered_at_ = 0;
   uint32_t next_ = 0, heard_ = 0, last_check_ = 0, next_people_ = 0, show_people_until_ = 0;
   uint32_t next_alarm_ = 0;
   Id alarm_{};

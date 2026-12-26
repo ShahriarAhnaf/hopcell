@@ -621,6 +621,127 @@ class DevicesScreen extends StatelessWidget {
   );
 }
 
+/// Five bars, like a phone. Green: this radio has a key for the network. Red: it doesn't. Tap it to
+/// see why, and what to do.
+class TowerSignal extends StatelessWidget {
+  const TowerSignal({super.key});
+
+  static const _green = Color(0xFF2E9E4F), _red = Color(0xFFD93A3A);
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _link,
+    builder: (context, _) {
+      final s = _link.status;
+      if (!_link.isHopCell || s == null || s.isTower) return const SizedBox.shrink();
+      final color = _link.hasKey ? _green : _red;
+      final words = '${_link.hasKey ? 'Registered' : 'Not registered'}, ${_link.bars} of 5 bars';
+      return Tooltip(
+        message: words,
+        child: Semantics(
+          button: true,
+          label: words,
+          excludeSemantics: true,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => showModalBottomSheet<void>(context: context, showDragHandle: true, isScrollControlled: true, builder: (_) => const _SignalSheet()),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (var i = 1; i <= 5; i++)
+                    Container(
+                      width: 4,
+                      height: 4.0 + i * 3,
+                      margin: const EdgeInsets.only(right: 2),
+                      decoration: BoxDecoration(color: i <= _link.bars ? color : color.withValues(alpha: .25), borderRadius: BorderRadius.circular(1)),
+                    ),
+                  // Not by colour alone.
+                  Icon(_link.hasKey ? Icons.check : Icons.close, size: 14, color: color),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _SignalSheet extends StatelessWidget {
+  const _SignalSheet();
+
+  static (String, String) _why(int r) => switch (r) {
+    0 => ('Connected', 'This radio is on the network.'),
+    1 => ('The HaLow radio is off', 'Confirm the certification number on the HaLow module.'),
+    2 => ('No network chosen', 'Paste the network owner\'s key. The owner or an admin gives it to you.'),
+    3 => ('No name yet', 'The admin needs to know who is asking. Set your name.'),
+    4 => ('The radio doesn\'t know the time', 'Reconnect the app: it sets the clock.'),
+    5 => ('No HopCell tower in range', _link.hasKey ? 'You have a key. The radio connects by itself when a tower is near.' : 'Go closer to a tower to ask for a key.'),
+    6 => ('Waiting for an admin', 'Your request was sent. Read your code to an admin, so they know it is you.'),
+    7 => ('This radio is banned', 'Only the network\'s owner can undo a ban. Talk to them.'),
+    8 => ('Your key no longer works', 'It expired or was removed. The radio is asking for a new one.'),
+    10 => ('The tower has too many requests', 'It tries again by itself. Ask an admin to look at the waiting list.'),
+    _ => ('The tower refused this radio', 'Check that you chose the right network and that the time is right.'),
+  };
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _link,
+    builder: (context, _) {
+      final r = _link.registration;
+      final why = _why(r);
+      final setup = r >= 1 && r <= 3;
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_link.hasKey ? 'Registered' : 'Not registered', style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: _link.hasKey ? TowerSignal._green : TowerSignal._red)),
+              const SizedBox(height: 12),
+              Text(why.$1, style: Theme.of(context).textTheme.titleMedium),
+              Text(why.$2),
+              const SizedBox(height: 12),
+              Text(_link.bars == 0
+                  ? 'Signal: none'
+                  : 'Signal: ${_link.bars} of 5${_link.rssi == 0 ? '' : ' (${_link.rssi} dBm)'}, ${_link.meterMethod == 2 ? 'from the nearest LoRa repeater' : 'HaLow, ${_link.status?.tower ?? ''}'}'),
+              const SizedBox(height: 20),
+              if (setup)
+                FilledButton(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    _go(context, const AccessScreen());
+                  },
+                  child: const Text('Fix it'),
+                )
+              else if (!_link.hasKey && r != 7)
+                FilledButton(
+                  onPressed: () async {
+                    final said = await _link.ask('join');
+                    if (!context.mounted) return;
+                    await showDialog<void>(
+                      context: context,
+                      builder: (context) => AlertDialog(
+                        title: const Text('Key requested'),
+                        content: Text('${said.join('\n')}\n\nThe request reaches the admins through the nearest tower.'),
+                        actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
+                      ),
+                    );
+                  },
+                  child: const Text('Ask for a key'),
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
 /// Shown while choosing where a tower goes.
 class PlacementScreen extends StatefulWidget {
   const PlacementScreen({super.key});

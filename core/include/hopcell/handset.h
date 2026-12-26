@@ -50,6 +50,9 @@ class DeviceSettings {
  protected:
   bool settings_command(const std::string& word, std::string rest);  // false if it isn't one
   std::vector<Bytes> describe_devices() const;
+  // The strongest one heard in the last two minutes, as 1 to 5 bars. 0 bars: nothing.
+  struct Meter { Method method = Method::halow; int bars = 0, rssi = 0; };
+  Meter meter(bool halow_linked, uint32_t now) const;
   std::vector<Bytes> signals(uint32_t now);  // also asks for a new look
   int millivolts_ = 0;
   std::string readings_;

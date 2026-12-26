@@ -322,6 +322,45 @@ static void the_app_sends_voice() {
   CHECK(a.ask(s) == (Bytes{0xDF, 0xC2, 0}));
 }
 
+static void bars_and_registration() {
+  Town t({"Ana"});
+  App a(t, "Ana");
+  t.w.air.run(5);
+  auto meter = [&] {
+    a.ask({0xC0});
+    for (const auto& b : a.got) if (b[0] == 0xDB) return b;
+    return Bytes(6);
+  };
+  CHECK(meter() == (Bytes{0xDB, 0, 1, 1, 1, 0}));
+  a.h->tick(100);
+  a.h->saw(Method::halow, "linked", "Hill", -70, 127, 100);
+  CHECK(meter()[4] == 4 && int8_t(meter()[5]) == -70);
+  // Out of range: still has a key, and shows the LoRa it hears.
+  t.away("tower");
+  t.w.air.run(60);
+  CHECK(meter()[1] == uint8_t(Registration::no_tower) && meter()[2] == 1 && meter()[4] == 0);
+  a.h->saw(Method::lora, "77", "", -100, 36, 100);
+  CHECK(meter()[3] == 2 && meter()[4] == 5);
+
+  // A new radio is told what is missing, one thing at a time.
+  Flash flash;
+  Lines said;
+  std::vector<Bytes> sent;
+  RadioNode n(flash, HardwareId{9}, canada::halow_radios[0], "all", [&](const Peer&, const Bytes& b) { sent.push_back(b); }, [&](const std::string& s) { said.all.push_back(s); });
+  CHECK(n.start() && n.registration() == Registration::label);
+  n.command(std::string("label ") + canada::halow_radios[0].certification);
+  CHECK(n.registration() == Registration::no_network);
+  n.command("owner " + to_hex(t.w.owner.key.pub.data(), 32));
+  CHECK(n.registration() == Registration::no_name);
+  n.command("name Dan");
+  CHECK(n.registration() == Registration::no_time && !n.has_key());
+  n.command("time " + std::to_string(today));
+  CHECK(n.registration() == Registration::no_tower);
+  n.command("join");
+  n.tick(1);
+  CHECK(!sent.empty() && said.has("Your code is"));
+}
+
 static void ready_messages() {
   Town t({"Ana", "Ben"});
   App a(t, "Ana");
@@ -462,7 +501,7 @@ int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
-      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"ready-made messages", ready_messages},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
     const int before = failures;

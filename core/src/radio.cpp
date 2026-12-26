@@ -68,6 +68,22 @@ void RadioNode::tick(uint32_t seconds) {
   if (!link_ && seconds_ >= next_) begin();
 }
 
+Registration RadioNode::registration() const {
+  if (link_) return Registration::connected;
+  if (!may_transmit()) return Registration::label;
+  if (!owner_) return Registration::no_network;
+  if (radio_.name.empty()) return Registration::no_name;
+  if (!now()) return Registration::no_time;
+  // A tower's answer counts until it has had time to answer again.
+  if (last_answer_ == Result::ok || seconds_ - answered_at_ > ask_again_every + 30) return Registration::no_tower;
+  switch (last_answer_) {
+    case Result::request_pending: return Registration::waiting_for_admin;
+    case Result::banned: return Registration::banned;
+    case Result::request_limit: case Result::store_full: return Registration::too_many_requests;
+    case Result::expired: case Result::removed: case Result::issuer_removed: case Result::wrong_hardware: return Registration::asking_again;
+    default: return Registration::refused;
+  }
+}
 void RadioNode::receive(const Peer& from, const Bytes& p) {
   if (!started_ || p.empty()) return;
   const Bytes body(p.begin() + 1, p.end());
@@ -86,6 +102,8 @@ void RadioNode::receive(const Peer& from, const Bytes& p) {
     case Packet::answer: {
       if (!join_ || from != tower_) return;
       const Result r = join_->on_answer(body, now());
+      last_answer_ = r;
+      answered_at_ = seconds_;
       if (r == Result::approved && join_->new_key()) {
         radio_.credential = join_->new_key();
         save("pass", radio_.credential->encode());
@@ -590,6 +608,10 @@ bool RadioNode::run(const std::string& word, const std::string& given) {
     if (!save("name", Bytes(rest.begin(), rest.end()))) return true;
     radio_.name = rest;
     print_("Name saved.");
+  } else if (word == "join") {
+    if (link_) { print_("Already connected."); return true; }
+    ask_now();
+    print_("Asking the nearest tower now. Your code is " + request_code(key_.pub));
   } else if (word == "people") {
     if (!link_) { print_("NO TOWER"); return true; }
     print_("People on this network:");

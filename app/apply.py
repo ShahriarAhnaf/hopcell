@@ -31,6 +31,9 @@ edit("lib/widgets/quick_switch_bar.dart",
      ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
      ("                onDestinationSelected: onDestinationSelected,\n", "                onDestinationSelected: (i) => i == 3 ? openHopCell(context) : onDestinationSelected(i),\n"),
      ("                    label: context.l10n.nav_map,\n                  ),\n", "                    label: context.l10n.nav_map,\n                  ),\n                  const NavigationDestination(icon: Icon(Icons.record_voice_over), label: 'HopCell'),\n"))
+edit("lib/widgets/app_bar.dart",
+     ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
+     ("                  if (showBattery) BatteryIndicator(connector: connector),\n", "                  const TowerSignal(),\n                  if (showBattery) BatteryIndicator(connector: connector),\n"))
 edit("lib/screens/settings_screen.dart",
      ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
      ("            // ABOUT\n", "            const SectionHeader('HopCell'),\n            MeshCard(\n              padding: EdgeInsets.zero,\n              child: MeshNavTile(\n                icon: Icons.record_voice_over,\n                title: 'Voice, pins, updates and reports',\n                onTap: () => openHopCell(context),\n              ),\n            ),\n\n            // ABOUT\n"))
