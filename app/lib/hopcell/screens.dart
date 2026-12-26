@@ -456,7 +456,7 @@ class AccessScreen extends StatelessWidget {
             final v = await _askText(context, 'Setup line', hint: 'setup ...');
             if (v != null && v.startsWith('setup ') && context.mounted) await _runAndShow(context, v);
           }),
-          ListTile(leading: const Icon(Icons.person_add), title: const Text('People asking for access'), subtitle: const Text('Check each code with the person'), onTap: () => _runAndShow(context, 'requests')),
+          ListTile(leading: const Icon(Icons.person_add), title: const Text('People asking for access'), subtitle: const Text('Check each code with the person'), onTap: () => _go(context, const RequestsScreen())),
           ListTile(leading: const Icon(Icons.hub), title: const Text('Link to another tower'), subtitle: const Text('Type the other tower\'s HaLow address, or "off"'), onTap: () async {
             final v = await _askText(context, 'Other tower\'s address');
             if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'uplink $v');
@@ -478,6 +478,88 @@ class AccessScreen extends StatelessWidget {
   );
   Widget _step(BuildContext c, bool done, String t, String sub, VoidCallback tap) =>
       ListTile(leading: Icon(done ? Icons.check_circle : Icons.radio_button_unchecked, color: done ? Theme.of(c).colorScheme.primary : null), title: Text(t), subtitle: Text(sub), onTap: tap);
+}
+
+/// On a tower: who is asking to join. The keys themselves are made on the owner's computer.
+class RequestsScreen extends StatefulWidget {
+  const RequestsScreen({super.key});
+  @override
+  State<RequestsScreen> createState() => _RequestsScreenState();
+}
+
+class _RequestsScreenState extends State<RequestsScreen> {
+  List<(String code, String key, String tag, String name)> _open = [];
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_read());
+  }
+
+  Future<void> _read() async {
+    final said = await _link.ask('requests');
+    final form = RegExp(r'^(\S+)  key ([0-9a-f]{64})  tag ([0-9a-f]{32})  "(.*?)"  ');
+    if (!mounted) return;
+    setState(() => _open = [
+      for (final l in said)
+        if (form.firstMatch(l) case final m?) (m[1]!, m[2]!, m[3]!, m[4]!),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) => _Live(
+    title: 'People asking for access',
+    actions: [IconButton(icon: const Icon(Icons.refresh), tooltip: 'Look again', onPressed: _read)],
+    children: (context) => [
+      _note(context, 'First ask the person to read you their code. If it is not the same, decline. Then copy the command, run it on the owner\'s computer, and paste the line it prints here.'),
+      if (_open.isEmpty) _note(context, 'Nobody is waiting.'),
+      for (final q in _open)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(q.$4, style: Theme.of(context).textTheme.titleMedium),
+                Text('Code ${q.$1}', style: Theme.of(context).textTheme.titleLarge),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: 'hopcell_admin key owner.txt ${q.$2} ${q.$3} user "${q.$4.replaceAll('"', '')}"'));
+                        if (context.mounted) _say(context, 'Copied. Change "user" for another level.');
+                      },
+                      child: const Text('Copy the command'),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        final v = await _askText(context, 'Paste the "approve" line');
+                        if (v == null || !v.startsWith('approve ') || !context.mounted) return;
+                        await _runAndShow(context, v);
+                        await _read();
+                      },
+                      child: const Text('Paste the approval'),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        await _link.ask('decline ${q.$1}');
+                        await _read();
+                      },
+                      child: const Text('Decline'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      const Divider(),
+      ListTile(leading: const Icon(Icons.block), title: const Text('Paste a ban or removal'), subtitle: const Text('The "notice" line from the owner\'s computer. It spreads to linked towers.'), onTap: () async {
+        final v = await _askText(context, 'Paste the "notice" line');
+        if (v != null && v.startsWith('notice ') && context.mounted) await _runAndShow(context, v);
+      }),
+    ],
+  );
 }
 
 class ReadyScreen extends StatelessWidget {

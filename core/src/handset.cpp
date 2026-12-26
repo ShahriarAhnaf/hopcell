@@ -170,6 +170,30 @@ std::vector<Bytes> DeviceSettings::signals(uint32_t now) {
   return out;
 }
 
+// A long line goes in parts: 0xDC for each one that has more after it, and 0xD1 for the last.
+std::vector<Bytes> DeviceSettings::line_frames(const std::string& line) {
+  std::vector<Bytes> out;
+  size_t at = 0;
+  do {
+    const size_t n = std::min(line.size() - at, Handset::max_frame - 1);
+    Bytes b{uint8_t(at + n < line.size() ? 0xDC : 0xD1)};
+    add(b, line.substr(at, n));
+    out.push_back(b);
+    at += n;
+  } while (at < line.size());
+  return out;
+}
+
+// The same in the other direction: 0xCB for a part, then 0xC1.
+void DeviceSettings::part_of_line(const Bytes& f) {
+  if (typed_.size() < 4096) typed_ += text_from(f, 1);
+}
+std::string DeviceSettings::whole_line(const Bytes& f) {
+  std::string s;
+  s.swap(typed_);
+  return s + text_from(f, 1);
+}
+
 std::vector<Bytes> DeviceSettings::describe_devices() const {
   std::vector<Bytes> out;
   for (size_t i = 0; i < device_type_count; i++) {
@@ -449,10 +473,7 @@ void Handset::command(const std::string& line) {
 }
 
 void Handset::on_print(const std::string& line) {
-  if (!app_ || !hopcell_app_) return;
-  Bytes b{0xD1};
-  add(b, line.substr(0, max_frame - 1));
-  frame(b);
+  if (hopcell_app_) for (const Bytes& b : line_frames(line)) frame(b);
 }
 
 // --- The app ---
@@ -832,7 +853,8 @@ void Handset::hopcell_command(const Bytes& f) {
     case 0xC0:  // the HopCell app says hello
       hopcell_app_ = true;
       return status_for_app();
-    case 0xC1: command(text_from(f, 1)); return done(0xC1, true);
+    case 0xC1: command(whole_line(f)); return done(0xC1, true);
+    case 0xCB: return part_of_line(f);
     case 0xC2: {  // start of a recording: token 8, place 1 + key 32, codec, seconds, range, emergency, size 3
       if (n != 49) return done(0xC2, false);
       Upload u;
@@ -949,10 +971,7 @@ void TowerPanel::tick(uint32_t seconds) {
 }
 
 void TowerPanel::on_print(const std::string& line) {
-  if (!hopcell_app_) return;
-  Bytes b{0xD1};
-  add(b, line.substr(0, Handset::max_frame - 1));
-  frame(b);
+  if (hopcell_app_) for (const Bytes& b : line_frames(line)) frame(b);
 }
 
 void TowerPanel::from_app(const Bytes& f) {
@@ -985,7 +1004,8 @@ void TowerPanel::from_app(const Bytes& f) {
     case 19: if (on_restart) on_restart("The app asked."); return;
     case 20: { Bytes b{12}; le16(b, uint32_t(millivolts_)); b.resize(11); return frame(b); }
     case 0xC0: hopcell_app_ = true; return status();
-    case 0xC1: command(text_from(f, 1)); return frame({0xDF, 0xC1, 1});
+    case 0xC1: command(whole_line(f)); return frame({0xDF, 0xC1, 1});
+    case 0xCB: return part_of_line(f);
     case 0xC4: for (const Bytes& b : signals(clock_)) frame(b); return frame({0xDF, 0xC4, 1});
     case 0xC7: for (const Bytes& b : describe_devices()) frame(b); return frame({0xDF, 0xC7, 1});
     case 0xCA:

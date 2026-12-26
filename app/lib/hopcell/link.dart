@@ -165,10 +165,20 @@ class HopCellLink extends ChangeNotifier {
     return (await answer).$2;
   }
 
+  /// Setup lines are longer than one Bluetooth message.
+  Future<void> _line(String line) async {
+    var b = utf8.encode(line);
+    while (b.length > 160) {
+      await _send([0xCB, ...b.sublist(0, 160)]);
+      b = b.sublist(160);
+    }
+    await _send([0xC1, ...b]);
+  }
+
   Future<void> command(String line) async {
     if (!isHopCell) return;
     try {
-      await _send([0xC1, ...utf8.encode(line)]);
+      await _line(line);
     } catch (e) {
       event('Command not sent: ${e.runtimeType}');
     }
@@ -178,11 +188,14 @@ class HopCellLink extends ChangeNotifier {
   Future<List<String>> ask(String line) async {
     if (!isHopCell) return [];
     final before = _lineCount;
-    await _ask([0xC1, ...utf8.encode(line)]);
+    final answer = _done.stream.firstWhere((d) => d.$1 == 0xC1).timeout(const Duration(seconds: 8), onTimeout: () => (0xC1, false));
+    await _line(line);
+    await answer;
     return lines.sublist(max(0, lines.length - (_lineCount - before)));
   }
 
   int _lineCount = 0;
+  final _part = BytesBuilder();
 
   /// Why the radio isn't on the network (0: it is), and the nearest tower's signal.
   int registration = 5, bars = 0, rssi = 0, meterMethod = 1;
@@ -230,8 +243,11 @@ class HopCellLink extends ChangeNotifier {
           if (was == null) event('HopCell firmware ${status!.version}${status!.isTower ? ', tower' : ''}');
           if (was != null && was.connected != status!.connected && !status!.isTower) event(status!.connected ? 'Tower found' : 'Tower lost');
           notifyListeners();
+        case 0xDC:
+          _part.add(f.sublist(1));
         case 0xD1:
-          lines.add(utf8.decode(f.sublist(1), allowMalformed: true));
+          _part.add(f.sublist(1));
+          lines.add(utf8.decode(_part.takeBytes(), allowMalformed: true));
           _lineCount++;
           if (lines.length > 400) lines.removeAt(0);
           notifyListeners();

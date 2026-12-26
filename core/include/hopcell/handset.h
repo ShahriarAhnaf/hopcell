@@ -50,6 +50,9 @@ class DeviceSettings {
  protected:
   bool settings_command(const std::string& word, std::string rest);  // false if it isn't one
   std::vector<Bytes> describe_devices() const;
+  static std::vector<Bytes> line_frames(const std::string& line);
+  void part_of_line(const Bytes& f);
+  std::string whole_line(const Bytes& f);
   // The strongest one heard in the last two minutes, as 1 to 5 bars. 0 bars: nothing.
   struct Meter { Method method = Method::halow; int bars = 0, rssi = 0; };
   Meter meter(bool halow_linked, uint32_t now) const;
@@ -59,6 +62,7 @@ class DeviceSettings {
 
  private:
   void listen(uint32_t now);
+  std::string typed_;
   std::map<std::pair<Method, std::string>, Heard> heard_;
   uint32_t newest_ = 0, listened_ = 0;
   Storage& settings_storage_;

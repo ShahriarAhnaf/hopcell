@@ -452,6 +452,17 @@ static void a_tower_and_its_app() {
   p.from_app({0xC0});
   p.on_print("joined: Ana");
   CHECK(got.size() == 4 && got[2][0] == 0xD0 && (got[2][2] & 0x80) && got[3][0] == 0xD1);
+  // Long lines, both ways.
+  got.clear();
+  p.from_app({0xCB, 'd', 'e', 'v', 'i'});
+  p.from_app({0xC1, 'c', 'e', ' ', 'l', 'e', 'd', ' ', '4', '7'});
+  CHECK(p.devices.get("led")->pins[0] == 47);
+  got.clear();
+  const std::string longest(400, 'x');
+  p.on_print(longest);
+  std::string joined;
+  for (const auto& b : got) { CHECK(b.size() <= Handset::max_frame); joined += tail(b, 1); }
+  CHECK(joined == longest && got.size() == 3 && got[0][0] == 0xDC && got[1][0] == 0xDC && got[2][0] == 0xD1);
   // Placement test.
   int looked = 0;
   p.on_listen = [&] { looked++; };
@@ -493,7 +504,7 @@ static void a_tower_and_its_app() {
     random_bytes(&n, 1);
     Bytes r(n % 100);
     random_bytes(r.data(), r.size());
-    if (!r.empty() && r[0] != 0xC1) p.from_app(r);
+    if (!r.empty() && r[0] != 0xC1 && r[0] != 0xCB) p.from_app(r);
   }
 }
 
