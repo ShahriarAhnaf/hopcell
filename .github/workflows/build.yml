@@ -102,9 +102,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y libsodium-dev
-          cmake -S core -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXE_LINKER_FLAGS="-static -s"
-          cmake --build build --parallel --target hopcell_admin
-          mkdir out && cp build/hopcell_admin out/hopcell_admin-linux-x64
+          mkdir out
+          g++ -std=c++17 -O2 -static -s -Icore/include core/src/*.cpp core/tools/admin.cpp -lsodium -o out/hopcell_admin-linux-x64
+          out/hopcell_admin-linux-x64 new /tmp/owner.txt
       - if: runner.os == 'Windows'
         shell: bash
         run: |
