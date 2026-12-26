@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.20 (draft), 2026-12-26
+Version 0.21 (draft), 2026-12-26
 
 **[Winternet](https://github.com/bclml/winternet)** links different kinds of wireless connection, such as HaLow, LoRa and ham radio, into one network that is separate from the regular internet. **HopCell** is a set of radios and an app that connect to it. The network's rules and protocol have their own repository. **If the two ever differ, the Winternet repository is right.** HopCell radios include the towers.
 
@@ -13,6 +13,22 @@ HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives c
 People use it through the **HopCell app** on their phone, connected by Bluetooth to a **pocket radio** they carry. The app does everything a MeshCore app does and adds a talk button. Ordinary MeshCore users change nothing.
 
 It needs no internet, cellular service, ordinary WiFi network or central hub.
+
+**What the first release does** (2026-12-26). Where it differs from the plan below:
+
+| Topic | In the first release |
+|---|---|
+| Software | One firmware for towers and radios, and the Android app |
+| Voice | Opus at 8 kbps, instead of Codec2. The radio can also have its own microphone and speaker |
+| LoRa | A separate RAK4631 running MeshCore's modem firmware |
+| Towers | Each joins one other tower, so links form a tree. At most 20 HaLow connections each |
+| Low battery | HaLow turns off below 25% and comes back at 35% |
+| Updates | Signed by the owner, spread from tower to tower and to radios. Automatic updates can be turned off on each device. An unsigned file from the app updates only that device |
+| Pins | People choose which light, beeper, button, sensor, GPS or switch is on which pin |
+| Ready-made messages | 16, each with its own destination, chosen with a rotary switch or knob |
+| Signal | Bars that also show whether the radio is registered, and a placement test for new towers |
+| Bug reports | The app prepares the log, and the user sends it to GitHub |
+| Not included yet | iPhone, operators and tower probation, long-range voice, repeater and room server log-in, notices over MeshCore, plugging in other networks |
 
 **Status of the numbers:** range, capacity and delay are estimates until the radio tests (M1) and simulator (M2) confirm them.
 

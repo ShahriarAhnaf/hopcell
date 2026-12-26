@@ -4,7 +4,9 @@
 
 A design that adds long-range WiFi (HaLow) and recorded voice messages to an existing [MeshCore](https://github.com/meshcore-dev/MeshCore) LoRa text network. It needs no internet, cellular service or central server.
 
-**This is an early design.** The first firmware can join a radio to a tower and enforce bans. It is tested in simulation only: it has not run on real radios yet, and it doesn't carry text or voice yet. Range, capacity and solar figures are estimates. Winternet does not call 911.
+**This is a first test version.** The firmware and app are ready to try on real radios, but they have only been tested in simulation, and there has been no outside security review. Range, capacity and solar figures are estimates. **HopCell does not call 911.**
+
+**[Download](https://github.com/bclml/hopcell/releases/latest)** · **[Guide with pictures](https://github.com/bclml/hopcell/wiki)** · **[Report a problem](https://github.com/bclml/hopcell/issues)**
 
 ![The four levels of the network and what each one carries](images/levels.png)
 
@@ -29,8 +31,9 @@ People can carry any of three companions, and all of them can text each other:
 
 - **[White paper](WHITEPAPER.md):** a short overview with diagrams
 - **[Specification](SPEC.md):** the full design, test plan and open questions
-- **[Core code](core/):** network keys, bans and joining a tower, with tests
-- **[HaLow firmware](firmware/halow/):** for towers and radios, only on hardware certified in Canada
+- **[Core code](core/):** all the rules, with tests
+- **[Firmware](firmware/halow/):** for towers and radios, only on hardware certified in Canada
+- **[App](app/):** for Android, built on MeshCore Open
 - **[Simulations](sims/):** the scripts behind the reach and capacity estimates
 
 HopCell and Winternet are not affiliated with the MeshCore project.
