@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.16 (draft), 2026-12-26
+Version 0.17 (draft), 2026-12-26
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients recorded voice messages and a fast local connection. Live voice is kept for admins in emergencies. Towers are designed to run on solar power.
 
@@ -36,6 +36,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 18. **Emergency text never depends on the phone.** The pocket radio has its own emergency button and GPS. **One press also sends a voice message to every emergency channel** when the phone and a HaLow tower are there. Admins are alerted every time, and can revoke voice and channels for abuse, but never the private text for help (section 7).
 19. **Towers run on solar power** (2.1). Every tower feature must fit the winter power budget.
 20. **Version 1** is 3-5 towers and the Android app, with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
+21. **Anything that helps the network may plug in, except the regular internet** (4.4). This is added after version 1.
 
 **Two kinds of tower:** a **HaLow tower** has HaLow and LoRa, and carries voice and text. A **LoRa tower** is an ordinary MeshCore repeater, and carries text only. In this document, "tower" on its own means a HaLow tower, and "repeater" means a LoRa tower.
 
@@ -211,6 +212,51 @@ MeshCore already has a bridge feature that passes whole packets, unchanged, betw
 | **New tower** (default) | Own LoRa radio that only passes its clients' packets | Doesn't repeat, so adds little traffic |
 | **Attached to a repeater** | HaLow box wired to a repeater's serial port. The repeater needs MeshCore's bridge build, with its owner's agreement | Repeater keeps working as before |
 | **Combined repeater** | One device with HaLow and MeshCore repeater functions | Replaces a repeater, with its owner's agreement |
+
+### 4.4 Plugging in other networks (after version 1)
+
+The long-term aim is a new, independent internet that people can join with whatever they have. Other equipment and networks connect through a **gateway**: a tower, or a box wired to one, that speaks both languages.
+
+**Rules for every gateway**
+
+- **No regular internet, ever.** Towers and gateways have no internet connection, and links that run over the internet (VPN, MQTT, web servers) aren't accepted. HopCell can't detect a gateway owner who secretly adds one, so admins approve each gateway and can ban it.
+- **A gateway needs its own key from an admin** (5.4), tied to its hardware.
+- **Messages from outside are marked** with where they came from, such as "via ham". HopCell can't vouch for the sender's name.
+- **A gateway never removes encryption by itself.** If a link can't legally carry private messages, the app says so and the sender chooses whether to send a readable one.
+- **Limits apply.** A gateway drops messages it has already carried and stays within a set share of the MeshCore channel, so another busy network can't flood it.
+- The app shows what each contact can receive: voice, text or readable text only.
+
+**What could plug in**
+
+| Candidate | What it would add | Main limits | Priority |
+|---|---|---|---|
+| **Network cable or fibre** between towers | Fast, private link for voice and text | Towers must be close or on the same property; needs surge protection | First |
+| **Directional WiFi dishes** (5 GHz) between towers | Joins clusters that HaLow can't reach, with voice | Needs a clear line of sight, and more solar power than a small tower has | First |
+| **Ham radio** | Text over long distances, including between regions | See below | Second |
+| **Reticulum** | One gateway to many link types; it already runs over LoRa, packet radio, serial and WiFi | Its own addresses and encryption; its internet links must stay off | Second |
+| **Meshtastic** | Text with people who already own those radios | Different network and settings, so it needs a second LoRa radio | Second |
+| **Ordinary WiFi at a tower** | Any phone or laptop could use a local page, with no special radio | Short range; each person still needs a key | Second |
+| **Sensors**, such as weather, water level and smoke | Useful local alerts | Must send rarely, to save airtime | Later |
+| **FRS and GMRS walkie-talkies** | Voice with radios people already own | Canadian certification rules appear to limit linking them to other services. Check first | Check first |
+| **Satellite** | Reach beyond any tower | The services checked send messages through a company's ground stations. Amateur satellites follow the ham rules | Set aside for now |
+
+**Ham radio in Canada**
+
+A ham can already join HopCell like anyone else, with a normal companion. These rules apply only when a message travels on **ham frequencies**:
+
+| Rule | What it means for HopCell |
+|---|---|
+| No secret codes (Radiocommunication Regulations, section 47) | **No private messages.** Only text the sender agreed to send readable. Signatures that prove who sent it hide nothing, so they should be fine |
+| Ham stations may only talk to other ham stations (section 47) | A certified ham runs the gateway at **both ends**. HopCell radios never transmit on ham frequencies |
+| No business messages (section 47) and no payment (section 49) | The gateway operator can refuse any message |
+| Others may take part only with a qualified person present and supervising (section 46) | The operator is responsible for what the gateway sends. Check how this applies to an automatic one |
+| Below 29.5 MHz, automatic relaying only for signals from someone qualified for those bands (RBR-4, section 11) | On the long-distance HF bands, **the operator approves each message** from other members |
+| Call sign at the start and end, and at least every 30 minutes (RBR-4, section 9) | The gateway sends it |
+| Maximum signal width: 6 kHz on most HF bands, 30 kHz at 144-148 MHz, 12 MHz at 430-450 and 902-928 MHz (RBR-4, Schedule I) | HF and VHF carry **text only**. The wide bands could carry more, but can't be private and aren't protected from interference |
+
+- **Best use:** a readable emergency text that leaves the region when nothing else can. Hams would pass it by hand or by gateway.
+- **Fast ham networks** such as AREDN could link towers with voice, but everything on them must be readable, so ordinary WiFi dishes are the better choice.
+- This is a reading of the rules, not legal advice. **Ask ISED before building a gateway** (question 15).
 
 ## 5. Identity and registration
 
@@ -731,9 +777,12 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 12. **Could one LR2021 chip replace HaLow in the pocket radio?** On paper its fast mode reaches slightly farther than HaLow at similar speeds: about 133 dB of allowed signal loss at 260 kbps, against 129 dB for HaLow at 333 kbps, before antennas. No range test was found. M1e decides.
 13. **What does it cost?** There is no price estimate yet for a tower or a pocket radio. Work it out once M1 has picked the parts, before planning beyond the pilot.
 14. **Is 8 MHz worth it?** It could carry about 5 times more voice messages where towers are close, but shares one channel with every neighbour. M0b and M1a decide.
+15. **What may a ham gateway do?** Ask ISED about automatic gateways, messages written by people without a certificate, and signed but readable texts. Also ask whether FRS and GMRS radios may be linked at all.
 
 ## 13. Sources
 
+- Ham radio in Canada: [Radiocommunication Regulations, section 47](https://laws-lois.justice.gc.ca/eng/regulations/SOR-96-484/section-47.html), with sections 46 and 49, read as search excerpts and not in full; [RBR-4 Issue 3, July 2022](https://www.ece.unb.ca/petersen/amateur-radio-files/RBR04e-Operating-Standards-2022-Jul.pdf), read in full.
+- Other networks: [Reticulum](https://github.com/markqvist/Reticulum), [AREDN bands](https://arednmesh.readthedocs.io/en/latest/arednNetworkDesign/frequency_bands.html), [Lacuna satellites](https://www.eoportal.org/satellite-missions/lacuna-constellation), [ISED RSS-210](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/sites/default/files/attachments/2022/RSS-210-Issue10A1.pdf) for FRS and GMRS (search excerpts only; a newer issue exists).
 - Network distribution: mcIRC node database and Public channel log, one radio, read 2026-12-26.
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local)
 - [Semtech SX1262](https://www.semtech.com/products/wireless-rf/lora-connect/SX1262). LoRa sensitivity is calculated with a 6 dB noise figure.

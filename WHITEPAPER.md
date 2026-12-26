@@ -107,6 +107,22 @@ Each level has a chosen technology and at least one alternative.
 - **[Reticulum](https://github.com/markqvist/Reticulum):** covers many radio types and is worth studying for later. The licence on its [voice code](https://github.com/markqvist/LXST) bars commercial use and modified versions.
 - **DECT NR+ at 1.9 GHz:** the [Canadian rule](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/sites/default/files/attachments/2022/RSS-213-issue2.pdf) read for this paper allows only about 0.16 W, so short range is expected.
 
+## Other networks can plug in, but not the internet
+
+After version 1, anything that helps the network may connect through a **gateway**, which speaks both languages. The one exception is the regular internet. Every gateway needs a key from an admin and can be banned.
+
+| Candidate | What it would add | Main limit |
+| --- | --- | --- |
+| Network cable or fibre between towers | Fast voice and text | Towers must be close |
+| Directional WiFi dishes between towers | Joins distant clusters, with voice | Clear line of sight and more solar power |
+| Ham radio | Text over long distances | No private messages |
+| Reticulum | One gateway to many link types | Its internet links must stay off |
+| Meshtastic | Text with people who already own those radios | Needs a second LoRa radio |
+| Ordinary WiFi at a tower | Any phone or laptop could join | Short range; still needs a key |
+| Sensors | Local alerts, such as weather or smoke | Must send rarely |
+
+**Ham radio has strict rules in Canada.** Secret codes aren’t allowed, so a private message can’t cross ham frequencies. Ham stations may only talk to other ham stations, so a certified ham must run the gateway at each end. Its best use is a readable emergency text that leaves the region when nothing else can.
+
 ## Solar power decides what stays on
 
 Towers are sized for December. A small ESP32 tower is estimated to average 0.7 W, which needs about a 50 W panel and a 150 Wh battery. A Raspberry Pi 4 tower would need about 290 W and 840 Wh.
@@ -148,7 +164,8 @@ The first code, for network keys and bans, is written and tested on a PC. No rad
 
 ## Sources
 
-- [HopCell specification](SPEC.md), version 0.16, including its simulations and power estimates
+- [HopCell specification](SPEC.md), version 0.17, including its simulations and power estimates
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local), the rules for 902-928 MHz
 - [MeshCore bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md) and [OpenMANET voice](https://openmanet.github.io/docs/comms/how-it-works)
 - [LR2021 support in MeshCore](https://mesh101.com/news/post-33-lora-plus-family-complete/)
+- Canadian ham rules: [Radiocommunication Regulations, section 47](https://laws-lois.justice.gc.ca/eng/regulations/SOR-96-484/section-47.html) and [RBR-4](https://www.ece.unb.ca/petersen/amateur-radio-files/RBR04e-Operating-Standards-2022-Jul.pdf)
