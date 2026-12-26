@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.7 (draft), 2026-12-26
+Version 0.8 (draft), 2026-12-26
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients live push-to-talk voice and a fast local connection.
 
@@ -8,13 +8,15 @@ HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives c
 - **LoRa with MeshCore** joins towers and repeaters over long distances. It carries **text only**.
 - **Clients use HaLow whenever a tower is in range, and fall back to MeshCore over their own LoRa radio when it isn't.** Either way, each person texts under **their own MeshCore name**.
 
+People use it through the **HopCell app** on their phone, connected by Bluetooth to a **pocket radio** they carry. The app does everything a MeshCore app does and adds a talk button. Ordinary MeshCore users change nothing.
+
 It needs no internet, cellular service, ordinary WiFi network or central hub.
 
 **Status of the numbers:** range, capacity and delay are estimates until the radio tests (M1) and simulator (M2) confirm them.
 
 ## 1. Fixed decisions
 
-1. There are two HopCell firmwares: **client** and **tower**. Every tower runs the same image and has the same role.
+1. HopCell has three pieces of software: **app**, **pocket radio firmware** and **tower firmware**. Every tower runs the same image and has the same role. In this document, a **client** is a pocket radio together with its app.
 2. **Towers connect clients over HaLow and pass their text into MeshCore over LoRa.** Voice stays on HaLow.
 3. **Each client is its own MeshCore node**, with its own key, name and private messages. A tower passes on a client's packets unchanged and never puts its own name on them.
 4. **Clients prefer HaLow, with LoRa as the fallback.** People with ordinary MeshCore devices keep using LoRa and lose nothing.
@@ -29,7 +31,10 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 13. Every device has a unique identity.
 14. A new tower joins on probation, and its installer can be made an **Operator**, a step below Admin. Promotion is never automatic. This is added after version 1.
 15. **Long-range voice messages** of up to 10 seconds, one-to-one, are added after version 1 on HopCell's own LoRa channels (section 10).
-16. **Version 1** is 3-5 towers with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
+16. **The app matches the MeshCore app's features** (6.6), under HopCell's own name, icon and artwork. Android comes first, then iPhone.
+17. **The pocket radio also works with ordinary MeshCore apps**, for text only.
+18. **Emergency text never depends on the phone.** The pocket radio has its own emergency button and GPS.
+19. **Version 1** is 3-5 towers and the Android app, with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
 
 A **cluster** is a set of towers joined by HaLow links. A tower with no HaLow neighbour is a cluster of one.
 
@@ -39,13 +44,15 @@ Not included: connecting ordinary phones over cellular, web browsing, both-ways-
 
 | Device | HaLow radio | LoRa radio | Other parts |
 |---|---|---|---|
-| Client | 1 module, about 23 dBm | 1 x SX1262, running MeshCore | ESP32-S3, microphone, speaker, talk button, emergency button, screen, battery; GPS optional |
+| Pocket radio | 1 module, about 23 dBm | 1 x SX1262, running MeshCore | ESP32-S3 with Bluetooth LE, talk button, emergency button, status lights, buzzer, battery, GPS |
 | Tower | 1 module, about 27 dBm | 1 radio on the local MeshCore channel, built in or a connected MeshCore repeater (4.3) | Processor (question 2), a 6 dBi HaLow antenna, a LoRa antenna, a filter for each radio, backup power; GPS optional |
 
+- **The phone supplies the screen, microphone, speaker and voice processing.** The pocket radio needs none of these.
+- A standalone handheld with its own screen, microphone and speaker is a later option, after version 1.
 - A tower can go anywhere with power and a good view, including beside a MeshCore repeater.
 - **HaLow and LoRa share a band and can deafen each other.** A tower near a repeater needs antenna spacing and a filter. M1c measures how much. **If a tower makes a repeater worse, it moves or turns its power down.** The repeater was there first.
-- **A client uses one radio at a time.** Its LoRa radio sleeps while HaLow is connected, which saves battery and avoids interference between the two. It wakes when HaLow is lost.
-- **Ordinary MeshCore devices have no HaLow radio.** Their owners need new or add-on hardware to switch. Until then they can text HopCell users as usual, but can't use voice.
+- **A client uses one long-range radio at a time.** Its LoRa radio sleeps while HaLow is connected, which saves battery and avoids interference between the two. It wakes when HaLow is lost. Bluetooth to the phone stays on.
+- **Ordinary MeshCore devices have no HaLow radio.** Their owners need a HopCell pocket radio to use voice. Until then they can text HopCell users as usual.
 - One HaLow radio may not be able to serve clients and link to other towers at once. If not, linked towers need a second HaLow module (question 1).
 - The exact boards and modules are **not chosen yet**.
 
@@ -105,6 +112,7 @@ Live voice uses Codec2 at 1600 bps, in packets covering 240 ms.
 - The header is type 1, source 2, call number 2, counter 3. The destination is given when the call starts.
 - The **end-to-end tag** lets the receiving client check the talker (private and one-to-one voice). The **hop tag** lets the next radio check the sender before relaying (5.8).
 - HaLow resends lost packets itself. What is still missing in live voice is faded over.
+- The app does the Codec2 work and passes finished voice packets over Bluetooth. The pocket radio holds the keys and does the encryption.
 - Clearer live voice at about 16 kbps is possible after version 1, but cuts the number of calls to about a third (9.3).
 
 ## 4. Tower network
@@ -152,7 +160,7 @@ MeshCore already has a bridge feature that passes whole packets, unchanged, betw
 
 ### 5.1 Unique identity
 
-- On first start, each device generates its own signing key pair (Ed25519) using the hardware random generator. MeshCore identities also use Ed25519, so a client should use **one key for both**. That links a person's voice and text contact automatically. M4 must confirm this is safe and works; if not, the client keeps two keys and signs one with the other.
+- On first start, each pocket radio or tower generates its own signing key pair (Ed25519) using the hardware random generator. **The identity lives in the radio, not the phone**, as with MeshCore, so changing phones doesn't change who you are. MeshCore identities also use Ed25519, so a client should use **one key for both**. That links a person's voice and text contact automatically. M4 must confirm this is safe and works; if not, the client keeps two keys and signs one with the other.
 - **Permanent ID:** the first 16 bytes of the SHA-256 of its public key. An accidental duplicate is practically impossible.
 - **Short number:** assigned at registration and used on air. Admins get separate number ranges so two can't issue the same one while disconnected. Towers reject duplicates.
 - Copying a device means extracting its secret key. Turn on the chip's secure boot and flash encryption. If one ID appears at two distant towers at once, both are flagged to admins.
@@ -268,13 +276,13 @@ The client shows **Live** or **Text only** before the user presses the button. I
 
 ### 6.2 Live push-to-talk
 
-1. The user holds the button and the client sends a talk request.
+1. The user holds the talk button, in the app or on the pocket radio, and the client sends a talk request.
 2. The tower checks the pass, level, limits and how busy the channel is.
 3. The call's **referee** grants the floor to one talker.
 4. The client beeps and the user talks.
 5. Releasing the button frees the floor.
 
-Goal: beep within 0.5 seconds inside a cluster.
+Goal: beep within 0.5 seconds inside a cluster, with the app open.
 
 **Referee:** for each live call, the towers with members choose one of themselves by a fixed calculation, so all reach the same answer. If it fails, the next in order takes over. If a cluster splits, each part has its own referee; on rejoining, the first in order keeps the role. A group with members in several clusters has a separate live conversation in each.
 
@@ -321,9 +329,58 @@ Every tower in range must repeat Public voice on the same channel, so wide range
 
 Users may swap 3 and 4 for what they hear. A higher-priority call can end a lower one.
 
+### 6.6 The HopCell app
+
+**Starting point:** build on [MeshCore Open](https://github.com/zjs81/meshcore-open), an open-source MeshCore app (MIT licence, made with Flutter for Android, iPhone and computers). The official MeshCore app doesn't appear to be open source, so its code, artwork and text are not copied.
+
+**Connection:** the pocket radio speaks MeshCore's standard app protocol over Bluetooth for text and settings. Voice uses a separate Bluetooth service that other apps ignore. That is why ordinary MeshCore apps also work with it. Only one app can be connected at a time.
+
+**Main tabs:** Chats, Contacts, Channels, **Talk**, Map, Tools and Settings. Someone who knows the MeshCore app should feel at home.
+
+**Matching features**
+
+"Base" means MeshCore Open lists it already. "Add" means HopCell must build or finish it. Both need checking against the code.
+
+| Area | Features | Status |
+|---|---|---|
+| Messages | Private messages, delivery status, retries, replies, reactions, unread counts | Base |
+| | Search, drafts, quick messages, @mentions | Add |
+| Channels | Public, hashtag and private channels, mute, regions | Base |
+| | Share by QR code or link, blocked senders, auto-delete after a set time | Add |
+| Contacts | Contact list, groups, node discovery, manual path, path view | Base |
+| | Favourites, auto-add rules, add by QR code or link, manual announcements to nearby or the whole mesh | Add |
+| Map | Live node map with filters, shared locations, **offline maps** | Base |
+| | Line of sight between two points, antenna coverage, path trace on the map, sharing to the internet map | Add |
+| Repeaters and room servers | Log in, status, settings, command line, remote management | Base |
+| | Guest access, neighbour list, access lists | Add |
+| Tools | Signal quality tracking, battery | Base |
+| | Noise floor, received packet log, ping, sensor readings | Add |
+| Settings | Radio settings and power, languages, themes, notifications | Base |
+| | Export and import settings and contacts, several pocket radios | Add |
+
+**HopCell additions**
+
+- **Talk tab:** a large push-to-talk button, who is talking, and who can hear you.
+- **Talk button in each chat**, shown when that person or group can be reached live.
+- **Live or Text only** beside every contact, and HaLow or LoRa at the top of the screen.
+- **Map layers:** HopCell towers, links between them, and places where you have had HaLow signal.
+- **Access:** request access, show your code, and see your level. Admins approve, decline and remove people here.
+- **Tower owners:** health, traffic and settings for their own tower.
+- **Emergency** screen (section 7).
+
+**Rules**
+
+- All HopCell features are free to use, including remote management.
+- Everything except online maps and the internet map works with no internet.
+- **Location is private by default.** The app shares your position only when you choose to. Sending it to the internet map, or checking heights online for line of sight, asks first.
+- The pocket radio keeps recent unread texts while the phone is away, and the app collects them when it reconnects.
+- **Phone locked:** the pocket radio's talk button must work while the app is in the background. Android allows this with a permanent notification. iPhone is stricter, so it needs its own test before the iPhone version is promised.
+- Live voice plays through the phone's speaker, or a headset if connected. A phone call always interrupts it.
+
 ## 7. Emergency calls
 
-- Hold the emergency button for 3 seconds.
+- Hold the emergency button for 3 seconds, on the pocket radio or in the app.
+- **Without the phone,** the pocket radio still sends the emergency text and its GPS location, and shows by light and buzzer when someone confirms. Live voice needs the phone, because it has the microphone.
 - **By MeshCore:** the client sends an emergency text with its name, and location if available, as a private message to each chosen responder. It repeats until someone confirms, up to 5 times. It goes by HaLow and by the client's own LoRa radio, so it works without a tower, but **MeshCore gives it no priority and delivery isn't guaranteed**.
 - **By HaLow:** if a tower is in range, voice is live and reaches nearby towers, admins and chosen responders. A responder can extend it to the whole cluster.
 - The screen shows separately whether the text was confirmed and whether anyone is hearing the voice.
@@ -343,6 +400,8 @@ Users may swap 3 and 4 for what they hear. A higher-priority call can end a lowe
 | Recorded transmissions replayed | Counters and session keys | - |
 | Fake Public traffic near a listener | Towers check a hop tag before relaying (5.8) | A direct forged broadcast using the published key is possible |
 | Removed person keeps talking elsewhere | Signed notices, yearly expiry | A distant cluster may hear late |
+| Stranger connects to a pocket radio | Bluetooth pairing with a PIN | Someone holding both your radio and its PIN |
+| Lost pocket radio | Remove its pass; it holds no message history beyond unread texts | It could be used until removed |
 | Forged or unwanted text | MeshCore's own protection; blocking on the client | HopCell can't enforce its rules on MeshCore |
 | Jamming | Voice and text use different parts of the band | Can't be fully prevented |
 
@@ -408,7 +467,7 @@ Assumes voice uses half of the channel's time. Group calls cost more, because ev
 |---|---|
 | Live voice delay | about 0.3-0.5 s up to 5 tower links (estimate) |
 | Text delay | Set by MeshCore, typically 4 repeaters away from the measuring radio |
-| Boards | 100 towers and 100 clients, each with a HaLow module and a LoRa radio |
+| Boards | 100 towers and 100 pocket radios, each with a HaLow module and a LoRa radio |
 
 ## 10. After version 1: long-range voice messages
 
@@ -471,16 +530,19 @@ Emergency voice may use these messages to reach all admins and responders, ahead
 | **M1a** | **HaLow test, the riskiest part.** Client to tower, tower to tower, and both at once on one module | It is known whether one module can do both, on which processor, and with what range and delay |
 | **M1b** | Pass real MeshCore packets from a HaLow client through a tower's LoRa radio and back, then switch the client between HaLow and LoRa | Texts and confirmations work both ways under the client's own name; no duplicates; switching loses no messages |
 | **M1c** | HaLow and LoRa on one tower, then beside your own MeshCore repeater, with filters | Loss on each radio while the other transmits is known; the repeater is not noticeably worse |
+| **M1d** | Pocket radio with Bluetooth, HaLow and LoRa together, passing voice packets to a phone | No gaps in 10 minutes of voice; the current MeshCore app connects and texts normally |
+| **A1** | **App, stage 1:** build MeshCore Open, connect it to an ordinary MeshCore radio, check the "Base" list | Every "Base" feature is confirmed or moved to "Add" |
 | **M2** | PC simulator of HaLow clusters using the real positions, terrain and M1 results | Live loss within the M0 limit over 3 links; call limits confirmed |
-| **M3** | Live voice between two clients through one tower | Beep within 0.5 s; speech understood reliably; battery life measured |
+| **M3** | Live voice between two phones through one tower, using the Talk tab and the radio's button | Beep within 0.5 s; speech understood reliably; works with the Android phone locked; battery life measured |
 | **M4** | One tower, 3-5 clients, registration, Public, matching MeshCore contacts and channels | Levels enforced; removal works; packets with a bad hop tag are dropped; one key for both networks is confirmed or replaced |
 | **M5** | Three towers linked by HaLow, with roaming | Live calls recover within 5 s after one tower is unplugged |
 | **M6** | Two separate clusters | Text works between them; a removal made in one reaches the other as a signed notice |
-| **M7** | Private groups and emergency | All of sections 6 and 7 pass |
-| **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use with logs reviewed; no complaints from the MeshCore network |
-| **M9** | After version 1: long-range voice messages (section 10), Operators, tower probation and promotion, clearer live voice, wider HaLow channels | Voice messages arrive within 15 s on 95% of 4-tower routes; Operator can't act outside their tower |
+| **M7** | Private groups and emergency | All of sections 6 and 7 pass, including an emergency text with the phone switched off |
+| **A2** | **App, stage 2:** everything on the "Add" list | Each feature is checked side by side with the current MeshCore app |
+| **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use with logs reviewed; ordinary MeshCore users can text HopCell users normally; no complaints from the MeshCore network |
+| **M9** | After version 1: iPhone app, standalone handheld, long-range voice messages (section 10), Operators, tower probation and promotion, clearer live voice, wider HaLow channels | Voice messages arrive within 15 s on 95% of 4-tower routes; Operator can't act outside their tower |
 
-M0 and M1 can run in parallel. **Don't order parts for more than a test set until M1a, M1b and M1c pass.**
+M0, M1 and A1 can run in parallel. **A1 needs no new hardware**, only an ordinary MeshCore radio. **Don't order parts for more than a test set until M1a to M1d pass.**
 
 **If M1a fails:** use a second HaLow module on linked towers, or a small Linux computer. If neither works, each tower becomes its own cluster, with live voice on one tower and text everywhere else.
 
@@ -494,11 +556,13 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 2. **Which processor for towers?** An ESP32-S3 is cheapest, and Morse Micro's ESP32 software includes access-point and client examples, but it is a pre-release. A small Linux computer has better HaLow support but costs more and uses more power.
 3. **Which boards and modules?** HaLow modules should be certified for Canada; some are listed as such, but the ones in the ESP32 guides read so far don't mention it.
 4. **Regulatory check.** What do custom firmware, higher-gain antennas and two transmitters in one box need in Canada? Also ask which rule covers MeshCore's setup: its fixed 62.5 kHz channel is neither hopping nor 500 kHz wide, so it matches neither column in 3.1. HopCell clients would be transmitting that way too.
-5. **Can MeshCore and the HaLow software share one ESP32-S3, along with Codec2?** Both are open source (MIT and Apache 2.0), but they come from different build systems. M1b decides. Codec2 is LGPL 2.1, which adds conditions if firmware is distributed.
-6. **How long will a client's battery last?** Its LoRa radio sleeps on HaLow, but HaLow must stay connected. Measure in M3.
+5. **Can MeshCore, HaLow and Bluetooth share one ESP32-S3?** The MeshCore and HaLow software are open source (MIT and Apache 2.0), but come from different build systems, and Bluetooth voice adds load. M1b and M1d decide.
+6. **How long will the pocket radio's battery last?** Bluetooth and HaLow must stay connected. Measure in M3.
 7. **Is one key for MeshCore and HopCell safe?** Have it reviewed before M4 finishes.
 8. **How will MeshCore updates be followed?** Clients and towers must stay compatible as that network changes. Offer the HaLow bridge to the MeshCore project, so HopCell doesn't have to maintain its own copy.
-9. **Will the local MeshCore community want this?** Ask before adding towers or changing repeaters.
+9. **Will the local MeshCore community want this?** Ask before adding towers or changing repeaters. Also talk to MeshCore Open's authors about sharing improvements.
+10. **Can Codec2 go in an iPhone app?** Its LGPL 2.1 licence sets conditions that are harder to meet in Apple's store. Android is simpler. Check before starting the iPhone version.
+11. **Which map source?** Offline maps need a provider whose terms allow downloads. MeshCore Open uses Stadia Maps with a key.
 
 ## 13. Sources
 
@@ -509,3 +573,4 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 - WiFi HaLow: [MM8108-M20 datasheet](https://docs.morsemicro.com/datasheets/mm8108-m20-preliminary-data-sheet), [mesh on ESP32-S3](https://community.morsemicro.com/t/can-i-create-a-mesh-network-using-an-esp32-s3-and-a-fgh100maamd/1734)
 - HaLow software and modules: [Morse Micro for ESP32](https://components.espressif.com/components/morsemicro/halow), [OpenWrt release notes](https://docs.morsemicro.com/software-releases/openwrt-software-release-notes), [module list](https://morsemicro.com/products/modules)
 - [MeshCore](https://github.com/meshcore-dev/MeshCore), its [packet format](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/packet_format.md) and [bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md)
+- App: [MeshCore Open](https://github.com/zjs81/meshcore-open), [official MeshCore app listing](https://apps.apple.com/us/app/meshcore/id6742354151), [meshcore.js](https://github.com/meshcore-dev/meshcore.js)
