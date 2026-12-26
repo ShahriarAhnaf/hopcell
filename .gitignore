@@ -1,0 +1,7 @@
+__pycache__/
+*.db
+*.sqlite*
+*.csv
+*.env
+gui_settings.json
+SPEC-v*.md
