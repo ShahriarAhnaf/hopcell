@@ -55,6 +55,20 @@ class DeviceInfo {
   List<int> get numbers => current.isEmpty ? [] : current.split(' ').skip(1).map(int.parse).toList();
 }
 
+class Heard {
+  final int method, quality, rssi, age;
+  final double? snr;
+  final String id, name;
+  Heard(Uint8List f)
+    : method = f[1],
+      quality = f[2],
+      rssi = ByteData.sublistView(f).getInt8(3),
+      snr = f[4] == 127 ? null : ByteData.sublistView(f).getInt8(4) / 4,
+      age = f[5] | f[6] << 8,
+      id = latin1.decode(f.sublist(7, f.indexOf(0, 7))),
+      name = utf8.decode(f.sublist(f.indexOf(0, 7) + 1), allowMalformed: true);
+}
+
 class ReadyMessage {
   final int number;
   final int type; // 0: empty
@@ -170,6 +184,17 @@ class HopCellLink extends ChangeNotifier {
 
   int _lineCount = 0;
 
+  List<Heard> heard = [];
+  final List<Heard> _hearing = [];
+  Future<void> listenAround() async {
+    if (!isHopCell) return;
+    _hearing.clear();
+    if (await _ask([0xC4])) {
+      heard = List.of(_hearing)..sort((a, b) => a.method != b.method ? a.method - b.method : b.rssi - a.rssi);
+      notifyListeners();
+    }
+  }
+
   Future<void> refresh() async {
     if (!isHopCell) return;
     devices = [];
@@ -237,6 +262,8 @@ class HopCellLink extends ChangeNotifier {
         case 0xD9:
           people[_hex(f.sublist(1, 33))] = (f[33] != 0, f[34]);
           notifyListeners();
+        case 0xDA:
+          _hearing.add(Heard(f));
         case 0xCA:
           unawaited(_updateStep(f));
       }

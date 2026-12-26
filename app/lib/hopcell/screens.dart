@@ -106,6 +106,7 @@ class HopCellHome extends StatelessWidget {
         _item(context, Icons.vpn_key, 'Network access', 'Join a network, your name and your level', const AccessScreen(), on),
         _item(context, Icons.format_list_numbered, 'Ready-made messages', 'What the rotary switch and send button send', const ReadyScreen(), on && s?.isTower == false),
         _item(context, Icons.cable, 'Pins and sensors', 'Lights, beeper, buttons, sensors, GPS, LoRa', const DevicesScreen(), on),
+        _item(context, Icons.signal_cellular_alt, 'Placement test', 'Is this a good spot? Signal strength of every connection', const PlacementScreen(), on),
         _item(context, Icons.system_update, 'Updates', 'App and firmware', const UpdatesScreen(), true),
         _item(context, Icons.terminal, 'Command line', 'Everything the radio can do', const CommandScreen(), on),
         _item(context, Icons.bug_report, 'Report a problem', 'Review the logs, then send them to GitHub', const ReportScreen(), true),
@@ -618,6 +619,85 @@ class DevicesScreen extends StatelessWidget {
       FilledButton(onPressed: () => _link.command('restart'), child: const Text('Restart the radio to use the changes')),
     ],
   );
+}
+
+/// Shown while choosing where a tower goes.
+class PlacementScreen extends StatefulWidget {
+  const PlacementScreen({super.key});
+  @override
+  State<PlacementScreen> createState() => _PlacementScreenState();
+}
+
+class _PlacementScreenState extends State<PlacementScreen> {
+  Timer? _again;
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_link.listenAround());
+    _again = Timer.periodic(const Duration(seconds: 3), (_) => unawaited(_link.listenAround()));
+  }
+
+  @override
+  void dispose() {
+    _again?.cancel();
+    super.dispose();
+  }
+
+  static const _words = ['May not work', 'Weak', 'Good', 'Strong'];
+
+  @override
+  Widget build(BuildContext context) => _Live(
+    title: 'Placement test',
+    children: (context) {
+      final s = _link.status;
+      return [
+        _note(context, 'Stand the device where you want it, with its antennas on, and wait about 20 seconds. Then try another spot. Higher is nearly always better.'),
+        _method(context, 1, 'HaLow', 'Other towers', s?.transmits == true
+            ? 'No other tower heard here. That is fine for a first tower: it still serves the people around it.'
+            : 'HaLow is off. Confirm the module\'s label in Network access first.'),
+        _method(context, 2, 'LoRa', 'MeshCore repeaters heard directly', _link.devices.any((d) => d.name == 'lora' && d.current.isNotEmpty)
+            ? 'No repeater heard yet. Quiet networks can take a few minutes.'
+            : 'No LoRa radio is set up. Add it in Pins and sensors.'),
+        _method(context, 3, 'Bluetooth', 'Between this device and your phone', 'Not measured yet.'),
+        _note(context, 'The words are rules of thumb. They have not been checked against real radios yet. Looking for other towers pauses while people are connected to this one.'),
+      ];
+    },
+  );
+
+  Widget _method(BuildContext context, int method, String title, String about, String none) {
+    final all = _link.heard.where((h) => h.method == method).toList();
+    final colors = Theme.of(context).colorScheme;
+    final best = all.isEmpty ? null : all.map((h) => h.quality).reduce((a, b) => a > b ? a : b);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Expanded(child: Text(title, style: Theme.of(context).textTheme.titleLarge)),
+              if (best != null) Text(_words[best], style: Theme.of(context).textTheme.titleMedium?.copyWith(color: best >= 2 ? colors.primary : colors.error)),
+            ]),
+            Text(about),
+            if (all.isEmpty) _note(context, none),
+            for (final h in all) ...[
+              const SizedBox(height: 12),
+              Text(h.name.isNotEmpty ? h.name : method == 2 ? 'Repeater ${h.id}' : 'Tower ${h.id}'),
+              const SizedBox(height: 4),
+              LinearProgressIndicator(
+                minHeight: 10,
+                borderRadius: BorderRadius.circular(5),
+                value: ((h.rssi + 120) / 80).clamp(0.02, 1.0),
+                color: h.quality >= 2 ? colors.primary : colors.error,
+              ),
+              const SizedBox(height: 4),
+              Text('${_words[h.quality]} · ${h.rssi} dBm${h.snr == null ? '' : ' · ${h.snr!.toStringAsFixed(0)} dB above the noise'} · ${h.age < 5 ? 'now' : '${h.age} s ago'}'),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// The newest release on GitHub, over the phone's own connection.

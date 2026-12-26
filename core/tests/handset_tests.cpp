@@ -413,6 +413,42 @@ static void a_tower_and_its_app() {
   p.from_app({0xC0});
   p.on_print("joined: Ana");
   CHECK(got.size() == 4 && got[2][0] == 0xD0 && (got[2][2] & 0x80) && got[3][0] == 0xD1);
+  // Placement test.
+  int looked = 0;
+  p.on_listen = [&] { looked++; };
+  p.tick(100);
+  p.from_app({0xC4});
+  p.from_app({0xC4});
+  CHECK(looked == 1 && got.back() == (Bytes{0xDF, 0xC4, 1}));
+  const SigningKey far = SigningKey::generate();
+  Mesh other(t.people["Ana"].flash, far, [](const Bytes&) {}, [] { return today; });
+  const Bytes direct = other.advert("Hilltop", true);
+  CHECK(Mesh::sender_of(direct) && Mesh::sender_of(direct)->name == "Hilltop" && Mesh::sender_of(direct)->id == far.pub[0]);
+  Bytes repeated = direct;
+  repeated[1] = 2;
+  repeated.insert(repeated.begin() + 2, {0x11, 0x22});
+  CHECK(Mesh::sender_of(repeated) && Mesh::sender_of(repeated)->id == 0x22 && Mesh::sender_of(repeated)->name.empty());
+  const Bytes near = Mesh::who_is_near(0x04030201);
+  CHECK(near == hex("2e00800401020304"));
+  CHECK(!Mesh::sender_of(near) && Mesh::sender_of(hex("2e009214010203047700000000000000"))->id == 0x77);
+  got.clear();
+  p.saw_lora(direct, -80, 30, 100);
+  p.saw_lora(repeated, -120, -24, 100);
+  p.saw(Method::halow, "aabbccddeeff", "", -90, 127, 100);
+  p.from_app({0xC4});
+  CHECK(got.size() == 4);
+  int strong = 0, bad = 0, weak = 0;
+  for (const auto& b : got) {
+    if (b[0] != 0xDA) continue;
+    strong += b[1] == 2 && b[2] == 3 && int8_t(b[3]) == -80;
+    bad += b[1] == 2 && b[2] == 0;
+    weak += b[1] == 1 && b[2] == 1;
+  }
+  CHECK(strong == 1 && bad == 1 && weak == 1);
+  p.tick(800);
+  got.clear();
+  p.from_app({0xC4});
+  CHECK(got.size() == 1 && looked == 2);
   for (int i = 0; i < 5000; i++) {
     uint8_t n;
     random_bytes(&n, 1);

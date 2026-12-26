@@ -105,7 +105,7 @@ class Slots : public Programs {
 
 // Everything from other tasks arrives here, and one loop does all the work.
 struct Event {
-  enum Type : uint8_t { halow, app, app_link, live } type;
+  enum Type : uint8_t { halow, app, app_link, live, found } type;
   uint8_t from[6];
   bool flag;  // halow: through the uplink. app_link: connected
   uint16_t size;
@@ -125,6 +125,10 @@ static void post(Event::Type type, const uint8_t* from, bool flag, const uint8_t
   if (xQueueSend(inbox, &e, 0) != pdTRUE) free(e);
 }
 static void on_frame(bool via_uplink, const uint8_t from[6], const uint8_t* data, size_t size) { post(Event::halow, from, via_uplink, data, size); }
+static void on_found(const uint8_t mac[6], int rssi, int noise) {
+  const uint8_t d[] = {uint8_t(int8_t(rssi)), uint8_t(int8_t(noise))};
+  post(Event::found, mac, false, d, sizeof(d));
+}
 static void on_app_write(const uint8_t* data, size_t size) { post(Event::app, nullptr, false, data, size); }
 static void on_app_link(bool connected) { post(Event::app_link, nullptr, connected, nullptr, 0); }
 
@@ -257,8 +261,9 @@ extern "C" void app_main() {
   }
 
   LoraModem modem([](const Bytes& b) { board_lora_write(b); },
-                  [&](const Bytes& packet, int) {
-                    if (handset) handset->mesh.receive(packet);
+                  [&](const Bytes& packet, int snr) {
+                    settings->saw_lora(packet, modem.rssi(), snr, uint32_t(esp_timer_get_time() / 1000000));
+                    if (handset) handset->mesh.receive(packet, snr);
                     else tower->mesh_in(packet);
                   });
   modem.use(settings->lora);
@@ -345,6 +350,16 @@ extern "C" void app_main() {
   if (ready && !node->may_transmit())
     print(std::string("The HaLow radio is off. Read the \"IC:\" number on the HaLow module (") + module.model + ") and type: label <number>");
 
+  settings->on_listen = [&] {
+    if (has_lora) {
+      uint32_t tag;
+      random_bytes(reinterpret_cast<uint8_t*>(&tag), 4);
+      modem.send(Mesh::who_is_near(tag));
+    }
+    // Looking may take a tower off the air for a few seconds, so not while people are on it.
+    if (ready && node->may_transmit() && (!tower || (!tower->connected() && tower->wants_radio()))) halow_scan(&halow, on_found);
+  };
+
   std::string line;
   bool too_long = false, checked = false;
   uint32_t last = UINT32_MAX, next_try = 0;
@@ -360,7 +375,12 @@ extern "C" void app_main() {
           to_phone.clear();
           handset ? handset->app_connected(e->flag) : panel->app_connected(e->flag);
           break;
+        case Event::found: break;
         case Event::live: if (radio && live) radio->send_live(to_everyone, talk, live_number++, Codec::opus, data); break;
+      }
+      if (e->type == Event::found && data.size() == 2) {
+        const int rssi = int8_t(data[0]), noise = int8_t(data[1]);
+        settings->saw(Method::halow, to_hex(e->from, 6), "", rssi, noise ? (rssi - noise) * 4 : 127, uint32_t(esp_timer_get_time() / 1000000));
       }
       free(e);
     }
@@ -392,10 +412,16 @@ extern "C" void app_main() {
     if (panel) panel->tick(now);
     if (has_lora) modem.tick(now);
     if (now % 10 == 0) read_battery();
+    if (now % 5 == 0) {
+      if (const int r = halow_rssi()) settings->saw(Method::halow, "linked", radio ? radio->tower_name() : "the tower this one has joined", r, 127, now);
+      if (const int r = bluetooth ? bluetooth_rssi() : 0) settings->saw(Method::bluetooth, "phone", "This phone", r, 127, now);
+    }
     if (now % 60 == 5) settings->set_readings(board_readings());
 
     const bool want = ready && node->may_transmit() && (!tower || tower->wants_radio());
-    if (want && !halow_running() && now >= next_try) {
+    if (halow_scanning()) {
+      // Wait for it to finish.
+    } else if (want && !halow_running() && now >= next_try) {
       if (!halow_start(&halow)) { node->log_event("HaLow didn't start"); next_try = now + 60; }
     } else if (!want && halow_running()) {
       halow_stop();

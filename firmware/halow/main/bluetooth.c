@@ -144,3 +144,9 @@ bool bluetooth_send(const uint8_t* data, size_t size) {
   if (!m) return false;
   return ble_gatts_notify_custom(connection, to_app_handle, m) != BLE_HS_ENOMEM;
 }
+
+int bluetooth_rssi(void) {
+  int8_t r = 0;
+  if (connection == BLE_HS_CONN_HANDLE_NONE || ble_gap_conn_rssi(connection, &r) != 0) return 0;
+  return r > 0 ? 0 : r;
+}

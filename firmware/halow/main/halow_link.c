@@ -69,12 +69,12 @@ static bool join(const uint8_t* bssid) {
   return ok(mmwlan_get_vif_mac_addr(MMWLAN_VIF_STA, sta_mac), "Address") && ok(mmwlan_sta_enable(&sta, sta_status), "Joining");
 }
 
-bool halow_start(const struct halow_settings* s) {
+static uint16_t tower_class;
+static bool prepare(const struct halow_settings* s) {
   const struct halow_channel* channels = s->channels;
   const size_t count = s->count;
-  if (running) return true;
   if (count == 0 || count > MAX_CHANNELS) return false;
-  uint16_t tower_class = 0;
+  tower_class = 0;
   for (size_t i = 0; i < count; i++) {
     // Class numbers from the driver's own list for Canada.
     int16_t global, s1g;
@@ -106,6 +106,55 @@ bool halow_start(const struct halow_settings* s) {
       !ok(mmwlan_set_power_save_mode(MMWLAN_PS_DISABLED), "Power setting") ||
       !ok(mmwlan_register_rx_pkt_ext_cb(MMWLAN_VIF_UNSPECIFIED, received, NULL), "Receiver"))
     return false;
+  return true;
+}
+
+static volatile bool scanning, scan_alone;
+static halow_found_fn on_found;
+static void scan_result(const struct mmwlan_scan_result* r, void* arg) {
+  (void)arg;
+  if (r->ssid_len == sizeof(ssid) - 1 && !memcmp(r->ssid, ssid, r->ssid_len)) on_found(r->bssid, r->rssi, r->noise_dbm);
+}
+static void scan_complete(enum mmwlan_scan_state state, void* arg) {
+  (void)state; (void)arg;
+  scanning = false;
+}
+static bool ask_scan(void) {
+  struct mmwlan_scan_req q = MMWLAN_SCAN_REQ_INIT;
+  q.scan_rx_cb = scan_result;
+  q.scan_complete_cb = scan_complete;
+  memcpy(q.args.ssid, ssid, sizeof(ssid) - 1);
+  q.args.ssid_len = sizeof(ssid) - 1;
+  scanning = true;
+  if (mmwlan_scan_request(&q) == MMWLAN_SUCCESS) return true;
+  scanning = false;
+  return false;
+}
+bool halow_scan(const struct halow_settings* s, halow_found_fn found) {
+  if (scanning) return true;
+  on_found = found;
+  if (running && ask_scan()) return true;
+  halow_stop();
+  scan_alone = true;
+  if (prepare(s) && ask_scan()) return true;
+  mmwlan_shutdown();
+  scan_alone = false;
+  return false;
+}
+bool halow_scanning(void) {
+  if (scanning) return true;
+  if (scan_alone) { scan_alone = false; mmwlan_shutdown(); }
+  return false;
+}
+int halow_rssi(void) {
+  if (!running || (is_tower && !has_uplink)) return 0;
+  const int32_t r = mmwlan_get_rssi();
+  return r < -127 || r > 0 ? 0 : (int)r;
+}
+
+bool halow_start(const struct halow_settings* s) {
+  if (running) return true;
+  if (halow_scanning() || !prepare(s)) return false;
 
   if (is_tower) {
 #if CONFIG_HALOW_AP_MODE

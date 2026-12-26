@@ -100,6 +100,7 @@ void LoraModem::read(const uint8_t* data, size_t n) {
 void LoraModem::take(const Bytes& f) {
   if (f[0] == data_frame) {
     // Its signal strength comes straight after it.
+    rssi_ = 0;
     if (!last_.empty()) heard_(last_, 0);
     last_.assign(f.begin() + 1, f.end());
     if (last_.size() > 255) last_.clear();
@@ -107,6 +108,7 @@ void LoraModem::take(const Bytes& f) {
   }
   if (f[0] != hardware || f.size() < 2) return;
   if (f[1] == 0xF9 && f.size() >= 4) {
+    rssi_ = int8_t(f[3]);
     if (!last_.empty()) heard_(last_, int8_t(f[2]));
     last_.clear();
   } else if (f[1] == 0x8B && f.size() >= 12) {

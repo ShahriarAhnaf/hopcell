@@ -19,6 +19,17 @@ struct Place {
 };
 struct ReadyMessage { Place to; std::string text; };
 
+// For choosing where to put a tower: how strongly it hears every other radio.
+enum class Method : uint8_t { halow = 1, lora = 2, bluetooth = 3 };
+struct Heard {
+  std::string name;
+  int rssi = 0;           // dBm; 0 if unknown
+  int snr_times_4 = 127;  // how far above the noise; 127 if unknown
+  uint32_t at = 0;
+  // 3 strong, 2 good, 1 weak, 0 may not work
+  int quality(Method m) const;
+};
+
 // Pins, sensors, LoRa and the Bluetooth code: the same on a tower and a radio.
 class DeviceSettings {
  public:
@@ -32,14 +43,21 @@ class DeviceSettings {
   void set_battery(int millivolts) { millivolts_ = millivolts; }
   void set_readings(const std::string& text) { readings_ = text; }
   void load_settings();
+  std::function<void()> on_listen;                     // look for other radios now
+  void saw(Method m, const std::string& id, const std::string& name, int rssi, int snr_times_4, uint32_t now);
+  void saw_lora(const Bytes& packet, int rssi, int snr_times_4, uint32_t now);
 
  protected:
   bool settings_command(const std::string& word, std::string rest);  // false if it isn't one
   std::vector<Bytes> describe_devices() const;
+  std::vector<Bytes> signals(uint32_t now);  // also asks for a new look
   int millivolts_ = 0;
   std::string readings_;
 
  private:
+  void listen(uint32_t now);
+  std::map<std::pair<Method, std::string>, Heard> heard_;
+  uint32_t newest_ = 0, listened_ = 0;
   Storage& settings_storage_;
   Print settings_print_;
 };
@@ -141,7 +159,7 @@ class TowerPanel : public DeviceSettings {
   void status();
   TowerNode& tower_;
   bool app_ = false, hopcell_app_ = false;
-  uint32_t seconds_ = 0;
+  uint32_t seconds_ = 0, clock_ = 0;
 };
 
 }  // namespace hopcell

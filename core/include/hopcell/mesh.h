@@ -27,6 +27,12 @@ class Mesh {
   void load();
   void tick(uint32_t seconds);
   void receive(const Bytes& packet, int snr_times_4 = 0);
+  // Which radio this packet was heard from directly: the first byte of its key, and its name if the
+  // packet tells. Nothing if the packet doesn't say.
+  struct Sender { uint8_t id = 0; std::string name; };
+  static std::optional<Sender> sender_of(const Bytes& packet);
+  // Asks repeaters in direct range to answer, for a placement test.
+  static Bytes who_is_near(uint32_t tag);
 
   struct Sent { uint32_t ack; bool flood; };
   std::optional<Sent> send_text(const PublicKey& to, const std::string& text, uint32_t stamp, uint8_t attempt = 0);

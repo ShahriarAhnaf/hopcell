@@ -88,10 +88,67 @@ bool DeviceSettings::settings_command(const std::string& word, std::string rest)
     }
   } else if (word == "sensors") {
     settings_print_(readings_.empty() ? "No sensors." : readings_);
+  } else if (word == "signals") {
+    static const char* const methods[] = {"", "HaLow", "LoRa", "Bluetooth"};
+    static const char* const words[] = {"may not work", "weak", "good", "strong"};
+    listen(newest_);
+    if (heard_.empty()) settings_print_("Nothing heard yet. Try again in 15 seconds.");
+    for (const auto& h : heard_)
+      settings_print_(std::string("  ") + methods[int(h.first.first)] + "  " + h.first.second + (h.second.name.empty() ? "" : " " + h.second.name) + "  " + std::to_string(h.second.rssi) + " dBm" +
+                      (h.second.snr_times_4 == 127 ? "" : ", " + std::to_string(h.second.snr_times_4 / 4) + " dB above noise") + "  " + words[h.second.quality(h.first.first)]);
   } else {
     return false;
   }
   return true;
+}
+
+int Heard::quality(Method m) const {
+  // Rules of thumb, to be corrected by tests with real radios. LoRa works below the noise, down to
+  // about -7.5 dB at MeshCore's usual speed.
+  if (m == Method::lora && snr_times_4 != 127) return snr_times_4 >= 20 ? 3 : snr_times_4 >= 0 ? 2 : snr_times_4 >= -20 ? 1 : 0;
+  if (!rssi) return 0;
+  return rssi >= -70 ? 3 : rssi >= -85 ? 2 : rssi >= -95 ? 1 : 0;
+}
+
+void DeviceSettings::saw(Method m, const std::string& id, const std::string& name, int rssi, int snr, uint32_t now) {
+  newest_ = now;
+  if (heard_.size() >= 40 && !heard_.count({m, id})) {
+    const auto oldest = std::min_element(heard_.begin(), heard_.end(), [](const auto& a, const auto& b) { return a.second.at < b.second.at; });
+    heard_.erase(oldest);
+  }
+  Heard& h = heard_[{m, id}];
+  if (!name.empty()) h.name = name;
+  h.rssi = std::max(-127, std::min(0, rssi));
+  h.snr_times_4 = std::max(-127, std::min(127, snr));
+  h.at = now;
+}
+
+void DeviceSettings::saw_lora(const Bytes& packet, int rssi, int snr, uint32_t now) {
+  const auto s = Mesh::sender_of(packet);
+  if (s) saw(Method::lora, to_hex(&s->id, 1), printable(s->name), rssi, snr, now);
+}
+
+void DeviceSettings::listen(uint32_t now) {
+  // Not more often: it takes airtime, and repeaters limit how often they answer.
+  if (listened_ && now - listened_ < 20) return;
+  listened_ = now ? now : 1;
+  if (on_listen) on_listen();
+}
+
+std::vector<Bytes> DeviceSettings::signals(uint32_t now) {
+  listen(now);
+  std::vector<Bytes> out;
+  for (auto h = heard_.begin(); h != heard_.end();) {
+    if (now - h->second.at > 600) { h = heard_.erase(h); continue; }
+    Bytes b{0xDA, uint8_t(h->first.first), uint8_t(h->second.quality(h->first.first)), uint8_t(int8_t(h->second.rssi)), uint8_t(int8_t(h->second.snr_times_4))};
+    le16(b, now - h->second.at);
+    add(b, h->first.second);
+    b.push_back(0);
+    add(b, h->second.name.substr(0, 40));
+    out.push_back(b);
+    ++h;
+  }
+  return out;
 }
 
 std::vector<Bytes> DeviceSettings::describe_devices() const {
@@ -790,6 +847,7 @@ void Handset::hopcell_command(const Bytes& f) {
       upload_ = {};
       return frame(b);
     }
+    case 0xC4: for (const Bytes& b : signals(seconds_)) frame(b); return done(0xC4, true);
     case 0xC5: {  // live voice: talk 8, number 2, then sound
       if (n < 12) return;
       MessageId talk;
@@ -865,6 +923,7 @@ void TowerPanel::status() {
 }
 
 void TowerPanel::tick(uint32_t seconds) {
+  clock_ = seconds;
   if (hopcell_app_ && seconds - seconds_ >= 5) { seconds_ = seconds; status(); }
 }
 
@@ -906,6 +965,7 @@ void TowerPanel::from_app(const Bytes& f) {
     case 20: { Bytes b{12}; le16(b, uint32_t(millivolts_)); b.resize(11); return frame(b); }
     case 0xC0: hopcell_app_ = true; return status();
     case 0xC1: command(text_from(f, 1)); return frame({0xDF, 0xC1, 1});
+    case 0xC4: for (const Bytes& b : signals(clock_)) frame(b); return frame({0xDF, 0xC4, 1});
     case 0xC7: for (const Bytes& b : describe_devices()) frame(b); return frame({0xDF, 0xC7, 1});
     case 0xCA:
       if (f.size() >= 2 && f[1] >= uint8_t(Step::offer) && f[1] <= uint8_t(Step::data))

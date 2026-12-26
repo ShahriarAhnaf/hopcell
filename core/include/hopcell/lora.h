@@ -25,6 +25,7 @@ class LoraModem {
   void send(const Bytes& packet);
   void read(const uint8_t* data, size_t n);
   void tick(uint32_t seconds);
+  int rssi() const { return rssi_; }  // of the packet being passed on, in dBm; 0 if unknown
   bool working() const { return answered_; }
   static Bytes frame(uint8_t type, const Bytes& body);
 
@@ -37,6 +38,7 @@ class LoraModem {
   std::deque<Bytes> waiting_;
   Bytes in_, last_;
   bool escaped_ = false, too_long_ = false, told_ = false, answered_ = false, busy_ = false;
+  int rssi_ = 0;
   uint32_t seconds_ = 0, busy_since_ = 0, asked_ = 0, answer_at_ = 0;
 };
 

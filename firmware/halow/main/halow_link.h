@@ -27,6 +27,13 @@ struct halow_settings {
 bool halow_start(const struct halow_settings* s);
 void halow_stop(void);
 bool halow_running(void);
+int halow_rssi(void);  // of the tower that this one, or this radio, has joined. 0 if none
+// Looks for other towers. `found` runs on the driver's task. If the driver can't do it while a
+// tower is on the air, the tower goes off the air for a few seconds: call halow_scanning() until it
+// is false, then halow_start() again.
+typedef void (*halow_found_fn)(const uint8_t mac[6], int rssi, int noise);
+bool halow_scan(const struct halow_settings* s, halow_found_fn found);
+bool halow_scanning(void);
 void halow_address(uint8_t mac[6]);  // a tower's address, for another tower to join it
 bool halow_send(bool via_uplink, const uint8_t to[6], const uint8_t* data, size_t size);
 

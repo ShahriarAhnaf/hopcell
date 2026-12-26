@@ -94,7 +94,7 @@ static Arr<2> check(const Arr<32>& secret, const uint8_t* p, size_t n) {
   return {out[0], out[1]};
 }
 static Arr<16> key_of(const Arr<32>& secret) {
-  Arr<16> k;
+  Arr<16> k{};
   std::copy(secret.begin(), secret.begin() + 16, k.begin());
   return k;
 }
@@ -131,7 +131,7 @@ std::optional<Bytes> unlock(const Arr<32>& secret, const uint8_t* p, size_t n) {
 
 using namespace mesh_crypto;
 
-enum : uint8_t { T_REQ = 0, T_RESPONSE = 1, T_TEXT = 2, T_ACK = 3, T_ADVERT = 4, T_CHANNEL = 5, T_PATH = 8, T_MULTI = 10 };
+enum : uint8_t { T_REQ = 0, T_RESPONSE = 1, T_TEXT = 2, T_ACK = 3, T_ADVERT = 4, T_CHANNEL = 5, T_PATH = 8, T_MULTI = 10, T_CONTROL = 11 };
 static constexpr size_t max_body = 184, max_path = 64;
 
 static void le32(Bytes& b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back(uint8_t(v >> (8 * i))); }
@@ -379,6 +379,33 @@ void Mesh::on_advert(const Bytes& body) {
   c.changed = now_();
   const bool is_new = !old;
   if (put(c) && on_contact) on_contact(c, is_new);
+}
+
+std::optional<Mesh::Sender> Mesh::sender_of(const Bytes& raw) {
+  const auto p = parse(raw);
+  if (!p) return std::nullopt;
+  if (p->flood && !p->path.empty()) {
+    // Each repeater adds the start of its key: 1, 2 or 3 bytes. The last one is who we heard.
+    return Sender{p->path[p->path.size() - size_t(p->path_len >> 6) - 1], ""};
+  }
+  const Bytes& b = p->body;
+  if (p->flood && p->type == T_ADVERT && b.size() >= 102) {
+    size_t at = 101;
+    if (b[100] & 0x10) at += 8;
+    if (b[100] & 0x20) at += 2;
+    if (b[100] & 0x40) at += 2;
+    Sender s{b[0], ""};
+    if (b[100] & 0x80 && at < b.size()) s.name = std::string(b.begin() + long(at), b.begin() + long(std::min(b.size(), at + 31)));
+    s.name = s.name.substr(0, s.name.find('\0'));
+    return s;
+  }
+  if (p->type == T_CONTROL && p->path.empty() && b.size() >= 14 && b[0] >> 4 == 9) return Sender{b[6], ""};
+  return std::nullopt;
+}
+Bytes Mesh::who_is_near(uint32_t tag) {
+  Bytes b{T_CONTROL << 2 | 2, 0, 0x80, 1 << 2};  // straight to whoever hears it; repeaters only
+  for (int i = 0; i < 4; i++) b.push_back(uint8_t(tag >> (8 * i)));
+  return b;
 }
 
 void Mesh::receive(const Bytes& raw, int snr) {
