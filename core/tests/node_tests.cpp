@@ -217,6 +217,8 @@ static void damaged_memory_stops_the_tower() {
   w.joined();
   w.notice(Action::ban);
   const Bytes good = w.tower_flash.data["notices"];
+  CHECK(!good.empty());
+  if (good.empty()) return;
   for (size_t cut : {size_t(1), good.size() / 2, good.size() - 1}) {
     w.tower_flash.data["notices"] = Bytes(good.begin(), good.begin() + long(cut));
     CHECK(!w.boot_tower());
@@ -277,6 +279,25 @@ static void strangers_cant_disturb() {
   CHECK(w.radio->connected() && w.tower->connected() == 1);
 }
 
+static void repeated_packets_are_dropped() {
+  Session a, b;
+  random_bytes(a.send.data(), a.send.size());
+  random_bytes(a.receive.data(), a.receive.size());
+  b.send = a.receive;
+  b.receive = a.send;
+  Link from(a), to(b);
+  const Bytes one = from.pack({1}), two = from.pack({2}), three = from.pack({3});
+  CHECK(to.unpack(one) == Bytes{1});
+  CHECK(!to.unpack(one));
+  CHECK(to.unpack(three) == Bytes{3});  // two was lost
+  CHECK(!to.unpack(two) && !to.unpack(three) && !to.unpack(one));
+  Bytes changed = from.pack({4});
+  changed[4] ^= 1;  // the number
+  CHECK(!to.unpack(changed));
+  CHECK(!from.unpack(from.pack({5})));  // sent back to its sender
+  CHECK(to.unpack(from.pack({6})) == Bytes{6});
+}
+
 static void expired_key_is_dropped() {
   World w;
   w.air.run(3);
@@ -316,6 +337,7 @@ int main() {
       {"a ban that can't be saved is reported", a_ban_that_cant_be_saved_is_reported},
       {"lost packets", lost_packets},
       {"strangers can't disturb a connection", strangers_cant_disturb},
+      {"repeated packets are dropped", repeated_packets_are_dropped},
       {"an expired key is dropped", expired_key_is_dropped},
       {"setup is for this tower only", setup_is_for_this_tower_only}};
   for (auto& t : tests) {

@@ -85,7 +85,6 @@ bool halow_start(bool tower, uint8_t tower_channel, const struct halow_channel* 
     ap.security_type = MMWLAN_SAE;
     ap.op_class = tower_class;
     ap.s1g_chan_num = tower_channel;
-    ap.client_isolation = true;  // radios only talk through the tower
     if (!ok(mmwlan_ap_enable(&ap), "Tower") || !ok(mmwlan_get_vif_mac_addr(MMWLAN_VIF_AP, own_mac), "Address")) return false;
 #else
     return false;
