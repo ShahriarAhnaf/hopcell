@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.10 (draft), 2026-12-26
+Version 0.11 (draft), 2026-12-26
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients recorded voice messages and a fast local connection. Live voice is kept for admins in emergencies. Towers are designed to run on solar power.
 
@@ -36,6 +36,8 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 18. **Emergency text never depends on the phone.** The pocket radio has its own emergency button and GPS.
 19. **Towers run on solar power** (2.1). Every tower feature must fit the winter power budget.
 20. **Version 1** is 3-5 towers and the Android app, with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
+
+**Two kinds of tower:** a **HaLow tower** has HaLow and LoRa, and carries voice and text. A **LoRa tower** is an ordinary MeshCore repeater, and carries text only. In this document, "tower" on its own means a HaLow tower, and "repeater" means a LoRa tower.
 
 A **cluster** is a set of towers joined by HaLow links. A tower with no HaLow neighbour is a cluster of one.
 
@@ -293,11 +295,13 @@ Clusters share no HaLow link, so changes such as removals must be carried betwee
 
 ### 6.1 What you can do from where
 
-| Who you are sending to | In your cluster | Anywhere else MeshCore reaches |
-|---|---|---|
-| One person | Voice messages and text | Text |
-| Private group | Voice messages and text | Text |
-| Public | Voice messages and text | Text |
+| Who you are sending to | In your cluster (HaLow) | Across the region (LoRa towers) | No tower of either kind in range (LoRa client to LoRa client) |
+|---|---|---|---|
+| One person | Voice messages and text | Text | Text, if close enough |
+| Private group | Voice messages and text | Text | Text, if close enough |
+| Public | Voice messages and text | Text | Text, if close enough |
+
+**Client to client:** two LoRa radios in range of each other can text directly, with no tower at all. This includes emergency texts. Neither one passes messages on for anyone else.
 
 The client shows **Voice** or **Text only** before the user presses the button. It also shows whether it is connected by **HaLow** or **LoRa**. Text works on both, so it carries on when towers are down.
 
@@ -317,7 +321,7 @@ The client shows **Voice** or **Text only** before the user presses the button. 
 
 ### 6.3 Text messages over MeshCore
 
-- **Path:** HaLow to the tower when in range, otherwise the client's own LoRa radio. The switch is automatic and the person's name, contacts and messages stay the same.
+- **Path:** HaLow to the tower when in range, otherwise the client's own LoRa radio, through a LoRa tower if one is in range. With no tower of either kind, it is direct only, client to client. The switch is automatic and the person's name, contacts and messages stay the same.
 - Texts are ordinary MeshCore messages **under that person's own MeshCore name**, whichever path they take.
 - **One-to-one:** MeshCore private messages, with its own encryption and delivery confirmation.
 - **Private groups:** each HopCell group has a matching private MeshCore channel. Members get both keys together.
@@ -579,7 +583,7 @@ Emergency voice may use these messages to reach all admins and responders, ahead
 | **M0** | Voice test on a PC: Opus at 6, 8 and 12 kbps for messages; Codec2 1600 with 240 ms gaps at 0, 2, 5 and 10% loss for emergency live voice | Speech is understandable; the message bitrate and highest acceptable live loss are known |
 | **M0b** | **OpenMANET test.** Use its existing software on 3 supported boards to try HaLow push-to-talk before writing any firmware. Check first that each radio is certified for Canada and stays at its certified power | Real range, delay and voice quality are known over 1 and 2 links, on HopCell's 1 MHz channel plan if the software allows it; whether HaLow does what we need is known before firmware is written |
 | **M1a** | **HaLow test, the riskiest part.** Client to tower, tower to tower, and both at once on one module. Reuse M0b results for tower to tower | It is known whether one module can do both, on which processor, and with what range and delay |
-| **M1b** | Pass real MeshCore packets from a HaLow client through a tower's LoRa radio and back, then switch the client between HaLow and LoRa | Texts and confirmations work both ways under the client's own name; no duplicates; switching loses no messages |
+| **M1b** | Pass real MeshCore packets from a HaLow client through a tower's LoRa radio and back, then switch the client between HaLow and LoRa | Texts and confirmations work both ways under the client's own name; no duplicates; switching loses no messages; two clients can text each other with every tower off |
 | **M1c** | HaLow and LoRa on one tower, then beside your own MeshCore repeater, with filters | Loss on each radio while the other transmits is known; the repeater is not noticeably worse |
 | **M1d** | Pocket radio with Bluetooth, HaLow and LoRa together, passing voice to a phone | 50 voice messages arrive complete; 10 minutes of live voice plays without gaps; the current MeshCore app connects and texts normally |
 | **M1f** | **Tower power test.** Measure a test tower idle, busy and in each low-battery step, then run it on a panel and battery outdoors | Average use is known and the sizes in 2.1 are corrected; it restarts by itself after running flat |
