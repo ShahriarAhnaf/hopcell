@@ -99,9 +99,9 @@ jobs:
         run: |
           echo "$KEYSTORE" | base64 -d > app/android/app/release.keystore
           printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=hopcell\nkeyPassword=%s\n' "$PASSWORD" "$PASSWORD" > app/android/key.properties
-      - run: flutter build apk --release --no-pub --split-per-abi --target-platform android-arm64 --build-name="$(cat ../hopcell/app/version.txt)" --build-number="${{ github.run_number }}"
+      - run: flutter build apk --release --no-pub --build-name="$(cat ../hopcell/app/version.txt)" --build-number="${{ github.run_number }}"
         working-directory: app
-      - run: cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk hopcell.apk
+      - run: cp app/build/app/outputs/flutter-apk/app-release.apk hopcell.apk
       - uses: actions/upload-artifact@v4
         with:
           name: app
