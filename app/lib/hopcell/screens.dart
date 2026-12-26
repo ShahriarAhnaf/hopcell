@@ -148,12 +148,10 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
         onTapCancel: () => _hold.isCompleted ? null : _hold.reset(),
         child: AnimatedBuilder(
           animation: _hold,
-          builder: (context, _) => Opacity(
-            opacity: on ? 1 : .4,
-            child: Column(
+          builder: (context, _) => Column(
               children: [
-                Container(
-                  height: 58,
+                Opacity(opacity: on ? 1 : .4, child: Container(
+                  constraints: const BoxConstraints(minHeight: 58, maxHeight: 58),
                   clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(color: Look.of(context).card, borderRadius: BorderRadius.circular(14), border: Border.all(color: red, width: 2)),
                   child: Stack(
@@ -163,12 +161,11 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
                       Center(child: Text(_sending ? 'Sending...' : 'Emergency: hold 3 seconds', style: TextStyle(color: red, fontWeight: FontWeight.w700, fontSize: 17))),
                     ],
                   ),
-                ),
+                )),
                 const SizedBox(height: 6),
                 Text(on ? 'Tells every admin and Public. This does not call 911.' : 'Needs a HopCell radio. This does not call 911.', textAlign: TextAlign.center, style: softText(context, 14)),
               ],
             ),
-          ),
         ),
       ),
     );

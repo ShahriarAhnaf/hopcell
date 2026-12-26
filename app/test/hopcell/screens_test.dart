@@ -284,7 +284,7 @@ void main() {
     radio.on = false;
     radio.empty = true;
     for (var i = 0; i < 4; i++) {
-      await open(t, i == 2 ? const Scaffold(body: MapTab(ground: SizedBox.expand())) : shell(i), 'empty-$i');
+      await open(t, i == 2 ? const Scaffold(body: MapTab(ground: SizedBox.expand())) : shell(i), 'empty-$i', then: i != 1 ? null : () async => expect(find.text('Connect a HopCell radio to talk.'), findsOneWidget));
     }
     radio.on = true;
     radio.empty = false;

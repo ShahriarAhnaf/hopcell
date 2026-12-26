@@ -444,7 +444,7 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
                     if (target?.place == winternetPublic && level >= 2 && !live)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                        child: SegmentedButton<int>(
+                        child: MediaQuery.withClampedTextScaling(maxScaleFactor: 1.25, child: SegmentedButton<int>(
                           showSelectedIcon: false,
                           segments: [
                             const ButtonSegment(value: 0, label: Text('Nearby')),
@@ -453,7 +453,7 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
                           ],
                           selected: {_range},
                           onSelectionChanged: (v) => setState(() => _range = v.first),
-                        ),
+                        )),
                       ),
                     if (mayLive)
                       Padding(
@@ -478,7 +478,11 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
                         _link.someoneSpeaking
                             ? '${_link.speaking} is speaking'
                             : target == null
-                            ? 'Voice needs a HopCell radio. Text works with this one, in Chats.'
+                            ? !_radio.isConnected
+                                  ? 'Connect a HopCell radio to talk.'
+                                  : _link.isHopCell
+                                  ? 'This is a tower. Connect to your own radio to talk.'
+                                  : 'Voice needs a HopCell radio. Text works with this one, in Chats.'
                             : _link.status?.connected != true
                             ? 'No tower in range. Voice needs one. Text may still go over LoRa.'
                             : target.place == winternetPublic
@@ -536,7 +540,7 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
               child: CustomPaint(
                 painter: HexPainter(color, ring: l.bg),
                 child: ExcludeSemantics(
-                  child: Column(
+                  child: MediaQuery.withClampedTextScaling(maxScaleFactor: 1.15, child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Icon(Icons.mic, size: 72, color: ink),
@@ -544,7 +548,7 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
                       Text(sending ? 'Sending...' : talking ? (live ? 'Live' : 'Recording') : 'Hold to talk', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: ink)),
                       Text(talking ? '$seconds of ${live ? 60 : 30} seconds' : live ? 'Live, up to 60 seconds' : 'Up to 30 seconds', style: TextStyle(fontSize: 16, color: ink)),
                     ],
-                  ),
+                  )),
                 ),
               ),
             ),
