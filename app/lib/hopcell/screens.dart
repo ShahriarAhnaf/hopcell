@@ -714,7 +714,7 @@ class _PlacementScreenState extends State<PlacementScreen> {
 
   @override
   Widget build(BuildContext context) => _Live(
-    title: 'Placement test',
+    title: 'Test a tower spot',
     children: (context) {
       final s = _link.status;
       return [

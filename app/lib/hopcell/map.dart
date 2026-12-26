@@ -135,6 +135,7 @@ class _MapTabState extends State<MapTab> {
                 ],
               ),
               // The map's makers ask for this line.
+              // ignore: deprecated_member_use
               SimpleAttributionWidget(source: const Text('OpenStreetMap contributors'), backgroundColor: l.card.withValues(alpha: .8)),
             ],
           ),

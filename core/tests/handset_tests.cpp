@@ -297,6 +297,16 @@ static void the_app_sends_voice() {
   a.ask({0xC0});
   b.ask({0xC0});
   CHECK(a.has(0xD0));
+  a.h->lora_send = [](const Bytes&) { return true; };  // wired, but not answering
+  a.got.clear();
+  a.h->from_app({0xC0});
+  CHECK(a.has(0xD0) && !(a.got[0][2] & 16));
+  a.h->lora_works = [] { return true; };
+  a.got.clear();
+  a.h->from_app({0xC0});
+  CHECK(a.has(0xD0) && (a.got[0][2] & 16));
+  a.h->lora_send = nullptr;
+  a.h->lora_works = nullptr;
   Bytes sound(3000);
   random_bytes(sound.data(), sound.size());
   Bytes s{0xC2, 1, 2, 3, 4, 5, 6, 7, 8, 0xFF};
@@ -466,6 +476,15 @@ static void a_tower_and_its_app() {
   p.from_app({0xC0});
   p.on_print("joined: Ana");
   CHECK(got.size() == 4 && got[2][0] == 0xD0 && (got[2][2] & 0x80) && got[3][0] == 0xD1);
+  // LoRa counts as connected only while its radio answers.
+  bool works = false;
+  for (const bool now : {false, true, false}) {
+    if (!p.lora_works) { CHECK(!(got[2][2] & 16)); p.lora_works = [&] { return works; }; }
+    works = now;
+    got.clear();
+    p.from_app({0xC0});
+    CHECK(!got.empty() && got[0][0] == 0xD0 && bool(got[0][2] & 16) == now);
+  }
   // Long lines, both ways.
   got.clear();
   p.from_app({0xCB, 'd', 'e', 'v', 'i'});

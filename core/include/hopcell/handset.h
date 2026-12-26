@@ -39,6 +39,7 @@ class DeviceSettings {
   uint32_t pin_code = 0;                               // Bluetooth pairing code
   std::function<void()> on_devices;                    // the pins were changed
   std::function<void(const LoraSettings&)> on_lora;
+  std::function<bool()> lora_works;  // is the LoRa radio answering, with the right settings?
   std::function<void(const std::string&)> on_restart;  // the app asked for a restart
   void set_battery(int millivolts) { millivolts_ = millivolts; }
   void set_readings(const std::string& text) { readings_ = text; }

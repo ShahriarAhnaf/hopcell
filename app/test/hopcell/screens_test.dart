@@ -13,7 +13,6 @@ import 'package:meshcore_open/hopcell/chat.dart';
 import 'package:meshcore_open/hopcell/connect.dart';
 import 'package:meshcore_open/hopcell/home.dart';
 import 'package:meshcore_open/hopcell/link.dart';
-import 'package:meshcore_open/hopcell/look.dart';
 import 'package:meshcore_open/hopcell/map.dart';
 import 'package:meshcore_open/hopcell/screens.dart';
 import 'package:meshcore_open/l10n/app_localizations.dart';

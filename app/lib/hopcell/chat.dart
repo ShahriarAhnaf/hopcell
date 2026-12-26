@@ -20,7 +20,6 @@ import '../widgets/connect_sheet.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
-import 'screens.dart';
 import 'voice.dart';
 
 final _link = HopCellLink.instance;

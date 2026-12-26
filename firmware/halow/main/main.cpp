@@ -269,6 +269,7 @@ extern "C" void app_main() {
   modem.use(settings->lora);
   settings->on_lora = [&](const LoraSettings& s) { modem.use(s); };
   const bool has_lora = settings->devices.get("lora") != nullptr;
+  settings->lora_works = [&] { return has_lora && modem.working(); };
   if (tower && has_lora) tower->on_mesh_out = [&](const Bytes& b) { modem.send(b); };
   if (handset && has_lora) handset->lora_send = [&](const Bytes& b) { if (!modem.working()) return false; modem.send(b); return true; };
 

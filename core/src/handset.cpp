@@ -832,7 +832,7 @@ void Handset::status_for_app() {
   last_status_ = seconds_;
   Bytes b{0xD0, 1};
   b.push_back(uint8_t((node_.connected() ? 1 : 0) | (node_.may_transmit() ? 2 : 0) | (node_.owner() ? 4 : 0) | (node_.level() != Level::none ? 8 : 0) |
-                      (lora_send ? 16 : 0) | (node_.updater().ready() ? 32 : 0) | (node_.updater().automatic() ? 64 : 0) | (node_.updater().available() ? 128 : 0)));
+                      (lora_works && lora_works() ? 16 : 0) | (node_.updater().ready() ? 32 : 0) | (node_.updater().automatic() ? 64 : 0) | (node_.updater().available() ? 128 : 0)));
   b.push_back(uint8_t(node_.level()));
   b.push_back(uint8_t(node_.updater().percent()));
   le32(b, node_.updater().version());
@@ -951,7 +951,7 @@ void TowerPanel::command(const std::string& line) {
 void TowerPanel::status() {
   const Updater& u = tower_.updater();
   Bytes b{0xD0, 1};
-  b.push_back(uint8_t((tower_.connected() ? 1 : 0) | (tower_.may_transmit() ? 2 : 0) | (tower_.owner() ? 4 : 0) | (tower_.on_mesh_out ? 16 : 0) |
+  b.push_back(uint8_t((tower_.connected() ? 1 : 0) | (tower_.may_transmit() ? 2 : 0) | (tower_.owner() ? 4 : 0) | (lora_works && lora_works() ? 16 : 0) |
                       (u.ready() ? 32 : 0) | (u.automatic() ? 64 : 0)));
   b[2] |= 0x80;  // on a tower this bit is always set and means "this is a tower"; the version below says if an update waits
   b.push_back(0xFF);  // no level: it isn't a person
