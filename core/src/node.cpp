@@ -61,7 +61,24 @@ std::optional<Bytes> Link::unpack(const Bytes& p) {
 // --- Both ---
 
 Node::Node(Storage& s, const HardwareId& hw, const canada::CertifiedRadio& r, Send send, Print print)
-    : storage_(s), hardware_(hw), send_(std::move(send)), print_(std::move(print)), radio_(r) {}
+    : storage_(s), hardware_(hw), send_(std::move(send)), radio_(r) {
+  print_ = [this, print = std::move(print)](const std::string& line) {
+    // Only these lines go in bug reports, and those marked false without the rest of the line,
+    // which can hold a name.
+    static const struct { const char* start; bool whole; } kept[] = {
+        {"Connected to", false}, {"Tower lost", true}, {"Not connected", true}, {"NOT SAVED", true}, {"Getting update", true},
+        {"Update ", true}, {"The update", true}, {"An update", true}, {"Battery", true}, {"The tower", true}, {"Not sent", true},
+        {"Voice message not sent", true}, {"Not confirmed", false}, {"joined", false}, {"Waiting for an admin", false}, {"The saved", true}, {"Restarting", true}};
+    for (const auto& k : kept)
+      if (line.compare(0, std::string(k.start).size(), k.start) == 0) { remember(k.whole ? line : k.start); break; }
+    print(line);
+  };
+}
+
+void Node::remember(const std::string& event) {
+  events_.push_back(std::to_string(seconds_) + " s  " + event);
+  if (events_.size() > 80) events_.pop_front();
+}
 
 bool Node::save(const char* name, const Bytes& value) {
   if (storage_.put(name, value)) return true;
@@ -89,6 +106,14 @@ bool Node::start() {
   return true;
 }
 
+void Node::use_updates(Programs& programs, uint32_t version) {
+  updater_.start(storage_, programs, version, [this](const Peer& to, Step step, const Bytes& body) {
+    Bytes b{uint8_t(step)};
+    b.insert(b.end(), body.begin(), body.end());
+    send_update(to, b);
+  }, print_);
+}
+
 void Node::command(const std::string& line) {
   std::string rest = line;
   const std::string word = first_word(rest);
@@ -111,6 +136,18 @@ void Node::command(const std::string& line) {
     clock_ = *t;
     clock_at_ = seconds_;
     print_("Time set.");
+  } else if (word == "update") {
+    if (!updater_.running()) print_("Updates are not available here.");
+    else if (!updater_.accept()) print_("No update is waiting.");
+  } else if (word == "updates") {
+    if (updater_.running() && (rest == "on" || rest == "off")) updater_.set_automatic(rest == "on");
+    print_(std::string("Automatic updates are ") + (updater_.automatic() ? "on" : "off") + ". Use: updates on, or updates off");
+  } else if (word == "report") {
+    // For a bug report. No names, keys, places or messages.
+    print_("--- report ---");
+    print_("firmware " + std::to_string(updater_.version()) + ", running for " + std::to_string(seconds_) + " s, radio " + (label_ok_ ? "on" : "off"));
+    for (const auto& e : std::deque<std::string>(events_)) print_(e);
+    print_("--- end ---");
   } else if (word == "id") {
     print_("signing key  " + to_hex(key_.pub.data(), key_.pub.size()));
     print_("hardware ID  " + to_hex(hardware_.data(), hardware_.size()));
@@ -118,6 +155,8 @@ void Node::command(const std::string& line) {
   } else if (word == "status") {
     print_(std::string("radio        ") + radio_.model + ", IC: " + radio_.certification + (label_ok_ ? "" : " (label not confirmed, radio off)"));
     print_(std::string("time         ") + (now() ? std::to_string(now()) : "not set"));
+    if (updater_.running())
+      print_("firmware     " + std::to_string(updater_.version()) + (updater_.ready() ? ", update waiting for a restart" : updater_.percent() ? ", getting an update: " + std::to_string(updater_.percent()) + "%" : ""));
     status();
   } else if (!run(word, rest)) {
     print_("Unknown command: " + printable(word) + ". Try: id, status, time, label");

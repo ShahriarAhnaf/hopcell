@@ -9,6 +9,7 @@
 #include "hopcell/canada.h"
 #include "hopcell/join.h"
 #include "hopcell/message.h"
+#include "hopcell/update.h"
 
 namespace hopcell {
 
@@ -39,6 +40,9 @@ enum class Inside : uint8_t {
   routes = 10,   // tower to tower: who can be reached through me
   power = 11,    // tower to radio: the battery is low
   mesh = 12,     // a whole MeshCore packet, unchanged
+  offer = 13,    // both ways: firmware updates, see update.h
+  ask = 14,
+  data = 15,
 };
 enum class Answer : uint8_t { sent = 0, holding = 1, slow_down = 2, unknown_person = 3, no_permission = 4, low_power = 5, line_busy = 6, too_old = 7 };
 
@@ -72,7 +76,20 @@ class Node {
   Time now() const { return clock_ ? clock_ + (seconds_ - clock_at_) : 0; }
   const PublicKey& key() const { return key_.pub; }
 
+  // Turns on updates. `version` is that of the running program.
+  void use_updates(Programs& programs, uint32_t version);
+  Updater& updater() { return updater_; }
+  const std::optional<PublicKey>& owner() const { return owner_; }
+  void log_event(const std::string& event) { remember(event); }  // from the firmware
+  // An update is waiting, and restarting now disturbs nobody.
+  bool should_restart() const { return updater_.ready() && idle(); }
+
  protected:
+  // Kept for bug reports. Never message text, names or keys.
+  void remember(const std::string& event);
+  virtual void send_update(const Peer& to, const Bytes& inside) = 0;
+  virtual bool idle() const = 0;
+  Updater updater_;
   virtual bool run(const std::string& word, const std::string& rest) = 0;
   virtual void status() = 0;
   virtual Time earliest_time() const { return 0; }
@@ -89,6 +106,7 @@ class Node {
  private:
   const canada::CertifiedRadio& radio_;
   bool label_ok_ = false;
+  std::deque<std::string> events_;
   Time clock_ = 0;
   uint32_t clock_at_ = 0;
 };
@@ -121,6 +139,8 @@ class TowerNode : public Node {
   void tick(uint32_t seconds) override;
   size_t connected() const { return links_.size(); }
   size_t waiting() const { return waiting_.size(); }
+  std::string name() const { return tower_ ? tower_->credential.pass.name : "New tower"; }
+  std::function<void(const Bytes&)> on_app_update;  // as in RadioNode
 
   // How much memory held messages may use. The firmware sets it from what the board has.
   void set_memory(size_t bytes) { memory_ = bytes; }
@@ -138,6 +158,8 @@ class TowerNode : public Node {
   void mesh_in(const Bytes& packet);
 
  protected:
+  void send_update(const Peer& to, const Bytes& plain) override;
+  bool idle() const override { return !emergency_open() && seconds_ > 60; }
   bool run(const std::string& word, const std::string& rest) override;
   void status() override;
   Time earliest_time() const override { return newest_notice_; }
@@ -287,9 +309,12 @@ class RadioNode : public Node {
   std::function<void(const MessageId&, Progress)> on_progress;
   std::function<void(const Id&)> on_person;
   std::function<void(const Bytes&)> on_mesh;
+  std::function<void(const Bytes&)> on_app_update;  // update steps for the app, whose address is "app"
   bool send_mesh(const Bytes& packet);  // false if there is no tower to pass it to
 
  protected:
+  void send_update(const Peer& to, const Bytes& plain) override;
+  bool idle() const override { return outgoing_.empty() && recordings_.empty() && arriving_.empty() && !next_alarm_ && seconds_ > 60; }
   bool run(const std::string& word, const std::string& rest) override;
   void status() override;
 

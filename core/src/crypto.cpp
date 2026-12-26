@@ -61,6 +61,12 @@ Arr<32> hash(const char* domain, const Bytes& data) {
   return h;
 }
 
+Arr<32> sha256(const Bytes& data) {
+  Arr<32> h{};
+  crypto_hash_sha256(h.data(), data.data(), data.size());
+  return h;
+}
+
 Arr<32> keyed_hash(const Arr<32>& key, const char* domain, const Bytes& data) {
   Arr<32> h{};
   Bytes m = with_domain(domain, data);

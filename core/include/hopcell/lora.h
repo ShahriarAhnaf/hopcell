@@ -1,0 +1,43 @@
+// Talks to a LoRa radio running MeshCore's own "KISS modem" firmware, over two wires.
+#pragma once
+#include <deque>
+#include <functional>
+#include "hopcell/bytes.h"
+
+namespace hopcell {
+
+struct LoraSettings {
+  // MeshCore's settings for Canada and the United States.
+  uint32_t khz = 910525, bandwidth_hz = 62500;
+  uint8_t spreading = 7, coding = 5, power_dbm = 22;
+  bool allowed() const;  // the 902 to 928 MHz band, and no more than the radio's certified power
+  Bytes encode() const;
+  static LoraSettings decode(const Bytes& b);  // the defaults if damaged
+};
+
+class LoraModem {
+ public:
+  static constexpr size_t max_waiting = 16;
+  using Write = std::function<void(const Bytes&)>;
+  using Heard = std::function<void(const Bytes& packet, int snr_times_4)>;
+  LoraModem(Write write, Heard heard) : write_(std::move(write)), heard_(std::move(heard)) {}
+  void use(const LoraSettings& s) { settings_ = s; told_ = false; }
+  void send(const Bytes& packet);
+  void read(const uint8_t* data, size_t n);
+  void tick(uint32_t seconds);
+  bool working() const { return answered_; }
+  static Bytes frame(uint8_t type, const Bytes& body);
+
+ private:
+  void take(const Bytes& f);
+  void next();
+  Write write_;
+  Heard heard_;
+  LoraSettings settings_;
+  std::deque<Bytes> waiting_;
+  Bytes in_, last_;
+  bool escaped_ = false, too_long_ = false, told_ = false, answered_ = false, busy_ = false;
+  uint32_t seconds_ = 0, busy_since_ = 0, asked_ = 0, answer_at_ = 0;
+};
+
+}  // namespace hopcell

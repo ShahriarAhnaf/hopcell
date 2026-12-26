@@ -139,10 +139,17 @@ void TowerNode::send_inside(Links::iterator to, const Bytes& plain) {
   if (!p.empty()) send_(to->first, p);
 }
 
+void TowerNode::send_update(const Peer& to, const Bytes& plain) {
+  if (to == "app") { if (on_app_update) on_app_update(plain); return; }
+  const auto l = links_.find(to);
+  if (l != links_.end()) send_inside(l, plain);
+}
+
 void TowerNode::connect(const Peer& from, const Session& s, bool ours) {
   const Pass& who = s.peer.pass;
   links_.emplace(from, Connected{Link(s), seconds_, ours});
   if (who.role == Role::client) remember(s.peer);
+  updater_.greet(from);
   print_("joined: " + std::string(who.role == Role::tower ? "tower " : "") + printable(who.name));
 }
 
@@ -229,6 +236,8 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
 }
 
 void TowerNode::tick(uint32_t seconds) {
+  updater_.pause(emergency_open() || battery_ <= 40);
+  updater_.tick(seconds);
   seconds_ = seconds;
   if (!started_ || !tower_ || now() == 0) return;
   if (!held_loaded_) { held_loaded_ = true; if (!load_held()) print_("Some held messages were damaged and are lost."); }
@@ -724,14 +733,20 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
       return;
     }
     case Inside::mesh: {
-      if (tower || !on_mesh_out) return;
+      if (tower) return;
       const Bytes packet = r.rest();
       Person& who = people_.at(me);
       if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.receipts = who.live = 0; }
       if (packet.empty() || packet.size() > 255 || ++who.texts > 2 * texts_per_minute) return;
-      on_mesh_out(packet);
+      // The tower's LoRa radio can't hear itself, so people on this tower get it from here.
+      for (auto o = links_.begin(); o != links_.end(); ++o)
+        if (o->first != from && !is_tower(*o)) send_inside(o, inside(Inside::mesh, packet));
+      if (on_mesh_out) on_mesh_out(packet);
       return;
     }
+    case Inside::offer: case Inside::ask: case Inside::data:
+      if (owner_) updater_.receive(*owner_, from, Step(plain[0]), r.rest());
+      return;
     default: return;
   }
 }

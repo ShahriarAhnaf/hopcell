@@ -1,0 +1,409 @@
+// Pins, ready-made messages, MeshCore and the app's side of a radio.
+#include "pretend.h"
+
+#include "hopcell/handset.h"
+
+static Bytes hex(const char* s) { return *from_hex(s); }
+static void le32(Bytes& b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back(uint8_t(v >> (8 * i))); }
+static uint32_t le32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
+
+static void aes_known_values() {
+  // From the standard itself: FIPS 197, appendices B and C.1.
+  auto a16 = [](const char* s) { Arr<16> a; const Bytes b = hex(s); std::copy(b.begin(), b.end(), a.begin()); return a; };
+  const char* const v[][3] = {{"2b7e151628aed2a6abf7158809cf4f3c", "3243f6a8885a308d313198a2e0370734", "3925841d02dc09fbdc118597196a0b32"},
+                              {"000102030405060708090a0b0c0d0e0f", "00112233445566778899aabbccddeeff", "69c4e0d86a7b0430d8cdb78070b4c55a"}};
+  for (const auto& x : v) {
+    CHECK(mesh_crypto::aes128(a16(x[0]), a16(x[1]), false) == a16(x[2]));
+    CHECK(mesh_crypto::aes128(a16(x[0]), a16(x[2]), true) == a16(x[1]));
+  }
+  Arr<32> k{1};
+  for (size_t n : {1u, 15u, 16u, 17u, 160u}) {
+    const Bytes plain(n, 7), locked = mesh_crypto::lock(k, plain);
+    const auto open = mesh_crypto::unlock(k, locked.data(), locked.size());
+    CHECK(open && std::equal(plain.begin(), plain.end(), open->begin()));
+    Bytes bad = locked;
+    bad.back() ^= 1;
+    CHECK(!mesh_crypto::unlock(k, bad.data(), bad.size()));
+  }
+}
+
+static void pins() {
+  Devices d(esp32s3_board);
+  CHECK(d.set("led 21") == "" && d.set("beeper 47") == "");
+  CHECK(d.set("beeper 21") != "" && d.get("beeper")->pins[0] == 47);  // taken, so nothing changes
+  CHECK(d.set("led 10") != "" && d.set("led 99") != "" && d.set("led") != "" && d.set("led x") != "" && d.set("toaster 1") != "");
+  CHECK(d.set("switch 15 16 17") == "" && d.set("switch 15") != "" && d.set("switch 15 15") != "");
+  CHECK(d.set("battery 21") != "" && d.set("battery 40") != "" && d.set("battery 1 300") == "" && d.get("battery")->option == 300);
+  CHECK(d.set("bme280 8 9") == "" && d.set("ina219 8 9") == "" && d.set("sht31 9 8") != "" && d.set("sht31 38 39") != "");
+  CHECK(d.set("mic 40 41 42") == "" && d.set("speaker 40 41 48") == "" && d.set("gps 48 18") != "");
+  CHECK(d.set("led off") == "" && !d.get("led") && d.set("gps 21 18 38400") == "");
+  Devices e(esp32s3_board);
+  e.load(d.save());
+  CHECK(e.save() == d.save() && e.all().size() == d.all().size());
+  e.load(Bytes(200, '\n'));
+  e.load(Bytes{'l', 'e', 'd', ' ', '1', '0', '\n', 0, 255, '\n'});
+  CHECK(e.all().size() == d.all().size());
+}
+
+static void lora_modem() {
+  std::vector<Bytes> out;
+  std::vector<std::pair<Bytes, int>> heard;
+  LoraModem m([&](const Bytes& b) { out.push_back(b); }, [&](const Bytes& b, int s) { heard.push_back({b, s}); });
+  const Bytes p{1, 0xC0, 0xDB, 0xDC, 9};
+  m.send(p);
+  m.tick(1);
+  CHECK(out.size() == 3 && !m.working());  // settings only: nothing is sent before they are confirmed
+  Bytes radio{0x8B};
+  LoraSettings s;
+  le32(radio, s.khz * 1000 + 30);
+  le32(radio, s.bandwidth_hz);
+  radio.push_back(s.spreading);
+  radio.push_back(s.coding);
+  Bytes wrong = radio;
+  wrong[9] = 12;
+  auto feed = [&](const Bytes& b) { for (uint8_t c : b) m.read(&c, 1); };
+  feed(LoraModem::frame(6, wrong));
+  CHECK(!m.working() && out.size() == 3);
+  feed(LoraModem::frame(6, radio));
+  CHECK(m.working() && out.size() == 4 && out[3] == hex("c00001dbdcdbdddc09c0"));
+  m.send({5});
+  CHECK(out.size() == 4);  // one at a time
+  feed(LoraModem::frame(6, {0xF8, 1}));
+  CHECK(out.size() == 5);
+  feed(LoraModem::frame(0, p));
+  feed(LoraModem::frame(6, {0xF9, 0xF6, 0x90}));
+  CHECK(heard.size() == 1 && heard[0].first == p && heard[0].second == -10);
+  for (int i = 0; i < 20000; i++) { uint8_t c; random_bytes(&c, 1); m.read(&c, 1); }
+  s.khz = 868000;
+  CHECK(!s.allowed() && LoraSettings::decode(s.encode()).khz == 910525);
+  s = {};
+  s.power_dbm = 30;
+  CHECK(!s.allowed());
+}
+
+// MeshCore radios around a repeater, which adds itself to the path like the real one.
+struct MeshWorld {
+  struct One {
+    Flash flash;
+    SigningKey key = SigningKey::generate();
+    std::unique_ptr<Mesh> mesh;
+    std::vector<std::string> texts, channel;
+    std::vector<uint32_t> acks;
+  };
+  std::deque<std::pair<One*, Bytes>> air;
+  std::vector<Bytes> seen;
+  One a, b;
+  bool repeater = true;
+  Time now = today;
+  MeshWorld() {
+    for (One* o : {&a, &b}) {
+      o->mesh = std::make_unique<Mesh>(o->flash, o->key, [this, o](const Bytes& p) { air.push_back({o, p}); }, [this] { return now; });
+      o->mesh->load();
+      o->mesh->on_text = [o](const MeshContact& c, uint32_t, const std::string& t, Mesh::Heard) { o->texts.push_back(c.name + ": " + t); };
+      o->mesh->on_channel = [o](size_t, uint32_t, const std::string& t, Mesh::Heard) { o->channel.push_back(t); };
+      o->mesh->on_ack = [o](uint32_t x) { o->acks.push_back(x); };
+    }
+  }
+  void run() {
+    while (!air.empty()) {
+      auto [from, p] = air.front();
+      air.pop_front();
+      seen.push_back(p);
+      One* to = from == &a ? &b : &a;
+      if (repeater) {
+        if ((p[0] & 3) == 1) { p[1]++; p.insert(p.begin() + 1 + p[1], 0x77); }        // flood: adds itself
+        else if (p[1] && p[2] == 0x77) { p[1]--; p.erase(p.begin() + 2); }            // direct: removes itself
+        from->mesh->receive(p);                                                       // it is heard by the sender too
+      }
+      to->mesh->receive(p);
+      to->mesh->receive(p);
+    }
+  }
+};
+
+static void meshcore_texts() {
+  MeshWorld w;
+  w.air.push_back({&w.a, w.a.mesh->advert("Ana", true, 49100000, -123200000)});
+  w.air.push_back({&w.b, w.b.mesh->advert("Ben", true)});
+  w.run();
+  CHECK(w.a.mesh->contacts().size() == 1 && w.b.mesh->contacts().size() == 1);
+  CHECK(w.b.mesh->contacts()[0].name == "Ana" && w.b.mesh->contacts()[0].lat == 49100000);
+  const auto s = w.a.mesh->send_text(w.b.key.pub, "hello", today);
+  CHECK(s && s->flood);
+  w.run();
+  CHECK(w.b.texts == std::vector<std::string>{"Ana: hello"} && w.a.acks.size() >= 1 && w.a.acks[0] == s->ack);
+  // Both now know the way, so the next ones don't flood the whole network.
+  const auto r = w.b.mesh->send_text(w.a.key.pub, "hi", today + 1);
+  CHECK(r && !r->flood);
+  w.run();
+  CHECK(w.a.texts == std::vector<std::string>{"Ben: hi"} && !w.b.acks.empty() && w.b.acks.back() == r->ack);
+  // A second try is confirmed again but shown once.
+  w.a.acks.clear();
+  w.a.mesh->send_text(w.b.key.pub, "again", today + 2, 0);
+  w.run();
+  w.a.mesh->send_text(w.b.key.pub, "again", today + 2, 1);
+  w.run();
+  w.a.mesh->send_text(w.b.key.pub, "again", today + 2, 5);
+  w.run();
+  CHECK(w.b.texts.size() == 2 && w.a.acks.size() == 3);
+  CHECK(w.a.mesh->send_channel(0, "Ana", "to all", today));
+  w.run();
+  CHECK(w.b.channel == std::vector<std::string>{"Ana: to all"} && w.a.channel.empty());
+  for (const auto& p : w.seen) CHECK(p.size() <= 255);
+  // Contacts and channels survive a restart.
+  w.b.mesh->tick(100);
+  w.b.mesh->tick(200);
+  Mesh again(w.b.flash, w.b.key, [](const Bytes&) {}, [] { return today; });
+  again.load();
+  CHECK(again.contacts().size() == 1 && again.contacts()[0].path_len == 1 && again.channel(0).name == "Public");
+  // Changed or random packets do nothing.
+  const size_t texts = w.b.texts.size();
+  for (const auto& p : w.seen)
+    for (size_t i = 0; i < p.size() * 4; i++) {
+      Bytes q = p;
+      uint8_t r8;
+      random_bytes(&r8, 1);
+      q[i % q.size()] ^= uint8_t(r8 | 1);
+      if (i % 3 == 0) q.resize(i % q.size());
+      w.b.mesh->receive(q);
+    }
+  CHECK(w.b.texts.size() == texts && w.b.mesh->contacts().size() == 1);
+}
+
+struct App {
+  std::unique_ptr<Handset> h;
+  std::vector<Bytes> got;
+  std::vector<std::string> lines;
+  std::vector<std::pair<Signal, int>> signals;
+  App(Town& t, const std::string& who) {
+    h = std::make_unique<Handset>(t.people[who].flash, t[who], esp32s3_board, [this](const std::string& s) { lines.push_back(s); });
+    h->to_app = [this](const Bytes& b) { CHECK(b.size() <= Handset::max_frame); got.push_back(b); };
+    h->on_signal = [this](Signal s, int n) { signals.push_back({s, n}); };
+    h->start();
+    h->app_connected(true);
+    ask({22, 9});
+    ask({1, 0, 0, 0, 0, 0, 0, 0, 'x'});
+  }
+  Bytes ask(const Bytes& b) {
+    got.clear();
+    h->from_app(b);
+    return got.empty() ? Bytes{} : got[0];
+  }
+  std::vector<Bytes> messages() {
+    std::vector<Bytes> all;
+    for (;;) {
+      const Bytes b = ask({10});
+      if (b.empty() || b[0] == 10) return all;
+      all.push_back(b);
+    }
+  }
+  bool has(uint8_t code) const { return std::any_of(got.begin(), got.end(), [&](const Bytes& b) { return b[0] == code; }); }
+};
+static Bytes text_frame(const PublicKey& to, const std::string& s, uint8_t attempt = 0, uint32_t stamp = today) {
+  Bytes b{2, 0, attempt};
+  le32(b, stamp);
+  b.insert(b.end(), to.begin(), to.begin() + 6);
+  b.insert(b.end(), s.begin(), s.end());
+  return b;
+}
+static std::string tail(const Bytes& b, size_t at) { return std::string(b.begin() + long(at), b.end()); }
+
+static void the_app_talks() {
+  Town t({"Ana", "Ben"});
+  App a(t, "Ana"), b(t, "Ben");
+  t.w.air.run(5);
+  const Bytes self = a.ask({1, 0, 0, 0, 0, 0, 0, 0});
+  CHECK(self[0] == 5 && std::equal(self.begin() + 4, self.begin() + 36, t["Ana"].key().begin()) && tail(self, 58) == "Ana");
+  CHECK(le32(&self[48]) == 910525);
+  a.ask({4});
+  CHECK(a.got.size() == 3 && a.got[0][0] == 2 && a.got[1][0] == 3 && a.got[1].size() == 148 && a.got[2][0] == 4);
+  CHECK(std::equal(t["Ben"].key().begin(), t["Ben"].key().end(), a.got[1].begin() + 1));
+  const Bytes sent = a.ask(text_frame(t["Ben"].key(), "from the app"));
+  CHECK(sent[0] == 6 && sent.size() == 10);
+  // The app tries again, but it goes once.
+  CHECK(a.ask(text_frame(t["Ben"].key(), "from the app", 1)) == sent);
+  a.got.clear();
+  t.w.air.run(5);
+  CHECK(a.has(0x82) && b.has(0x83));
+  const auto m = b.messages();
+  CHECK(m.size() == 1 && m[0][0] == 16 && tail(m[0], 16) == "from the app");
+  CHECK(a.ask(text_frame(PublicKey{5}, "x"))[0] == 1 && a.ask(text_frame(t["Ben"].key(), std::string(134, 'x')))[0] == 1);
+  // Channels: MeshCore's, then Winternet Public, then groups.
+  CHECK(tail(a.ask({31, 0}), 2).substr(0, 6) == "Public" && tail(a.ask({31, 8}), 2).substr(0, 9) == "Winternet");
+  a.h->command("group new Hikers");
+  a.h->command("group add Hikers: Ben");
+  t.w.air.run(5);
+  CHECK(tail(a.ask({31, 9}), 2).substr(0, 6) == "Hikers" && tail(b.ask({31, 9}), 2).substr(0, 6) == "Hikers");
+  Bytes c{3, 0, 9};
+  le32(c, today);
+  c.push_back('y');
+  CHECK(a.ask(c)[0] == 0);
+  c[2] = 8;
+  CHECK(a.ask(c)[0] == 0);
+  c[2] = 12;
+  CHECK(a.ask(c)[0] == 1);
+  t.w.air.run(5);
+  const auto g = b.messages();
+  CHECK(g.size() == 2 && g[0][4] == 9 && tail(g[0], 11) == "Ana: y" && g[1][4] == 8);
+  // Rubbish.
+  for (int i = 0; i < 20000; i++) {
+    uint8_t n;
+    random_bytes(&n, 1);
+    Bytes r(n % 180);
+    random_bytes(r.data(), r.size());
+    if (!r.empty() && (r[0] == 19 || r[0] == 0xC1 || r[0] == 6 || r[0] == 8)) continue;
+    if (r.size() > 1 && i % 2) r[0] = uint8_t(0xC0 + r[0] % 16);
+    if (!r.empty() && r[0] == 0xC1) continue;
+    a.h->from_app(r);
+  }
+}
+
+static void the_app_sends_voice() {
+  Town t({"Ana", "Ben"});
+  App a(t, "Ana"), b(t, "Ben");
+  t.w.air.run(5);
+  a.ask({0xC0});
+  b.ask({0xC0});
+  CHECK(a.has(0xD0));
+  Bytes sound(3000);
+  random_bytes(sound.data(), sound.size());
+  Bytes s{0xC2, 1, 2, 3, 4, 5, 6, 7, 8, 0xFF};
+  s.insert(s.end(), t["Ben"].key().begin(), t["Ben"].key().end());
+  s.insert(s.end(), {1, 5, 0, 0, uint8_t(sound.size()), uint8_t(sound.size() >> 8), 0});
+  CHECK(a.ask(s) == (Bytes{0xDF, 0xC2, 1}));
+  a.got.clear();
+  b.got.clear();
+  for (size_t at = 0; at < sound.size(); at += 150) {
+    Bytes d{0xC3};
+    le32(d, uint32_t(at));
+    d.insert(d.end(), sound.begin() + long(at), sound.begin() + long(std::min(sound.size(), at + 150)));
+    a.h->from_app(d);
+  }
+  CHECK(a.has(0xD7));
+  t.w.air.run(5);
+  Bytes heard, start;
+  for (const auto& f : b.got) {
+    if (f[0] == 0xD2) start = f;
+    if (f[0] == 0xD3) heard.insert(heard.end(), f.begin() + 13, f.end());
+  }
+  CHECK(heard == sound && start.size() == 53 && start[41] == 0xFF && start[43] == 5);
+  Bytes played{0xC6};
+  played.insert(played.end(), start.begin() + 1, start.begin() + 41);
+  b.h->from_app(played);
+  a.got.clear();
+  t.w.air.run(5);
+  CHECK(a.has(0xD4) && a.got.back().back() == uint8_t(Progress::played));
+  s[9] = 0;  // there is no voice on MeshCore
+  CHECK(a.ask(s) == (Bytes{0xDF, 0xC2, 0}));
+}
+
+static void ready_messages() {
+  Town t({"Ana", "Ben"});
+  App a(t, "Ana");
+  t.w.air.run(5);
+  a.h->command("group new Hikers");
+  a.h->command("message 1 Ben: On my way");
+  a.h->command("message 2 Hikers: Need water");
+  a.h->command("message 3 Public: Hello");
+  a.h->command("message 5 mesh Public: Over LoRa");
+  a.h->command("message 6 Nobody: x");
+  a.h->command("message 17 Ben: x");
+  const auto& r = a.h->ready();
+  CHECK(r[0].to.type == Place::person && r[1].to.type == Place::group && r[2].to.type == Place::everyone && r[4].to.type == Place::mesh_channel && r[5].to.type == Place::none);
+  a.h->send_selected();
+  t.w.air.run(3);
+  CHECK(t.count("Ben", "On my way") == 1);
+  a.h->turned_to(2);
+  CHECK(a.signals.back() == std::make_pair(Signal::selected, 3));
+  a.h->send_selected();
+  t.w.air.run(3);
+  CHECK(t.count("Ben", "[Public - not private] Ana: Hello") == 1);
+  a.h->turned_by(1);
+  CHECK(a.h->selected() == 4);  // skips empty ones
+  std::vector<Bytes> lora;
+  a.h->lora_send = [&](const Bytes& b) { lora.push_back(b); return true; };
+  a.h->send_selected();
+  CHECK(lora.size() == 1 && (lora[0][0] >> 2) == 5);
+  a.h->turned_by(1);
+  CHECK(a.h->selected() == 0);
+  a.h->turned_by(-1);
+  CHECK(a.h->selected() == 4);
+  // Edited, then removed, and kept after a restart.
+  a.h->command("message 1 Public: Changed");
+  a.h->command("message 2 off");
+  a.h->command("device led 21");
+  App again(t, "Ana");
+  CHECK(again.h->ready()[0].text == "Changed" && again.h->ready()[0].to.type == Place::everyone && again.h->ready()[1].to.type == Place::none);
+  CHECK(again.h->devices.get("led") && again.h->pin_code == a.h->pin_code && a.h->pin_code >= 100000);
+  again.h->command("message 3 Public: Water!");
+  again.h->command("device contact 38 3");
+  again.h->contact_closed();
+  t.w.air.run(3);
+  CHECK(t.count("Ben", "Water!") == 1);
+  t.people["Ana"].flash.data["ready"] = Bytes(40, 9);
+  App damaged(t, "Ana");
+  CHECK(damaged.h->ready().size() == Handset::max_ready);
+}
+
+static void falls_back_to_lora() {
+  Town t({"Ana", "Ben"});
+  App a(t, "Ana"), b(t, "Ben");
+  t.w.air.run(5);
+  std::deque<std::pair<App*, Bytes>> lora;
+  a.h->lora_send = [&](const Bytes& p) { lora.push_back({&b, p}); return true; };
+  b.h->lora_send = [&](const Bytes& p) { lora.push_back({&a, p}); return true; };
+  auto run = [&] {
+    while (!lora.empty()) { const auto x = lora.front(); lora.pop_front(); x.first->h->mesh.receive(x.second); }
+  };
+  b.ask({7, 1});
+  a.ask({7, 1});
+  run();
+  a.ask({4});
+  CHECK(a.got.size() == 3);  // the same person on both networks is one contact
+  t.away("tower");
+  t.w.air.run(60);
+  a.got.clear();
+  const Bytes s = a.ask(text_frame(t["Ben"].key(), "over LoRa"));
+  run();
+  CHECK(!s.empty() && a.has(6) && a.has(0x82));
+  const auto m = b.messages();
+  CHECK(m.size() == 1 && tail(m[0], 16) == "over LoRa");
+}
+
+static void a_tower_and_its_app() {
+  Town t({"Ana"});
+  std::vector<Bytes> got;
+  TowerPanel p(*t.w.tower);
+  p.to_app = [&](const Bytes& b) { got.push_back(b); };
+  p.app_connected(true);
+  p.from_app({22, 9});
+  p.from_app({1, 0, 0, 0, 0, 0, 0, 0});
+  CHECK(got.size() == 2 && got[0][0] == 13 && got[1][0] == 5 && tail(got[1], 58) == "Hill");
+  p.on_print("quiet");
+  CHECK(got.size() == 2);
+  p.from_app({0xC0});
+  p.on_print("joined: Ana");
+  CHECK(got.size() == 4 && got[2][0] == 0xD0 && (got[2][2] & 0x80) && got[3][0] == 0xD1);
+  for (int i = 0; i < 5000; i++) {
+    uint8_t n;
+    random_bytes(&n, 1);
+    Bytes r(n % 100);
+    random_bytes(r.data(), r.size());
+    if (!r.empty() && r[0] != 0xC1) p.from_app(r);
+  }
+}
+
+int main() {
+  if (!crypto_init()) return 1;
+  struct { const char* name; void (*run)(); } tests[] = {
+      {"AES known values", aes_known_values}, {"pins", pins}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"ready-made messages", ready_messages},
+      {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
+  for (auto& t : tests) {
+    const int before = failures;
+    t.run();
+    std::printf("%s  %s\n", failures == before ? "ok  " : "FAIL", t.name);
+  }
+  std::printf("%d checks, %d failed\n", checks, failures);
+  return failures ? 1 : 0;
+}

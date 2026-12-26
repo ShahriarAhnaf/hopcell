@@ -11,7 +11,7 @@ if(SODIUM_DIR)  # the official Windows build of libsodium uses the static runtim
 endif()
 option(HOPCELL_SANITIZE "Build with address and undefined-behaviour checks" OFF)
 
-add_library(hopcell_core STATIC src/crypto.cpp src/pass.cpp src/notice.cpp src/join.cpp src/message.cpp src/node.cpp src/tower.cpp src/radio.cpp)
+add_library(hopcell_core STATIC src/crypto.cpp src/pass.cpp src/notice.cpp src/join.cpp src/message.cpp src/node.cpp src/tower.cpp src/radio.cpp src/update.cpp src/devices.cpp src/lora.cpp src/mesh.cpp src/handset.cpp)
 target_include_directories(hopcell_core PUBLIC include)
 
 # Set SODIUM_DIR on Windows, to the folder that holds include/ and x64/.
@@ -43,6 +43,10 @@ add_test(NAME hopcell_tests COMMAND hopcell_tests)
 add_executable(hopcell_node_tests tests/node_tests.cpp)
 target_link_libraries(hopcell_node_tests PRIVATE hopcell_core)
 add_test(NAME hopcell_node_tests COMMAND hopcell_node_tests)
+
+add_executable(hopcell_handset_tests tests/handset_tests.cpp)
+target_link_libraries(hopcell_handset_tests PRIVATE hopcell_core)
+add_test(NAME hopcell_handset_tests COMMAND hopcell_handset_tests)
 
 # The network owner's tool: makes the network, keys and notices.
 add_executable(hopcell_admin tools/admin.cpp)

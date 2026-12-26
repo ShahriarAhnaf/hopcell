@@ -43,6 +43,7 @@ void RadioNode::begin() {
 
 void RadioNode::tick(uint32_t seconds) {
   seconds_ = seconds;
+  updater_.tick(seconds);
   if (!started_ || !may_transmit() || !owner_ || radio_.name.empty() || now() == 0) return;
   if (link_) {
     if (seconds_ - heard_ > silent_timeout) { print_("Tower lost. NO TOWER."); stop(0); }
@@ -95,6 +96,7 @@ void RadioNode::receive(const Peer& from, const Bytes& p) {
         join_.reset();
         heard_ = last_check_ = seconds_;
         print_("Connected to " + printable(link_->session().peer.pass.name) + ".");
+        updater_.greet(tower_);
         send_groups();
         next_people_ = seconds_;
         if (link_) ask_people();
@@ -131,6 +133,11 @@ void RadioNode::send_inside(const Bytes& plain) {
   const Bytes p = link_->pack(plain);
   if (p.empty()) stop(0);
   else send_(tower_, p);
+}
+
+void RadioNode::send_update(const Peer& to, const Bytes& plain) {
+  if (to == "app") { if (on_app_update) on_app_update(plain); }
+  else if (link_ && to == tower_) send_inside(plain);
 }
 
 // Now and then, in case an announcement was lost.
@@ -414,6 +421,9 @@ void RadioNode::on_inside(const Bytes& plain) {
       if (r.done()) print_("The tower's battery is at " + std::to_string(percent) + "%. It may switch off soon.");
       return;
     }
+    case Inside::offer: case Inside::ask: case Inside::data:
+      if (owner_) updater_.receive(*owner_, tower_, Step(plain[0]), r.rest());
+      return;
     case Inside::mesh: if (on_mesh) on_mesh(r.rest()); return;
     default: return;
   }

@@ -1,0 +1,853 @@
+#include "hopcell/handset.h"
+
+#include "node_util.h"
+
+namespace hopcell {
+
+static void le16(Bytes& b, uint32_t v) { b.push_back(uint8_t(v)); b.push_back(uint8_t(v >> 8)); }
+static void le32(Bytes& b, uint32_t v) { le16(b, v); le16(b, v >> 16); }
+static uint32_t le16(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8; }
+static uint32_t le32(const uint8_t* p) { return le16(p) | le16(p + 2) << 16; }
+static void add(Bytes& b, const std::string& s) { b.insert(b.end(), s.begin(), s.end()); }
+template <size_t N> static void add(Bytes& b, const Arr<N>& a) { b.insert(b.end(), a.begin(), a.end()); }
+static void padded(Bytes& b, const std::string& s, size_t n) {
+  for (size_t i = 0; i < n; i++) b.push_back(i < s.size() && i + 1 < n ? uint8_t(s[i]) : 0);
+}
+static std::string text_from(const Bytes& b, size_t at) { return at < b.size() ? std::string(b.begin() + long(at), b.end()) : ""; }
+static std::string until_zero(const Bytes& b, size_t at, size_t most) {
+  const auto end = b.begin() + long(std::min(b.size(), at + most));
+  return std::string(b.begin() + long(at), std::find(b.begin() + long(at), end, 0));
+}
+static Arr<32> wide(const Id& id) {
+  Arr<32> a{};
+  std::copy(id.begin(), id.end(), a.begin());
+  return a;
+}
+static Id narrow(const Arr<32>& a) {
+  Id id;
+  std::copy(a.begin(), a.begin() + 16, id.begin());
+  return id;
+}
+
+Handset::Handset(Storage& s, RadioNode& node, const Board& board, Print print)
+    : devices(board),
+      mesh(s, node.signing_key(), [this](const Bytes& b) { if (!lora_send || !lora_send(b)) node_.send_mesh(b); }, [&node] { return node.now(); }),
+      storage_(s), node_(node), print_(std::move(print)) {}
+
+void Handset::start() {
+  mesh.load();
+  if (const auto d = storage_.get("devices")) devices.load(*d);
+  if (const auto l = storage_.get("lora")) lora = LoraSettings::decode(*l);
+  if (const auto p = storage_.get("pin"); p && p->size() == 4) pin_code = le32(p->data());
+  if (pin_code < 100000 || pin_code > 999999) {
+    uint32_t r = 0;
+    random_bytes(reinterpret_cast<uint8_t*>(&r), 4);
+    pin_code = 100000 + r % 900000;
+    Bytes b;
+    le32(b, pin_code);
+    storage_.put("pin", b);
+  }
+  if (const auto g = storage_.get("slots"); g && g->size() == sizeof(slots_)) {
+    Reader r(*g);
+    for (auto& s : slots_) s = r.arr<16>();
+  }
+  ready_.resize(max_ready);
+  if (const auto m = storage_.get("ready")) {
+    Reader r(*m);
+    for (auto& x : ready_) {
+      ReadyMessage y;
+      y.to.type = Place::Type(std::min<uint8_t>(r.u8(), 5));
+      y.to.key = r.arr<32>();
+      y.to.name = r.text(32);
+      y.text = r.text(hopcell::max_text);
+      if (r.ok()) x = y;
+    }
+  }
+  mesh.on_contact = [this](const MeshContact& c, bool is_new) {
+    if (is_new) contact_frame(0x8A, c);
+    else { Bytes b{0x80}; add(b, c.key); frame(b); }
+  };
+  mesh.on_text = [this](const MeshContact& c, uint32_t stamp, const std::string& text, Mesh::Heard h) {
+    print_("[MeshCore] " + printable(c.name) + ": " + printable(text));
+    if (on_signal) on_signal(Signal::message, 0);
+    text_for_app(c.key, stamp, text, h);
+  };
+  mesh.on_channel = [this](size_t i, uint32_t stamp, const std::string& text, Mesh::Heard h) {
+    print_("[MeshCore " + printable(mesh.channel(i).name) + "] " + printable(text));
+    if (on_signal) on_signal(Signal::message, 0);
+    channel_for_app(uint8_t(i), stamp, text, h);
+  };
+  mesh.on_ack = [this](uint32_t ack) {
+    const auto e = std::find_if(expected_.begin(), expected_.end(), [&](const Expected& x) { return x.ack == ack; });
+    if (e == expected_.end()) return;
+    Bytes b{0x82};
+    le32(b, ack);
+    le32(b, (seconds_ - e->since) * 1000);
+    expected_.erase(e);
+    print_("Delivered over MeshCore.");
+    frame(b);
+  };
+  node_.on_mesh = [this](const Bytes& b) { mesh.receive(b); };
+  node_.on_app_update = [this](const Bytes& b) {
+    Bytes f{0xCA};
+    f.insert(f.end(), b.begin(), b.end());
+    frame(f);
+  };
+  node_.on_person = [this](const Id& id) {
+    if (!met_.count(id)) met_[id] = node_.now();
+    const auto p = node_.people().find(id);
+    if (p == node_.people().end()) return;
+    Bytes b{0x80};
+    add(b, p->second.pass.key);
+    frame(b);
+  };
+  node_.on_progress = [this](const MessageId& id, Progress p) {
+    if (on_signal && (p == Progress::sent || p == Progress::held)) on_signal(Signal::sent, 0);
+    if (on_signal && p == Progress::failed) on_signal(Signal::failed, 0);
+    Bytes b{0xD4};
+    add(b, id);
+    b.push_back(uint8_t(p));
+    if (hopcell_app_) frame(b);
+    if (p != Progress::delivered) return;
+    const auto e = std::find_if(expected_.begin(), expected_.end(), [&](const Expected& x) { return x.id == id; });
+    if (e == expected_.end()) return;
+    Bytes c{0x82};
+    le32(c, e->ack);
+    le32(c, (seconds_ - e->since) * 1000);
+    expected_.erase(e);
+    frame(c);
+  };
+  node_.on_incoming = [this](const Incoming& i) {
+    if (on_sound && (i.kind == Kind::voice || i.kind == Kind::live)) on_sound(i);
+    if (on_signal && i.kind != Kind::live) on_signal(i.emergency ? Signal::emergency : Signal::message, 0);
+    if (i.kind == Kind::text) {
+      const std::string say = (i.emergency ? "*** " : "") + i.text;
+      if (i.where.empty()) text_for_app(i.from.key, i.sent, say, {});
+      else {
+        const int slot = i.to == to_everyone ? public_channel : slot_of(i.to);
+        if (slot >= 0) channel_for_app(uint8_t(slot), i.sent, i.from.name + ": " + say, {});
+      }
+    } else if (hopcell_app_) {
+      voice_for_app(i);
+    } else if (i.kind == Kind::voice) {
+      // An ordinary MeshCore app can't play it, but should say that it came.
+      text_for_app(i.from.key, i.sent, "Voice message, " + std::to_string(i.seconds) + " seconds. Use the HopCell app to hear it.", {});
+    }
+  };
+}
+
+void Handset::tick(uint32_t seconds) {
+  seconds_ = seconds;
+  mesh.tick(seconds);
+  while (!expected_.empty() && seconds_ - expected_.front().since > 24 * 3600) expected_.pop_front();
+  if (hopcell_app_ && seconds_ - last_status_ >= 5) status_for_app();
+}
+
+// --- Ready-made messages and buttons ---
+
+std::optional<Place> Handset::find(const std::string& name) {
+  std::vector<Place> found;
+  if (same_name(name, "public")) return Place{Place::everyone, {}, "Public"};
+  for (const auto& p : node_.people()) if (same_name(p.second.pass.name, name)) found.push_back({Place::person, p.second.pass.key, p.second.pass.name});
+  for (const auto& g : node_.groups()) if (same_name(g.name, name)) found.push_back({Place::group, wide(g.id()), g.name});
+  if (found.empty()) {
+    const bool marked = name.size() > 5 && same_name(name.substr(0, 5), "mesh ");  // "mesh Public"
+    const std::string n = marked ? name.substr(5) : name;
+    for (size_t i = 0; i < Mesh::max_channels; i++) {
+      const auto& c = mesh.channel(i);
+      if (!c.name.empty() && same_name(c.name, n)) found.push_back({Place::mesh_channel, wide(c.secret), c.name});
+    }
+    for (const auto& c : mesh.contacts()) if (same_name(c.name, n)) found.push_back({Place::mesh_person, c.key, c.name});
+  }
+  if (found.size() == 1) return found[0];
+  print_(found.empty() ? "Nobody and no channel has that name." : "More than one has that name.");
+  return std::nullopt;
+}
+
+void Handset::save_ready() {
+  Writer w;
+  for (const auto& m : ready_) {
+    w.u8(m.to.type);
+    w.arr(m.to.key);
+    w.text(m.to.name.substr(0, 32));
+    w.text(m.text);
+  }
+  storage_.put("ready", w.out);
+}
+
+bool Handset::send_to(const Place& to, const std::string& text) {
+  switch (to.type) {
+    case Place::everyone: return node_.send_text(to_everyone, text).has_value();
+    case Place::person: return node_.send_text(permanent_id(to.key), text).has_value();
+    case Place::group: return node_.send_text(narrow(to.key), text).has_value();
+    case Place::mesh_person: {
+      const auto s = mesh.send_text(to.key, text, node_.now());
+      if (s) expected_.push_back({s->ack, {}, seconds_});
+      return s.has_value();
+    }
+    case Place::mesh_channel:
+      for (size_t i = 0; i < Mesh::max_channels; i++)
+        if (!mesh.channel(i).name.empty() && wide(mesh.channel(i).secret) == to.key) return mesh.send_channel(i, node_.name(), text, node_.now());
+      return false;
+    default: return false;
+  }
+}
+
+void Handset::turned_to(size_t position) {
+  if (position >= max_ready || position == selected_) return;
+  selected_ = position;
+  if (on_signal) on_signal(Signal::selected, int(position) + 1);
+}
+
+void Handset::turned_by(int steps) {
+  // Goes round the messages that have something in them.
+  for (int n = std::abs(steps); n > 0; n--)
+    for (size_t i = 0; i < max_ready; i++) {
+      selected_ = (selected_ + (steps > 0 ? 1 : max_ready - 1)) % max_ready;
+      if (ready_[selected_].to.type != Place::none) break;
+    }
+  if (on_signal) on_signal(Signal::selected, int(selected_) + 1);
+}
+
+void Handset::send_selected() {
+  const auto& m = ready_[selected_];
+  const bool good = m.to.type != Place::none && send_to(m.to, m.text);
+  print_(good ? "Message " + std::to_string(selected_ + 1) + " is going to " + printable(m.to.name) + "." : "Message " + std::to_string(selected_ + 1) + " was not sent.");
+  if (!good && on_signal) on_signal(Signal::failed, 0);
+}
+
+void Handset::contact_closed() {
+  const Device* d = devices.get("contact");
+  if (!d || d->option < 1 || d->option > int(max_ready)) return;
+  const auto& m = ready_[size_t(d->option) - 1];
+  if (m.to.type != Place::none) send_to(m.to, m.text);
+}
+
+static std::string degrees(int32_t v) {
+  char b[24];
+  std::snprintf(b, sizeof b, "%s%d.%05d", v < 0 ? "-" : "", int(std::abs(v) / 1000000), int(std::abs(v) % 1000000 / 10));
+  return b;
+}
+
+void Handset::emergency_held() {
+  command("emergency " + (lat_ || lon_ ? degrees(lat_) + ", " + degrees(lon_) : ""));
+  if (on_signal) on_signal(Signal::sent, 0);
+}
+
+// --- Commands ---
+
+void Handset::command(const std::string& line) {
+  std::string rest = line;
+  const std::string word = first_word(rest);
+  if (word == "device" || word == "devices") {
+    if (rest.empty()) {
+      print_("Connected devices:");
+      for (const auto& d : devices.all()) print_("  " + devices.line(d.second));
+      std::string names;
+      for (size_t i = 0; i < device_type_count; i++) names += std::string(names.empty() ? "" : ", ") + device_types[i].name;
+      print_("Use: device <name> <pins>, or device <name> off. Names: " + names);
+      return;
+    }
+    const std::string wrong = devices.set(rest);
+    if (!wrong.empty()) { print_(wrong); return; }
+    storage_.put("devices", devices.save());
+    print_("Saved.");
+    if (on_devices) on_devices();
+  } else if (word == "message" || word == "messages") {
+    const std::string n = first_word(rest);
+    if (n.empty()) {
+      for (size_t i = 0; i < max_ready; i++)
+        if (ready_[i].to.type != Place::none) print_("  " + std::to_string(i + 1) + "  " + printable(ready_[i].to.name) + ": " + printable(ready_[i].text) + (i == selected_ ? "  (selected)" : ""));
+      print_("Use: message <1-16> <person, group or channel>: <text>, message <number> off, message <number> send");
+      return;
+    }
+    const auto i = number(n);
+    if (!i || *i < 1 || *i > max_ready) { print_("Messages are numbered 1 to 16."); return; }
+    if (rest == "off") { ready_[*i - 1] = {}; save_ready(); print_("Message removed."); return; }
+    if (rest == "send") { selected_ = *i - 1; send_selected(); return; }
+    const size_t colon = rest.find(':'), start = colon == std::string::npos ? colon : rest.find_first_not_of(' ', colon + 1);
+    if (start == std::string::npos) { print_("Use: message " + n + " <person, group or channel>: <text>"); return; }
+    const std::string text = rest.substr(start);
+    if (text.size() > hopcell::max_text) { print_("A message is 1 to 133 characters."); return; }
+    const auto to = find(rest.substr(0, colon));
+    if (!to) return;
+    ready_[*i - 1] = {*to, text};
+    save_ready();
+    print_("Message " + n + " saved for " + printable(to->name) + ".");
+  } else if (word == "lora") {
+    LoraSettings s = lora;
+    if (!rest.empty()) {
+      uint32_t v[5];
+      bool good = true;
+      for (auto& x : v) { const auto a = number(first_word(rest)); good = good && a; x = a.value_or(0); }
+      if (!good || v[2] > 12 || v[3] > 8 || v[4] > 22) { print_("Use: lora <kHz> <bandwidth in Hz> <spreading> <coding> <dBm>"); return; }
+      s = {v[0], v[1], uint8_t(v[2]), uint8_t(v[3]), uint8_t(v[4])};
+      if (!s.allowed()) { print_("Those settings are not allowed in Canada. Use 902 to 928 MHz."); return; }
+      lora = s;
+      storage_.put("lora", s.encode());
+      if (on_lora) on_lora(s);
+    }
+    print_("LoRa: " + std::to_string(s.khz) + " kHz, " + std::to_string(s.bandwidth_hz) + " Hz, spreading " + std::to_string(s.spreading) + ", coding " + std::to_string(s.coding) + ", " + std::to_string(s.power_dbm) + " dBm");
+  } else if (word == "pin") {
+    const auto p = number(rest);
+    if (p && *p >= 100000 && *p <= 999999) {
+      pin_code = *p;
+      Bytes b;
+      le32(b, pin_code);
+      storage_.put("pin", b);
+      print_("Saved. Restart to use it.");
+    } else {
+      // Typed in the app this would be pointless; over USB it is how people find it.
+      print_("Bluetooth pairing code: " + std::to_string(pin_code) + ". To change it: pin <6 digits>");
+    }
+  } else if (word == "sensors") {
+    print_(readings_.empty() ? "No sensors." : readings_);
+  } else {
+    node_.command(line);
+  }
+}
+
+void Handset::on_print(const std::string& line) {
+  if (!app_ || !hopcell_app_) return;
+  Bytes b{0xD1};
+  add(b, line.substr(0, max_frame - 1));
+  frame(b);
+}
+
+// --- The app ---
+
+void Handset::app_connected(bool yes) {
+  app_ = yes;
+  hopcell_app_ = false;
+  upload_ = {};
+  sounds_.clear();
+}
+
+void Handset::message_for_app(const Bytes& b) {
+  if (for_app_.size() >= 128) for_app_.pop_front();
+  for_app_.push_back(b);
+  frame({0x83});
+}
+
+void Handset::text_for_app(const PublicKey& from, uint32_t stamp, const std::string& text, Mesh::Heard h) {
+  Bytes b;
+  if (app_version_ >= 3) b = {16, uint8_t(h.snr), 0, 0};
+  else b = {7};
+  b.insert(b.end(), from.begin(), from.begin() + 6);
+  b.push_back(h.path_len);
+  b.push_back(0);
+  le32(b, stamp);
+  add(b, text.substr(0, max_frame - b.size()));
+  message_for_app(b);
+}
+
+void Handset::channel_for_app(uint8_t index, uint32_t stamp, const std::string& text, Mesh::Heard h) {
+  Bytes b;
+  if (app_version_ >= 3) b = {17, uint8_t(h.snr), 0, 0};
+  else b = {8};
+  b.push_back(index);
+  b.push_back(h.path_len);
+  b.push_back(0);
+  le32(b, stamp);
+  add(b, text.substr(0, max_frame - b.size()));
+  message_for_app(b);
+}
+
+void Handset::voice_for_app(const Incoming& i) {
+  if (i.kind == Kind::live) {
+    // Sent whole: frames are small.
+    Bytes b{0xD5};
+    b.insert(b.end(), i.id.begin(), i.id.end());
+    le16(b, i.number);
+    b.push_back(uint8_t(i.codec));
+    b.push_back(uint8_t(i.from.name.size()));
+    add(b, i.from.name);
+    b.insert(b.end(), i.sound.begin(), i.sound.end());
+    if (b.size() <= max_frame) frame(b);
+    return;
+  }
+  if (i.kind == Kind::emergency) {
+    Bytes b{0xD6, uint8_t(i.news.step), uint8_t(i.news.person == permanent_id(node_.key()))};
+    add(b, i.from.name);
+    frame(b);
+    return;
+  }
+  if (i.kind != Kind::voice) return;
+  Bytes b{0xD2};
+  add(b, i.id);
+  add(b, i.from.key);
+  b.push_back(i.to == to_everyone ? public_channel : i.where.empty() ? 0xFF : uint8_t(slot_of(i.to)));
+  b.push_back(uint8_t(i.codec));
+  b.push_back(i.seconds);
+  b.push_back(i.emergency);
+  le32(b, i.sent);
+  le32(b, uint32_t(i.sound.size()));
+  frame(b);
+  for (size_t at = 0; at < i.sound.size(); at += 150) {
+    Bytes d{0xD3};
+    add(d, i.id);
+    le32(d, uint32_t(at));
+    d.insert(d.end(), i.sound.begin() + long(at), i.sound.begin() + long(std::min(i.sound.size(), at + 150)));
+    frame(d);
+  }
+}
+
+void Handset::contact_frame(uint8_t code, const MeshContact& c) {
+  Bytes b{code};
+  add(b, c.key);
+  b.push_back(c.type);
+  b.push_back(c.flags);
+  b.push_back(c.path_len);
+  for (size_t i = 0; i < 64; i++) b.push_back(i < c.path.size() ? c.path[i] : 0);
+  padded(b, c.name, 32);
+  le32(b, c.advert);
+  le32(b, uint32_t(c.lat));
+  le32(b, uint32_t(c.lon));
+  le32(b, c.changed);
+  frame(b);
+}
+
+// HopCell people and MeshCore contacts in one list. Someone on both has the same key, so they are
+// one contact.
+std::vector<MeshContact> Handset::everyone() {
+  std::vector<MeshContact> all = mesh.contacts();
+  for (const auto& p : node_.people()) {
+    const Pass& who = p.second.pass;
+    const auto known = std::find_if(all.begin(), all.end(), [&](const MeshContact& c) { return c.key == who.key; });
+    if (!met_.count(p.first)) met_[p.first] = node_.now();
+    if (known != all.end()) { known->name = who.name; continue; }
+    MeshContact c;
+    c.key = who.key;
+    c.name = who.name;
+    if (node_.here(p.first)) c.path_len = 0;
+    c.advert = c.changed = met_[p.first];
+    all.push_back(c);
+  }
+  return all;
+}
+
+std::optional<Id> Handset::person_with(const uint8_t* key, size_t n) const {
+  for (const auto& p : node_.people()) if (std::equal(key, key + n, p.second.pass.key.begin())) return p.first;
+  return std::nullopt;
+}
+
+// A group keeps its number in the app, whatever happens to the others.
+int Handset::slot_of(const Id& group) {
+  for (size_t i = 0; i < slots_.size(); i++) if (slots_[i] == group) return int(first_group + i);
+  auto in_use = [&](const Id& id) { return std::any_of(node_.groups().begin(), node_.groups().end(), [&](const Group& g) { return g.id() == id; }); };
+  for (size_t i = 0; i < slots_.size(); i++)
+    if (!in_use(slots_[i])) {
+      slots_[i] = group;
+      Writer w;
+      for (const auto& s : slots_) w.arr(s);
+      storage_.put("slots", w.out);
+      return int(first_group + i);
+    }
+  return -1;
+}
+
+void Handset::sent(uint32_t ack, bool flood, uint32_t wait_ms) {
+  Bytes b{6, uint8_t(flood)};
+  le32(b, ack);
+  le32(b, wait_ms);
+  frame(b);
+}
+
+void Handset::send_app_text(const Bytes& f) {
+  const uint8_t attempt = f[2];
+  const uint32_t stamp = le32(&f[3]);
+  const uint8_t* key = &f[7];
+  const std::string text = text_from(f, 13);
+  if (f[1] != 0) { error(1); return; }
+  const auto person = person_with(key, 6);
+  const MeshContact* contact = mesh.find(key, 6);
+  if (!person && !contact) { error(2); return; }
+  // HopCell first. MeshCore if that person is only there, or if there is no tower but LoRa works.
+  if (person && (node_.connected() || !contact || !lora_send)) {
+    // The app tries again by itself, but HopCell already keeps trying. Don't send it twice.
+    Bytes same(f.begin() + 3, f.end());
+    const auto r = std::find_if(repeats_.begin(), repeats_.end(), [&](const Repeat& x) { return x.key == same; });
+    if (r != repeats_.end()) { sent(r->ack, false, 60000); return; }
+    const auto id = node_.send_text(*person, text);
+    if (!id) { error(text.size() > hopcell::max_text ? 6 : 3); return; }
+    const uint32_t ack = le32(id->data()) | 1;
+    repeats_.push_back({same, ack});
+    if (repeats_.size() > 16) repeats_.pop_front();
+    expected_.push_back({ack, *id, seconds_});
+    sent(ack, false, 60000);
+    return;
+  }
+  const auto s = mesh.send_text(contact->key, text, stamp, attempt);
+  if (!s) { error(6); return; }
+  expected_.push_back({s->ack, {}, seconds_});
+  sent(s->ack, s->flood, s->flood ? 30000 : 15000);
+}
+
+void Handset::from_app(const Bytes& f) {
+  if (f.empty() || f.size() > 512) return;
+  const size_t n = f.size();
+  if (f[0] >= 0xC0) { hopcell_command(f); return; }
+  switch (f[0]) {
+    case 22: {  // about this radio
+      if (n < 2) return error(6);
+      app_version_ = f[1];
+      Bytes b{13, 9, uint8_t(std::min<size_t>(255, (Mesh::max_contacts + RadioNode::max_people) / 2)), channel_count};
+      le32(b, 0);  // the pairing code stays private
+      padded(b, "HopCell", 12);
+      padded(b, "HopCell radio", 40);
+      padded(b, "v" + std::to_string(node_.updater().version()), 20);
+      b.push_back(0);
+      return frame(b);
+    }
+    case 1: {  // the app has started
+      if (n < 8) return error(6);
+      Bytes b{5, 1, lora.power_dbm, 22};
+      add(b, node_.key());
+      le32(b, uint32_t(lat_));
+      le32(b, uint32_t(lon_));
+      b.insert(b.end(), {0, 0, 0, 0});
+      le32(b, lora.khz);
+      le32(b, lora.bandwidth_hz);
+      b.push_back(lora.spreading);
+      b.push_back(lora.coding);
+      add(b, node_.name());
+      return frame(b);
+    }
+    case 2: return n >= 14 ? send_app_text(f) : error(6);
+    case 3: {  // to a channel
+      if (n < 8 || f[1]) return error(6);
+      const uint8_t c = f[2];
+      const std::string text = text_from(f, 7);
+      if (c < Mesh::max_channels) return mesh.send_channel(c, node_.name(), text, le32(&f[3])) ? ok() : error(2);
+      const Id to = c == public_channel ? to_everyone : c < channel_count ? slots_[c - first_group] : Id{};
+      if (c != public_channel && to == Id{}) return error(2);
+      return node_.send_text(to, text) ? ok() : error(text.size() > hopcell::max_text ? 6 : 4);
+    }
+    case 4: {  // contacts, or those changed since a time
+      const uint32_t since = n >= 5 ? le32(&f[1]) : 0;
+      const auto all = everyone();
+      Bytes b{2};
+      le32(b, uint32_t(all.size()));
+      frame(b);
+      uint32_t last = 0;
+      for (const auto& c : all) {
+        last = std::max(last, c.changed);
+        if (c.changed > since || !since) contact_frame(3, c);
+      }
+      Bytes e{4};
+      le32(e, last);
+      return frame(e);
+    }
+    case 5: { Bytes b{9}; le32(b, node_.now()); return frame(b); }
+    case 6: {
+      if (n < 5) return error(6);
+      const uint32_t t = le32(&f[1]);
+      if (t + 5 < node_.now()) return error(6);
+      node_.command("time " + std::to_string(t));
+      return ok();
+    }
+    case 7: {
+      const Bytes a = mesh.advert(node_.name(), n >= 2 && f[1] == 1, lat_, lon_);
+      if (!lora_send || !lora_send(a)) node_.send_mesh(a);
+      return ok();
+    }
+    case 8: node_.command("name " + text_from(f, 1).substr(0, 24)); return ok();
+    case 9: {  // add or change a contact
+      if (n < 136) return error(6);
+      MeshContact c;
+      std::copy(f.begin() + 1, f.begin() + 33, c.key.begin());
+      if (person_with(c.key.data(), 32) && !mesh.find(c.key.data(), 32)) return ok();  // comes from the tower
+      c.type = f[33];
+      c.flags = f[34];
+      c.path_len = f[35];
+      const size_t len = c.path_len == MeshContact::no_path ? 0 : size_t(c.path_len & 63) * size_t((c.path_len >> 6) + 1);
+      if (len > 64) return error(6);
+      c.path.assign(f.begin() + 36, f.begin() + 36 + long(len));
+      c.name = until_zero(f, 100, 31);
+      c.advert = le32(&f[132]);
+      if (n >= 144) { c.lat = int32_t(le32(&f[136])); c.lon = int32_t(le32(&f[140])); }
+      c.changed = n >= 148 ? le32(&f[144]) : node_.now();
+      return mesh.put(c) ? ok() : error(3);
+    }
+    case 10: {  // the next message
+      if (for_app_.empty()) return frame({10});
+      const Bytes b = for_app_.front();
+      for_app_.pop_front();
+      return frame(b);
+    }
+    case 11: {  // LoRa settings
+      if (n < 11) return error(6);
+      LoraSettings s{le32(&f[1]), le32(&f[5]), f[9], f[10], lora.power_dbm};
+      if (!s.allowed()) return error(6);
+      lora = s;
+      storage_.put("lora", s.encode());
+      if (on_lora) on_lora(s);
+      return ok();
+    }
+    case 12: {
+      if (n < 2 || f[1] > 22) return error(6);
+      lora.power_dbm = f[1];
+      storage_.put("lora", lora.encode());
+      if (on_lora) on_lora(lora);
+      return ok();
+    }
+    case 13: case 15: case 30: {  // forget the path, remove, or show one contact
+      if (n < 33) return error(6);
+      if (f[0] == 30) {
+        for (const auto& c : everyone()) if (std::equal(c.key.begin(), c.key.end(), f.begin() + 1)) return contact_frame(3, c);
+        return error(2);
+      }
+      MeshContact* c = mesh.find(&f[1], 32);
+      if (!c) return person_with(&f[1], 32) ? ok() : error(2);
+      if (f[0] == 15) { const PublicKey k = c->key; mesh.remove(k); return ok(); }
+      c->path_len = MeshContact::no_path;
+      c->path.clear();
+      mesh.changed();
+      return ok();
+    }
+    case 14: {
+      if (n < 9) return error(6);
+      const int32_t lat = int32_t(le32(&f[1])), lon = int32_t(le32(&f[5]));
+      if (std::abs(int64_t(lat)) > 90000000 || std::abs(int64_t(lon)) > 180000000) return error(6);
+      set_place(lat, lon);
+      return ok();
+    }
+    case 17: {  // this radio's contact card
+      if (n >= 33) return error(1);
+      Bytes b{11};
+      const Bytes a = mesh.advert(node_.name(), true, lat_, lon_);
+      b.insert(b.end(), a.begin(), a.end());
+      return frame(b);
+    }
+    case 18: return mesh.learn(Bytes(f.begin() + 1, f.end())) ? ok() : error(6);
+    case 19: if (on_restart) on_restart("The app asked."); return;
+    case 20: {
+      Bytes b{12};
+      le16(b, uint32_t(millivolts_));
+      le32(b, 0);
+      le32(b, 0);
+      return frame(b);
+    }
+    case 31: {  // a channel
+      if (n < 2 || f[1] >= channel_count) return error(2);
+      Bytes b{18, f[1]};
+      if (f[1] < Mesh::max_channels) {
+        padded(b, mesh.channel(f[1]).name, 32);
+        add(b, mesh.channel(f[1]).secret);
+      } else {
+        for (const auto& g : node_.groups()) slot_of(g.id());
+        std::string name = f[1] == public_channel ? "Winternet Public" : "";
+        Id shown{};
+        if (f[1] == public_channel) shown.fill(0x57);
+        for (const auto& g : node_.groups())
+          if (f[1] >= first_group && g.id() == slots_[f[1] - first_group]) { name = g.name; shown = g.id(); }
+        padded(b, name, 32);
+        add(b, shown);  // not the group's key: that never leaves the radio this way
+      }
+      return frame(b);
+    }
+    case 32: {
+      if (n < 50) return error(6);
+      const std::string name = until_zero(f, 2, 31);
+      if (f[1] < Mesh::max_channels) {
+        MeshChannel c{name, {}};
+        if (!name.empty()) std::copy(f.begin() + 34, f.begin() + 50, c.secret.begin());
+        return mesh.set_channel(f[1], c) ? ok() : error(2);
+      }
+      if (f[1] >= first_group && f[1] < channel_count && name.empty()) return node_.leave_group(slots_[f[1] - first_group]) ? ok() : error(2);
+      return error(3);
+    }
+    case 38: case 58: return ok();  // settings that make no difference here
+    case 40: return frame({21});
+    case 59: return frame({25, 0, 0});
+    default: return error(1);
+  }
+}
+
+// --- HopCell's own commands ---
+
+void Handset::status_for_app() {
+  last_status_ = seconds_;
+  Bytes b{0xD0, 1};
+  b.push_back(uint8_t((node_.connected() ? 1 : 0) | (node_.may_transmit() ? 2 : 0) | (node_.owner() ? 4 : 0) | (node_.level() != Level::none ? 8 : 0) |
+                      (lora_send ? 16 : 0) | (node_.updater().ready() ? 32 : 0) | (node_.updater().automatic() ? 64 : 0) | (node_.updater().available() ? 128 : 0)));
+  b.push_back(uint8_t(node_.level()));
+  b.push_back(uint8_t(node_.updater().percent()));
+  le32(b, node_.updater().version());
+  le16(b, uint32_t(millivolts_));
+  b.push_back(uint8_t(selected_));
+  add(b, node_.tower_name().substr(0, 32));
+  b.push_back(0);
+  add(b, readings_.substr(0, max_frame - b.size()));
+  frame(b);
+}
+
+void Handset::hopcell_command(const Bytes& f) {
+  const size_t n = f.size();
+  auto done = [this](uint8_t what, bool good) { frame({0xDF, what, uint8_t(good)}); };
+  switch (f[0]) {
+    case 0xC0:  // the HopCell app says hello
+      hopcell_app_ = true;
+      return status_for_app();
+    case 0xC1: command(text_from(f, 1)); return done(0xC1, true);
+    case 0xC2: {  // start of a recording: token 8, place 1 + key 32, codec, seconds, range, emergency, size 3
+      if (n != 49) return done(0xC2, false);
+      Upload u;
+      std::copy(f.begin() + 1, f.begin() + 9, u.token.begin());
+      if (f[9] == 0xFF) {
+        const auto p = person_with(&f[10], 32);
+        if (!p) return done(0xC2, false);
+        u.to = *p;
+      } else if (f[9] >= first_group && f[9] < channel_count) {
+        u.to = slots_[f[9] - first_group];
+        if (u.to == Id{}) return done(0xC2, false);
+      } else if (f[9] != public_channel) {
+        return done(0xC2, false);  // there is no voice on MeshCore
+      }
+      u.codec = f[42];
+      u.seconds = f[43];
+      u.range = f[44];
+      u.emergency = f[45] != 0;
+      u.size = le16(&f[46]) | uint32_t(f[48]) << 16;
+      if (u.codec != uint8_t(Codec::opus) || u.seconds < 1 || u.seconds > 30 || u.range > 2 || !u.size || u.size > VoicePiece::max_data * VoicePiece::max_pieces)
+        return done(0xC2, false);
+      upload_ = u;
+      return done(0xC2, true);
+    }
+    case 0xC3: {  // the next part: offset 4, then sound
+      if (n < 6 || le32(&f[1]) != upload_.sound.size() || upload_.sound.size() + n - 5 > upload_.size) return done(0xC3, false);
+      upload_.sound.insert(upload_.sound.end(), f.begin() + 5, f.end());
+      if (upload_.sound.size() < upload_.size) return;
+      const auto id = node_.send_voice(upload_.to, Codec(upload_.codec), upload_.seconds, upload_.sound, Range(upload_.range), upload_.emergency);
+      Bytes b{0xD7};
+      add(b, upload_.token);
+      add(b, id.value_or(MessageId{}));  // zeros: not sent
+      upload_ = {};
+      return frame(b);
+    }
+    case 0xC5: {  // live voice: talk 8, number 2, then sound
+      if (n < 12) return;
+      MessageId talk;
+      std::copy(f.begin() + 1, f.begin() + 9, talk.begin());
+      node_.send_live(to_everyone, talk, uint16_t(le16(&f[9])), Codec::opus, Bytes(f.begin() + 11, f.end()));
+      return;
+    }
+    case 0xC6: {  // played: recording 8, sender's key 32
+      if (n != 41) return;
+      MessageId id;
+      std::copy(f.begin() + 1, f.begin() + 9, id.begin());
+      if (const auto p = person_with(&f[9], 32)) node_.played(*p, id);
+      return;
+    }
+    case 0xC7:  // the pins and ready-made messages
+      for (size_t i = 0; i < device_type_count; i++) {
+        const auto& t = device_types[i];
+        const Device* d = devices.get(t.name);
+        std::string s = std::string(t.name) + "|" + t.title + "|";
+        for (size_t p = 0; p < 8 && t.pins[p]; p++) s += (p ? "," : "") + std::string(t.pins[p]);
+        s += std::string("|") + (t.option ? t.option : "") + "|" + (d ? devices.line(*d) : "");
+        Bytes b{0xD8, 0};
+        add(b, s);
+        frame(b);
+      }
+      for (size_t i = 0; i < max_ready; i++) {
+        Bytes b{0xD8, uint8_t(i + 1), uint8_t(ready_[i].to.type)};
+        add(b, ready_[i].to.name);
+        b.push_back(0);
+        add(b, ready_[i].text.substr(0, max_frame - b.size()));
+        frame(b);
+      }
+      {
+        std::string s;
+        for (int p : devices.board().pins) s += (s.empty() ? "" : ",") + std::to_string(p);
+        Bytes b{0xD8, 0xFF};
+        add(b, s);
+        return frame(b);
+      }
+    case 0xC8:  // who is here, and their level
+      for (const auto& p : node_.people()) {
+        Bytes b{0xD9};
+        add(b, p.second.pass.key);
+        b.push_back(node_.here(p.first));
+        b.push_back(uint8_t(p.second.pass.level));
+        frame(b);
+      }
+      return done(0xC8, true);
+    case 0xCA:  // an update from the app: the same steps as between towers
+      if (n >= 2 && f[1] >= uint8_t(Step::offer) && f[1] <= uint8_t(Step::data))
+        node_.updater().receive(node_.owner().value_or(PublicKey{}), "app", Step(f[1]), Bytes(f.begin() + 2, f.end()));
+      return;
+    default: return done(f[0], false);
+  }
+}
+
+// --- A tower's app side ---
+
+void TowerPanel::status() {
+  const Updater& u = tower_.updater();
+  Bytes b{0xD0, 1};
+  b.push_back(uint8_t((tower_.connected() ? 1 : 0) | (tower_.may_transmit() ? 2 : 0) | (tower_.owner() ? 4 : 0) | (tower_.on_mesh_out ? 16 : 0) |
+                      (u.ready() ? 32 : 0) | (u.automatic() ? 64 : 0)));
+  b[2] |= 0x80;  // on a tower this bit is always set and means "this is a tower"; the version below says if an update waits
+  b.push_back(0xFF);  // no level: it isn't a person
+  b.push_back(uint8_t(u.percent()));
+  le32(b, u.version());
+  le16(b, uint32_t(millivolts_));
+  b.push_back(0);
+  add(b, tower_.name());
+  b.push_back(0);
+  add(b, std::to_string(tower_.connected()) + " connected, " + std::to_string(tower_.waiting()) + " messages waiting" + (u.available() ? ", update " + std::to_string(u.available()) + " available" : ""));
+  frame(b);
+}
+
+void TowerPanel::tick(uint32_t seconds) {
+  if (hopcell_app_ && seconds - seconds_ >= 5) { seconds_ = seconds; status(); }
+}
+
+void TowerPanel::on_print(const std::string& line) {
+  if (!hopcell_app_) return;
+  Bytes b{0xD1};
+  add(b, line.substr(0, Handset::max_frame - 1));
+  frame(b);
+}
+
+void TowerPanel::from_app(const Bytes& f) {
+  if (f.empty() || f.size() > 512) return;
+  switch (f[0]) {
+    case 22: {
+      Bytes b{13, 9, 0, 0};
+      le32(b, 0);
+      padded(b, "HopCell", 12);
+      padded(b, "HopCell tower", 40);
+      padded(b, "v" + std::to_string(tower_.updater().version()), 20);
+      b.push_back(0);
+      return frame(b);
+    }
+    case 1: {
+      Bytes b{5, 2, 22, 22};
+      add(b, tower_.key());
+      b.resize(48);
+      const LoraSettings l;
+      le32(b, l.khz);
+      le32(b, l.bandwidth_hz);
+      b.push_back(l.spreading);
+      b.push_back(l.coding);
+      add(b, tower_.name());
+      return frame(b);
+    }
+    case 4: frame({2, 0, 0, 0, 0}); return frame({4, 0, 0, 0, 0});
+    case 5: { Bytes b{9}; le32(b, tower_.now()); return frame(b); }
+    case 6: if (f.size() >= 5) tower_.command("time " + std::to_string(le32(&f[1]))); return frame({0});
+    case 10: return frame({10});
+    case 20: { Bytes b{12}; le16(b, uint32_t(millivolts_)); b.resize(11); return frame(b); }
+    case 0xC0: hopcell_app_ = true; return status();
+    case 0xC1: tower_.command(text_from(f, 1)); return frame({0xDF, 0xC1, 1});
+    case 0xCA:
+      if (f.size() >= 2 && f[1] >= uint8_t(Step::offer) && f[1] <= uint8_t(Step::data))
+        tower_.updater().receive(tower_.owner().value_or(PublicKey{}), "app", Step(f[1]), Bytes(f.begin() + 2, f.end()));
+      return;
+    default: return frame({1, 1});
+  }
+}
+
+}  // namespace hopcell

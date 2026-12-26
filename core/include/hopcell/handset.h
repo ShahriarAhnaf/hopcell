@@ -1,0 +1,128 @@
+// Everything in the radio a person carries, above the HaLow part: ready-made messages, buttons,
+// MeshCore, and the app over Bluetooth. The app side is MeshCore's companion protocol, so
+// MeshCore's own apps work too. Commands from 0xC0 up are HopCell's additions.
+#pragma once
+#include "hopcell/devices.h"
+#include "hopcell/lora.h"
+#include "hopcell/mesh.h"
+
+namespace hopcell {
+
+enum class Signal : uint8_t { message, sent, failed, emergency, selected };
+
+// Where a ready-made message goes.
+struct Place {
+  enum Type : uint8_t { none = 0, everyone = 1, person = 2, group = 3, mesh_person = 4, mesh_channel = 5 };
+  Type type = none;
+  Arr<32> key{};     // a person's key, a group's ID in the first 16 bytes, or a MeshCore channel's key
+  std::string name;  // to show
+};
+struct ReadyMessage { Place to; std::string text; };
+
+class Handset {
+ public:
+  static constexpr size_t max_ready = 16;
+  static constexpr size_t max_frame = 172;  // the same as MeshCore
+  static constexpr uint8_t public_channel = Mesh::max_channels, first_group = public_channel + 1;
+  static constexpr uint8_t channel_count = first_group + RadioNode::max_groups;
+
+  Handset(Storage& s, RadioNode& node, const Board& board, Print print);
+  void start();
+  void tick(uint32_t seconds);
+  void command(const std::string& line);     // from USB or the app
+  void on_print(const std::string& line);    // the node's own output, to copy to the app
+
+  // The app. One call for each Bluetooth write, and one frame for each notification.
+  std::function<void(const Bytes&)> to_app;
+  void app_connected(bool yes);
+  void from_app(const Bytes& frame);
+
+  // Buttons. The firmware calls these after removing contact bounce.
+  void turned_to(size_t position);           // rotary switch, from 0
+  void turned_by(int steps);                 // knob
+  void send_selected();
+  void emergency_held();                     // after 3 seconds
+  void contact_closed();
+  size_t selected() const { return selected_; }
+  void set_place(int32_t lat, int32_t lon) { lat_ = lat; lon_ = lon; }  // from GPS
+  void set_battery(int millivolts) { millivolts_ = millivolts; }
+  void set_readings(const std::string& text) { readings_ = text; }
+
+  std::function<void(Signal, int)> on_signal;
+  std::function<void(const Incoming&)> on_sound;       // for a speaker on the radio itself
+  std::function<void()> on_devices;                    // the pins were changed
+  std::function<void(const std::string&)> on_restart;  // the app asked for a restart
+  Devices devices;
+  LoraSettings lora;
+  std::function<void(const LoraSettings&)> on_lora;
+  std::function<bool(const Bytes&)> lora_send;         // the radio's own LoRa, if it has one
+  Mesh mesh;
+  uint32_t pin_code = 0;                               // Bluetooth pairing code
+
+  // False if there is nowhere to send it now.
+  bool send_to(const Place& to, const std::string& text);
+  const std::vector<ReadyMessage>& ready() const { return ready_; }
+
+ private:
+  struct Expected { uint32_t ack; MessageId id; uint32_t since; };
+  struct Repeat { Bytes key; uint32_t ack; };
+  struct Upload { MessageId token{}; Id to{}; uint8_t codec = 1, seconds = 0, range = 0; bool emergency = false; uint32_t size = 0; Bytes sound; };
+
+  std::optional<Place> find(const std::string& name);
+  void save_ready();
+  void frame(const Bytes& b) { if (to_app && app_) to_app(b); }
+  void ok() { frame({0}); }
+  void error(uint8_t code) { frame({1, code}); }
+  void message_for_app(const Bytes& b);
+  void text_for_app(const PublicKey& from, uint32_t stamp, const std::string& text, Mesh::Heard heard);
+  void channel_for_app(uint8_t index, uint32_t stamp, const std::string& text, Mesh::Heard heard);
+  void voice_for_app(const Incoming& i);
+  void contact_frame(uint8_t code, const MeshContact& c);
+  std::vector<MeshContact> everyone();
+  std::optional<Id> person_with(const uint8_t* key, size_t n) const;
+  int slot_of(const Id& group);
+  void send_app_text(const Bytes& f);
+  void hopcell_command(const Bytes& f);
+  void status_for_app();
+  void sent(uint32_t ack, bool flood, uint32_t wait_ms);
+
+  Storage& storage_;
+  RadioNode& node_;
+  Print print_;
+  std::vector<ReadyMessage> ready_;
+  size_t selected_ = 0;
+  std::array<Id, RadioNode::max_groups> slots_{};
+  std::map<Id, uint32_t> met_;
+  std::deque<Bytes> for_app_, sounds_;
+  std::deque<Expected> expected_;
+  std::deque<Repeat> repeats_;
+  Upload upload_;
+  bool app_ = false, hopcell_app_ = false, from_app_ = false;
+  uint8_t app_version_ = 0;
+  uint32_t seconds_ = 0, last_status_ = 0;
+  int32_t lat_ = 0, lon_ = 0;
+  int millivolts_ = 0;
+  std::string readings_;
+};
+
+// The app's side of a tower: commands, status and updates. A tower has no messages of its own.
+class TowerPanel {
+ public:
+  explicit TowerPanel(TowerNode& t) : tower_(t) {}
+  std::function<void(const Bytes&)> to_app;
+  void app_connected(bool yes) { app_ = yes; hopcell_app_ = false; }
+  void from_app(const Bytes& frame);
+  void on_print(const std::string& line);
+  void tick(uint32_t seconds);
+  void set_battery(int millivolts) { millivolts_ = millivolts; }
+
+ private:
+  void frame(const Bytes& b) { if (to_app && app_) to_app(b); }
+  void status();
+  TowerNode& tower_;
+  bool app_ = false, hopcell_app_ = false;
+  uint32_t seconds_ = 0;
+  int millivolts_ = 0;
+};
+
+}  // namespace hopcell

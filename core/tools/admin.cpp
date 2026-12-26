@@ -4,6 +4,7 @@
 //   hopcell_admin tower  <file> <signing key> <hardware ID> <name>
 //   hopcell_admin key    <file> <signing key> <tag> <level> <name>
 //   hopcell_admin notice <file> remove|ban|unban|revoke|restore <signing key> <tag> [reason]
+//   hopcell_admin update <file> <program.bin> <version> <new file.hop>
 //
 // The file holds the owner's secret key. Anyone who has it owns the network. Keep it offline, and
 // keep a copy somewhere safe: it can't be replaced.
@@ -44,7 +45,7 @@ static bool load(const std::string& path, Network& n) {
 int main(int argc, char** argv) {
   if (!crypto_init()) return fail("Cryptography failed to start.");
   const std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.size() < 2) return fail("Use: hopcell_admin new|tower|key|notice <file> ...");
+  if (a.size() < 2) return fail("Use: hopcell_admin new|tower|key|notice|update <file> ...");
   const Time now = Time(std::time(nullptr));
 
   if (a[0] == "new") {
@@ -84,6 +85,21 @@ int main(int argc, char** argv) {
     const auto c = issue(n.owner, key, tag, Grant{Role::client, Level(level), a[5], 0, 365}, now);
     if (!c) return fail("Not made. A name is 1 to 24 characters.");
     std::cout << "approve " << to_hex(c->encode()) << "\n";
+    return 0;
+  }
+  if (a[0] == "update" && a.size() == 5) {
+    const long version = std::strtol(a[3].c_str(), nullptr, 10);
+    std::ifstream in(a[2], std::ios::binary);
+    const Bytes program((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (program.empty() || version <= 0) return fail("The program can't be read, or the version is wrong.");
+    if (std::filesystem::exists(a[4])) return fail("That file already exists. Nothing was changed.");
+    const Bytes head = Release::make(n.owner.key, uint32_t(version), program).encode();
+    std::ofstream out(a[4], std::ios::binary);
+    out.write(reinterpret_cast<const char*>(head.data()), std::streamsize(head.size()));
+    out.write(reinterpret_cast<const char*>(program.data()), std::streamsize(program.size()));
+    out.close();
+    if (!out) return fail("Could not write the file.");
+    std::cout << "Send " << a[4] << " to one radio with the app. It spreads from there.\n";
     return 0;
   }
   if (a[0] == "notice" && (a.size() == 5 || a.size() == 6)) {

@@ -1,4 +1,5 @@
-// Thin wrapper over libsodium. No cryptography is implemented in HopCell itself.
+// Thin wrapper over libsodium. HopCell messages use nothing else. (MeshCore needs AES-128, which
+// libsodium does not have. That is in mesh.cpp, and only MeshCore packets use it.)
 #pragma once
 #include <optional>
 #include "hopcell/bytes.h"
@@ -28,6 +29,7 @@ Signature sign(const SigningKey& key, const char* domain, const Bytes& body);
 bool verify(const PublicKey& key, const char* domain, const Bytes& body, const Signature& sig);
 
 Arr<32> hash(const char* domain, const Bytes& data);
+Arr<32> sha256(const Bytes& data);
 Arr<32> keyed_hash(const Arr<32>& key, const char* domain, const Bytes& data);
 std::optional<Arr<32>> shared_secret(const ExchangeKey& mine, const PublicKey& theirs);
 
