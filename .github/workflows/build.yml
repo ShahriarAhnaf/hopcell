@@ -48,3 +48,70 @@ jobs:
         with:
           name: firmware
           path: firmware/halow/out/
+  app:
+    runs-on: ubuntu-latest
+    env:
+      MESHCORE_OPEN: 57c07f5c3ea315882a41f05419d0b6f121810cff
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hopcell
+      - uses: actions/checkout@v4
+        with:
+          repository: zjs81/meshcore-open
+          ref: ${{ env.MESHCORE_OPEN }}
+          path: app
+      - run: python3 hopcell/app/apply.py app
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.9"
+          cache: true
+      - run: flutter pub get
+        working-directory: app
+      - run: dart analyze lib/hopcell lib/main.dart lib/widgets/quick_switch_bar.dart lib/screens/settings_screen.dart lib/screens/connect_screen.dart
+        working-directory: app
+      # With no signing key set, the app is signed with a throwaway one. It installs, but a later
+      # version can't replace it: people must uninstall first.
+      - name: Use the signing key, if there is one
+        env:
+          KEYSTORE: ${{ secrets.APP_KEYSTORE }}
+          PASSWORD: ${{ secrets.APP_KEYSTORE_PASSWORD }}
+        if: env.KEYSTORE != ''
+        run: |
+          echo "$KEYSTORE" | base64 -d > app/android/app/release.keystore
+          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=hopcell\nkeyPassword=%s\n' "$PASSWORD" "$PASSWORD" > app/android/key.properties
+      - run: flutter build apk --release --no-pub --build-name="$(cat ../hopcell/app/version.txt)" --build-number="${{ github.run_number }}"
+        working-directory: app
+      - run: cp app/build/app/outputs/flutter-apk/app-release.apk hopcell.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app
+          path: hopcell.apk
+  admin:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libsodium-dev
+          cmake -S core -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake --build build --parallel --target hopcell_admin
+          mkdir out && cp build/hopcell_admin out/hopcell_admin-linux-x64
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vcpkg install libsodium:x64-windows-static
+          cmake -S core -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build --config Release --target hopcell_admin
+          mkdir out && cp build/Release/hopcell_admin.exe out/hopcell_admin-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: admin-${{ runner.os }}
+          path: out/
