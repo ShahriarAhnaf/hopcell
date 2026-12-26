@@ -522,6 +522,7 @@ bool RadioNode::on_message(const Envelope& e) {
       } else {
         print_(n->step == EmergencyStep::open ? "*** EMERGENCY opened by " + printable(from.name) + " ***" : "The emergency is over.");
         if (n->step == EmergencyStep::close) next_alarm_ = 0;
+        emergency_until_ = n->step == EmergencyStep::open ? e.created + EmergencyNews::lasts_minutes * 60 : 0;
       }
       if (on_incoming) on_incoming(i);
       return true;

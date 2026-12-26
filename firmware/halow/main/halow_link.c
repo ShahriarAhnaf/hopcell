@@ -22,15 +22,19 @@ static const char passphrase[] = "winternet-public";
 
 static struct mmwlan_s1g_channel table[MAX_CHANNELS];
 static struct mmwlan_s1g_channel_list list = {.country_code = "CA", .channels = table};
-static uint8_t own_mac[6];
-static bool running;
+static uint8_t ap_mac[6], sta_mac[6];
+static bool running, is_tower, has_uplink, initialised;
 static halow_receive_fn on_receive;
 
-static void received(uint8_t* header, unsigned header_len, uint8_t* payload, unsigned payload_len, void* arg) {
+static void received(struct mmpkt* packet, const struct mmwlan_rx_metadata* meta, void* arg) {
   (void)arg;
-  if (header_len < HEADER || header[12] != (ETHERTYPE >> 8) || header[13] != (ETHERTYPE & 0xff)) return;
-  if (payload_len == 0 || payload_len > MAX_DATA) return;
-  on_receive(header + 6, payload, payload_len);
+  struct mmpktview* view = mmpkt_open(packet);
+  const uint8_t* p = mmpkt_get_data_start(view);
+  const size_t n = mmpkt_get_data_length(view);
+  if (n > HEADER && n <= HEADER + MAX_DATA && p[12] == (ETHERTYPE >> 8) && p[13] == (ETHERTYPE & 0xff))
+    on_receive(is_tower && meta->vif == MMWLAN_VIF_STA, p + 6, p + HEADER, n - HEADER);
+  mmpkt_close(&view);
+  mmpkt_release(packet);
 }
 
 static void sta_status(enum mmwlan_sta_state state) {
@@ -44,8 +48,31 @@ static bool ok(enum mmwlan_status s, const char* what) {
   return false;
 }
 
-bool halow_start(bool tower, uint8_t tower_channel, const struct halow_channel* channels, size_t count,
-                 int max_dbm, halow_receive_fn receive) {
+bool halow_running(void) { return running; }
+void halow_address(uint8_t mac[6]) { memcpy(mac, ap_mac, 6); }
+
+void halow_stop(void) {
+  if (!running) return;
+  running = false;
+  if (!is_tower || has_uplink) mmwlan_sta_disable();
+  if (is_tower) mmwlan_ap_disable();
+  mmwlan_shutdown();
+}
+
+static bool join(const uint8_t* bssid) {
+  struct mmwlan_sta_args sta = MMWLAN_STA_ARGS_INIT;
+  memcpy(sta.ssid, ssid, sizeof(ssid) - 1);
+  sta.ssid_len = sizeof(ssid) - 1;
+  memcpy(sta.passphrase, passphrase, sizeof(passphrase));
+  sta.security_type = MMWLAN_SAE;
+  if (bssid) memcpy(sta.bssid, bssid, 6);
+  return ok(mmwlan_get_vif_mac_addr(MMWLAN_VIF_STA, sta_mac), "Address") && ok(mmwlan_sta_enable(&sta, sta_status), "Joining");
+}
+
+bool halow_start(const struct halow_settings* s) {
+  const struct halow_channel* channels = s->channels;
+  const size_t count = s->count;
+  if (running) return true;
   if (count == 0 || count > MAX_CHANNELS) return false;
   uint16_t tower_class = 0;
   for (size_t i = 0; i < count; i++) {
@@ -61,21 +88,26 @@ bool halow_start(bool tower, uint8_t tower_channel, const struct halow_channel* 
                                            .s1g_operating_class = s1g,
                                            .s1g_chan_num = channels[i].number,
                                            .bw_mhz = channels[i].width_mhz,
-                                           .max_tx_eirp_dbm = (int8_t)max_dbm};
-    if (channels[i].number == tower_channel) tower_class = (uint16_t)global;
+                                           .max_tx_eirp_dbm = (int8_t)s->max_dbm};
+    if (channels[i].number == s->tower_channel) tower_class = (uint16_t)global;
   }
   list.num_channels = count;
-  on_receive = receive;
+  on_receive = s->receive;
+  is_tower = s->tower;
+  has_uplink = s->tower && s->uplink;
 
-  mmhal_init();
-  mmwlan_init();
+  if (!initialised) {
+    mmhal_init();
+    mmwlan_init();
+    initialised = true;
+  }
   struct mmwlan_boot_args boot = MMWLAN_BOOT_ARGS_INIT;
   if (!ok(mmwlan_set_channel_list(&list), "Setting the channels") || !ok(mmwlan_boot(&boot), "Starting the HaLow module") ||
       !ok(mmwlan_set_power_save_mode(MMWLAN_PS_DISABLED), "Power setting") ||
-      !ok(mmwlan_register_rx_cb(received, NULL), "Receiver"))
+      !ok(mmwlan_register_rx_pkt_ext_cb(MMWLAN_VIF_UNSPECIFIED, received, NULL), "Receiver"))
     return false;
 
-  if (tower) {
+  if (is_tower) {
 #if CONFIG_HALOW_AP_MODE
     if (!tower_class) return false;
     struct mmwlan_ap_args ap = MMWLAN_AP_ARGS_INIT;
@@ -84,31 +116,30 @@ bool halow_start(bool tower, uint8_t tower_channel, const struct halow_channel* 
     memcpy(ap.passphrase, passphrase, sizeof(passphrase));
     ap.security_type = MMWLAN_SAE;
     ap.op_class = tower_class;
-    ap.s1g_chan_num = tower_channel;
-    if (!ok(mmwlan_ap_enable(&ap), "Tower") || !ok(mmwlan_get_vif_mac_addr(MMWLAN_VIF_AP, own_mac), "Address")) return false;
+    ap.s1g_chan_num = s->tower_channel;
+    ap.max_stas = MMWLAN_AP_MAX_STAS_LIMIT;
+    if (!ok(mmwlan_ap_enable(&ap), "Tower") || !ok(mmwlan_get_vif_mac_addr(MMWLAN_VIF_AP, ap_mac), "Address")) return false;
+    // Both towers must be on the same channel. If the other one is missing, this one still works.
+    if (has_uplink && !join(s->uplink)) has_uplink = false;
 #else
     return false;
 #endif
-  } else {
-    struct mmwlan_sta_args sta = MMWLAN_STA_ARGS_INIT;
-    memcpy(sta.ssid, ssid, sizeof(ssid) - 1);
-    sta.ssid_len = sizeof(ssid) - 1;
-    memcpy(sta.passphrase, passphrase, sizeof(passphrase));
-    sta.security_type = MMWLAN_SAE;
-    if (!ok(mmwlan_get_vif_mac_addr(MMWLAN_VIF_STA, own_mac), "Address") || !ok(mmwlan_sta_enable(&sta, sta_status), "Radio")) return false;
+  } else if (!join(NULL)) {
+    return false;
   }
   running = true;
   return true;
 }
 
-bool halow_send(const uint8_t to[6], const uint8_t* data, size_t size) {
-  if (!running || size == 0 || size > MAX_DATA) return false;
+bool halow_send(bool via_uplink, const uint8_t to[6], const uint8_t* data, size_t size) {
+  if (!running || (is_tower && via_uplink && !has_uplink) || size == 0 || size > MAX_DATA) return false;
   if (mmwlan_tx_wait_until_ready(200) != MMWLAN_SUCCESS) return false;
   struct mmpkt* packet = mmwlan_alloc_mmpkt_for_tx(HEADER + size, MMWLAN_TX_DEFAULT_QOS_TID);
   if (!packet) return false;
   uint8_t header[HEADER];
   memcpy(header, to, 6);
-  memcpy(header + 6, own_mac, 6);
+  const bool ap = is_tower && !via_uplink;
+  memcpy(header + 6, ap ? ap_mac : sta_mac, 6);
   header[12] = ETHERTYPE >> 8;
   header[13] = ETHERTYPE & 0xff;
   struct mmpktview* view = mmpkt_open(packet);
@@ -116,5 +147,6 @@ bool halow_send(const uint8_t to[6], const uint8_t* data, size_t size) {
   mmpkt_append_data(view, data, size);
   mmpkt_close(&view);
   struct mmwlan_tx_metadata meta = MMWLAN_TX_METADATA_INIT;
+  meta.vif = ap ? MMWLAN_VIF_AP : MMWLAN_VIF_STA;
   return mmwlan_tx_pkt(packet, &meta) == MMWLAN_SUCCESS;
 }

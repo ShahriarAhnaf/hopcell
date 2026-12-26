@@ -81,6 +81,9 @@ class Node {
   Updater& updater() { return updater_; }
   const std::optional<PublicKey>& owner() const { return owner_; }
   void log_event(const std::string& event) { remember(event); }  // from the firmware
+  // Commands that belong to the firmware itself. Returns false if it isn't one.
+  std::function<bool(const std::string& word, const std::string& rest)> firmware_command;
+  void set_time(Time t) { clock_ = t; clock_at_ = seconds_; }  // from GPS
   // An update is waiting, and restarting now disturbs nobody.
   bool should_restart() const { return updater_.ready() && idle(); }
 
@@ -284,6 +287,7 @@ class RadioNode : public Node {
   void receive(const Peer& from, const Bytes& packet) override;
   void tick(uint32_t seconds) override;
   bool connected() const { return link_ != nullptr; }
+  bool emergency_open() const { return emergency_until_ > now(); }
   std::string tower_name() const { return link_ ? link_->session().peer.pass.name : ""; }
   Level level() const { return radio_.credential ? radio_.credential->pass.level : Level::none; }
   const std::string& name() const { return radio_.name; }
@@ -360,6 +364,7 @@ class RadioNode : public Node {
   uint32_t next_ = 0, heard_ = 0, last_check_ = 0, next_people_ = 0, show_people_until_ = 0;
   uint32_t next_alarm_ = 0;
   Id alarm_{};
+  Time emergency_until_ = 0;
 };
 
 std::string to_hex(const uint8_t* p, size_t n);

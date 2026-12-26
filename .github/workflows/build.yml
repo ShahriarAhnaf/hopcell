@@ -23,10 +23,6 @@ jobs:
   halow:
     runs-on: ubuntu-latest
     container: espressif/idf:v5.4.4
-    strategy:
-      fail-fast: false
-      matrix:
-        role: [tower, radio]
     defaults:
       run:
         shell: bash
@@ -36,17 +32,19 @@ jobs:
       - name: Build the firmware
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
-          idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.${{ matrix.role }}" build
+          idf.py build
       - name: Check that other hardware and channels are refused
-        if: matrix.role == 'tower'
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
           python check_refused.py
-      - name: Make one file to flash
+      - name: Make the files to download
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
-          idf.py merge-bin -o hopcell-${{ matrix.role }}.bin
+          idf.py merge-bin -o hopcell-new-board.bin
+          mkdir out
+          cp build/hopcell-new-board.bin out/
+          cp build/hopcell_halow.bin out/hopcell-update.bin
       - uses: actions/upload-artifact@v4
         with:
-          name: hopcell-${{ matrix.role }}
-          path: firmware/halow/build/hopcell-${{ matrix.role }}.bin
+          name: firmware
+          path: firmware/halow/out/

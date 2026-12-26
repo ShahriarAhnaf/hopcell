@@ -9,15 +9,26 @@
 extern "C" {
 #endif
 
-typedef void (*halow_receive_fn)(const uint8_t from[6], const uint8_t* data, size_t size);
-
 struct halow_channel { uint32_t hz; uint8_t number, width_mhz; };
 
 // Only the given channels can be used, at no more than the given power. The callback runs on the
-// driver's own task: copy the data and return.
-bool halow_start(bool tower, uint8_t tower_channel, const struct halow_channel* channels, size_t count,
-                 int max_dbm, halow_receive_fn receive);
-bool halow_send(const uint8_t to[6], const uint8_t* data, size_t size);
+// driver's own task: copy the data and return. `via_uplink` is true for frames from the tower that
+// this tower has joined.
+typedef void (*halow_receive_fn)(bool via_uplink, const uint8_t from[6], const uint8_t* data, size_t size);
+struct halow_settings {
+  bool tower;
+  uint8_t tower_channel;
+  const uint8_t* uplink;  // tower only: the HaLow address of another tower to join, or NULL
+  const struct halow_channel* channels;
+  size_t count;
+  int max_dbm;
+  halow_receive_fn receive;
+};
+bool halow_start(const struct halow_settings* s);
+void halow_stop(void);
+bool halow_running(void);
+void halow_address(uint8_t mac[6]);  // a tower's address, for another tower to join it
+bool halow_send(bool via_uplink, const uint8_t to[6], const uint8_t* data, size_t size);
 
 #ifdef __cplusplus
 }

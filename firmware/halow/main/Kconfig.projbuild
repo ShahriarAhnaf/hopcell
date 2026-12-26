@@ -1,12 +1,4 @@
 menu "HopCell"
-    choice HOPCELL_ROLE
-        prompt "What this board is"
-        default HOPCELL_ROLE_RADIO
-        config HOPCELL_ROLE_RADIO
-            bool "Radio"
-        config HOPCELL_ROLE_TOWER
-            bool "Tower"
-    endchoice
     config HOPCELL_CHANNEL
         int "Tower channel number"
         default 44

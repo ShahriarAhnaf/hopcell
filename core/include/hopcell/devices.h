@@ -47,4 +47,17 @@ class Devices {
   std::map<std::string, Device> devices_;
 };
 
+// Charge in percent, from the voltage of one cell.
+int battery_percent(int millivolts, bool lithium_iron);
+
+// Reads what a GPS prints. Gives a place, and the time, once it knows them.
+struct Gps {
+  bool have_place = false;
+  int32_t lat = 0, lon = 0;  // millionths of a degree
+  uint32_t time = 0;
+  bool read(char c);         // true when something new came in
+ private:
+  std::string line_;
+};
+
 }  // namespace hopcell

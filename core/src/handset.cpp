@@ -29,24 +29,99 @@ static Id narrow(const Arr<32>& a) {
   return id;
 }
 
-Handset::Handset(Storage& s, RadioNode& node, const Board& board, Print print)
-    : devices(board),
-      mesh(s, node.signing_key(), [this](const Bytes& b) { if (!lora_send || !lora_send(b)) node_.send_mesh(b); }, [&node] { return node.now(); }),
-      storage_(s), node_(node), print_(std::move(print)) {}
+// --- Settings that towers and radios both have ---
 
-void Handset::start() {
-  mesh.load();
-  if (const auto d = storage_.get("devices")) devices.load(*d);
-  if (const auto l = storage_.get("lora")) lora = LoraSettings::decode(*l);
-  if (const auto p = storage_.get("pin"); p && p->size() == 4) pin_code = le32(p->data());
+void DeviceSettings::load_settings() {
+  if (const auto d = settings_storage_.get("devices")) devices.load(*d);
+  if (const auto l = settings_storage_.get("lora")) lora = LoraSettings::decode(*l);
+  if (const auto p = settings_storage_.get("pin"); p && p->size() == 4) pin_code = le32(p->data());
   if (pin_code < 100000 || pin_code > 999999) {
     uint32_t r = 0;
     random_bytes(reinterpret_cast<uint8_t*>(&r), 4);
     pin_code = 100000 + r % 900000;
     Bytes b;
     le32(b, pin_code);
-    storage_.put("pin", b);
+    settings_storage_.put("pin", b);
   }
+}
+
+bool DeviceSettings::settings_command(const std::string& word, std::string rest) {
+  if (word == "device" || word == "devices") {
+    if (rest.empty()) {
+      settings_print_("Connected devices:");
+      for (const auto& d : devices.all()) settings_print_("  " + devices.line(d.second));
+      std::string names;
+      for (size_t i = 0; i < device_type_count; i++) names += std::string(names.empty() ? "" : ", ") + device_types[i].name;
+      settings_print_("Use: device <name> <pins>, or device <name> off. Names: " + names);
+      return true;
+    }
+    const std::string wrong = devices.set(rest);
+    if (!wrong.empty()) { settings_print_(wrong); return true; }
+    settings_storage_.put("devices", devices.save());
+    settings_print_("Saved.");
+    if (on_devices) on_devices();
+  } else if (word == "lora") {
+    LoraSettings s = lora;
+    if (!rest.empty()) {
+      uint32_t v[5];
+      bool good = true;
+      for (auto& x : v) { const auto a = number(first_word(rest)); good = good && a; x = a.value_or(0); }
+      if (!good || v[2] > 12 || v[3] > 8 || v[4] > 22) { settings_print_("Use: lora <kHz> <bandwidth in Hz> <spreading> <coding> <dBm>"); return true; }
+      s = {v[0], v[1], uint8_t(v[2]), uint8_t(v[3]), uint8_t(v[4])};
+      if (!s.allowed()) { settings_print_("Those settings are not allowed in Canada. Use 902 to 928 MHz."); return true; }
+      lora = s;
+      settings_storage_.put("lora", s.encode());
+      if (on_lora) on_lora(s);
+    }
+    settings_print_("LoRa: " + std::to_string(s.khz) + " kHz, " + std::to_string(s.bandwidth_hz) + " Hz, spreading " + std::to_string(s.spreading) + ", coding " + std::to_string(s.coding) + ", " + std::to_string(s.power_dbm) + " dBm");
+  } else if (word == "pin") {
+    const auto p = number(rest);
+    if (p && *p >= 100000 && *p <= 999999) {
+      pin_code = *p;
+      Bytes b;
+      le32(b, pin_code);
+      settings_storage_.put("pin", b);
+      settings_print_("Saved. Restart to use it.");
+    } else {
+      // Typed in the app this would be pointless; over USB it is how people find it.
+      settings_print_("Bluetooth pairing code: " + std::to_string(pin_code) + ". To change it: pin <6 digits>");
+    }
+  } else if (word == "sensors") {
+    settings_print_(readings_.empty() ? "No sensors." : readings_);
+  } else {
+    return false;
+  }
+  return true;
+}
+
+std::vector<Bytes> DeviceSettings::describe_devices() const {
+  std::vector<Bytes> out;
+  for (size_t i = 0; i < device_type_count; i++) {
+    const auto& t = device_types[i];
+    const Device* d = devices.get(t.name);
+    std::string s = std::string(t.name) + "|" + t.title + "|";
+    for (size_t p = 0; p < 8 && t.pins[p]; p++) s += (p ? "," : "") + std::string(t.pins[p]);
+    s += std::string("|") + (t.option ? t.option : "") + "|" + (d ? devices.line(*d) : "");
+    Bytes b{0xD8, 0};
+    add(b, s);
+    out.push_back(b);
+  }
+  std::string s;
+  for (int p : devices.board().pins) s += (s.empty() ? "" : ",") + std::to_string(p);
+  Bytes b{0xD8, 0xFF};
+  add(b, s);
+  out.push_back(b);
+  return out;
+}
+
+Handset::Handset(Storage& s, RadioNode& node, const Board& board, Print print)
+    : DeviceSettings(s, board, print),
+      mesh(s, node.signing_key(), [this](const Bytes& b) { if (!lora_send || !lora_send(b)) node_.send_mesh(b); }, [&node] { return node.now(); }),
+      storage_(s), node_(node), print_(std::move(print)) {}
+
+void Handset::start() {
+  mesh.load();
+  load_settings();
   if (const auto g = storage_.get("slots"); g && g->size() == sizeof(slots_)) {
     Reader r(*g);
     for (auto& s : slots_) s = r.arr<16>();
@@ -62,6 +137,14 @@ void Handset::start() {
       y.text = r.text(hopcell::max_text);
       if (r.ok()) x = y;
     }
+  }
+  if (const auto t = storage_.get("talk")) {
+    Reader r(*t);
+    Place p;
+    p.type = Place::Type(r.u8());
+    p.key = r.arr<32>();
+    p.name = r.text(32);
+    if (r.done() && p.type >= Place::everyone && p.type <= Place::group) talk_ = p;
   }
   mesh.on_contact = [this](const MeshContact& c, bool is_new) {
     if (is_new) contact_frame(0x8A, c);
@@ -216,6 +299,15 @@ void Handset::send_selected() {
   if (!good && on_signal) on_signal(Signal::failed, 0);
 }
 
+void Handset::recorded(const Bytes& sound, uint8_t seconds, bool emergency) {
+  const Id to = emergency || talk_.type == Place::everyone ? to_everyone : talk_.type == Place::person ? permanent_id(talk_.key) : narrow(talk_.key);
+  const bool good = node_.send_voice(to, Codec::opus, seconds, sound, emergency ? Range::cluster : Range::local, emergency).has_value();
+  if (!good) {
+    print_("Not sent. " + std::string(node_.connected() ? "Wait for the last one to finish." : "NO TOWER."));
+    if (on_signal) on_signal(Signal::failed, 0);
+  }
+}
+
 void Handset::contact_closed() {
   const Device* d = devices.get("contact");
   if (!d || d->option < 1 || d->option > int(max_ready)) return;
@@ -239,20 +331,8 @@ void Handset::emergency_held() {
 void Handset::command(const std::string& line) {
   std::string rest = line;
   const std::string word = first_word(rest);
-  if (word == "device" || word == "devices") {
-    if (rest.empty()) {
-      print_("Connected devices:");
-      for (const auto& d : devices.all()) print_("  " + devices.line(d.second));
-      std::string names;
-      for (size_t i = 0; i < device_type_count; i++) names += std::string(names.empty() ? "" : ", ") + device_types[i].name;
-      print_("Use: device <name> <pins>, or device <name> off. Names: " + names);
-      return;
-    }
-    const std::string wrong = devices.set(rest);
-    if (!wrong.empty()) { print_(wrong); return; }
-    storage_.put("devices", devices.save());
-    print_("Saved.");
-    if (on_devices) on_devices();
+  if (settings_command(word, rest)) {
+    return;
   } else if (word == "message" || word == "messages") {
     const std::string n = first_word(rest);
     if (n.empty()) {
@@ -274,34 +354,19 @@ void Handset::command(const std::string& line) {
     ready_[*i - 1] = {*to, text};
     save_ready();
     print_("Message " + n + " saved for " + printable(to->name) + ".");
-  } else if (word == "lora") {
-    LoraSettings s = lora;
+  } else if (word == "talk") {
     if (!rest.empty()) {
-      uint32_t v[5];
-      bool good = true;
-      for (auto& x : v) { const auto a = number(first_word(rest)); good = good && a; x = a.value_or(0); }
-      if (!good || v[2] > 12 || v[3] > 8 || v[4] > 22) { print_("Use: lora <kHz> <bandwidth in Hz> <spreading> <coding> <dBm>"); return; }
-      s = {v[0], v[1], uint8_t(v[2]), uint8_t(v[3]), uint8_t(v[4])};
-      if (!s.allowed()) { print_("Those settings are not allowed in Canada. Use 902 to 928 MHz."); return; }
-      lora = s;
-      storage_.put("lora", s.encode());
-      if (on_lora) on_lora(s);
+      const auto to = find(rest);
+      if (!to) return;
+      if (to->type > Place::group) { print_("There is no voice on MeshCore."); return; }
+      talk_ = *to;
+      Writer w;
+      w.u8(to->type);
+      w.arr(to->key);
+      w.text(to->name.substr(0, 32));
+      storage_.put("talk", w.out);
     }
-    print_("LoRa: " + std::to_string(s.khz) + " kHz, " + std::to_string(s.bandwidth_hz) + " Hz, spreading " + std::to_string(s.spreading) + ", coding " + std::to_string(s.coding) + ", " + std::to_string(s.power_dbm) + " dBm");
-  } else if (word == "pin") {
-    const auto p = number(rest);
-    if (p && *p >= 100000 && *p <= 999999) {
-      pin_code = *p;
-      Bytes b;
-      le32(b, pin_code);
-      storage_.put("pin", b);
-      print_("Saved. Restart to use it.");
-    } else {
-      // Typed in the app this would be pointless; over USB it is how people find it.
-      print_("Bluetooth pairing code: " + std::to_string(pin_code) + ". To change it: pin <6 digits>");
-    }
-  } else if (word == "sensors") {
-    print_(readings_.empty() ? "No sensors." : readings_);
+    print_("The talk button sends to " + printable(talk_.name) + ".");
   } else {
     node_.command(line);
   }
@@ -740,16 +805,7 @@ void Handset::hopcell_command(const Bytes& f) {
       return;
     }
     case 0xC7:  // the pins and ready-made messages
-      for (size_t i = 0; i < device_type_count; i++) {
-        const auto& t = device_types[i];
-        const Device* d = devices.get(t.name);
-        std::string s = std::string(t.name) + "|" + t.title + "|";
-        for (size_t p = 0; p < 8 && t.pins[p]; p++) s += (p ? "," : "") + std::string(t.pins[p]);
-        s += std::string("|") + (t.option ? t.option : "") + "|" + (d ? devices.line(*d) : "");
-        Bytes b{0xD8, 0};
-        add(b, s);
-        frame(b);
-      }
+      for (const Bytes& b : describe_devices()) frame(b);
       for (size_t i = 0; i < max_ready; i++) {
         Bytes b{0xD8, uint8_t(i + 1), uint8_t(ready_[i].to.type)};
         add(b, ready_[i].to.name);
@@ -757,13 +813,7 @@ void Handset::hopcell_command(const Bytes& f) {
         add(b, ready_[i].text.substr(0, max_frame - b.size()));
         frame(b);
       }
-      {
-        std::string s;
-        for (int p : devices.board().pins) s += (s.empty() ? "" : ",") + std::to_string(p);
-        Bytes b{0xD8, 0xFF};
-        add(b, s);
-        return frame(b);
-      }
+      return done(0xC7, true);
     case 0xC8:  // who is here, and their level
       for (const auto& p : node_.people()) {
         Bytes b{0xD9};
@@ -782,6 +832,20 @@ void Handset::hopcell_command(const Bytes& f) {
 }
 
 // --- A tower's app side ---
+
+TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print) : DeviceSettings(s, board, std::move(print)), tower_(t) {
+  tower_.on_app_update = [this](const Bytes& b) {
+    Bytes f{0xCA};
+    f.insert(f.end(), b.begin(), b.end());
+    frame(f);
+  };
+}
+
+void TowerPanel::command(const std::string& line) {
+  std::string rest = line;
+  const std::string word = first_word(rest);
+  if (!settings_command(word, rest)) tower_.command(line);
+}
 
 void TowerPanel::status() {
   const Updater& u = tower_.updater();
@@ -827,11 +891,10 @@ void TowerPanel::from_app(const Bytes& f) {
       Bytes b{5, 2, 22, 22};
       add(b, tower_.key());
       b.resize(48);
-      const LoraSettings l;
-      le32(b, l.khz);
-      le32(b, l.bandwidth_hz);
-      b.push_back(l.spreading);
-      b.push_back(l.coding);
+      le32(b, lora.khz);
+      le32(b, lora.bandwidth_hz);
+      b.push_back(lora.spreading);
+      b.push_back(lora.coding);
       add(b, tower_.name());
       return frame(b);
     }
@@ -839,9 +902,11 @@ void TowerPanel::from_app(const Bytes& f) {
     case 5: { Bytes b{9}; le32(b, tower_.now()); return frame(b); }
     case 6: if (f.size() >= 5) tower_.command("time " + std::to_string(le32(&f[1]))); return frame({0});
     case 10: return frame({10});
+    case 19: if (on_restart) on_restart("The app asked."); return;
     case 20: { Bytes b{12}; le16(b, uint32_t(millivolts_)); b.resize(11); return frame(b); }
     case 0xC0: hopcell_app_ = true; return status();
-    case 0xC1: tower_.command(text_from(f, 1)); return frame({0xDF, 0xC1, 1});
+    case 0xC1: command(text_from(f, 1)); return frame({0xDF, 0xC1, 1});
+    case 0xC7: for (const Bytes& b : describe_devices()) frame(b); return frame({0xDF, 0xC7, 1});
     case 0xCA:
       if (f.size() >= 2 && f[1] >= uint8_t(Step::offer) && f[1] <= uint8_t(Step::data))
         tower_.updater().receive(tower_.owner().value_or(PublicKey{}), "app", Step(f[1]), Bytes(f.begin() + 2, f.end()));

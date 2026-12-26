@@ -19,7 +19,32 @@ struct Place {
 };
 struct ReadyMessage { Place to; std::string text; };
 
-class Handset {
+// Pins, sensors, LoRa and the Bluetooth code: the same on a tower and a radio.
+class DeviceSettings {
+ public:
+  DeviceSettings(Storage& s, const Board& b, Print print) : devices(b), settings_storage_(s), settings_print_(std::move(print)) {}
+  Devices devices;
+  LoraSettings lora;
+  uint32_t pin_code = 0;                               // Bluetooth pairing code
+  std::function<void()> on_devices;                    // the pins were changed
+  std::function<void(const LoraSettings&)> on_lora;
+  std::function<void(const std::string&)> on_restart;  // the app asked for a restart
+  void set_battery(int millivolts) { millivolts_ = millivolts; }
+  void set_readings(const std::string& text) { readings_ = text; }
+  void load_settings();
+
+ protected:
+  bool settings_command(const std::string& word, std::string rest);  // false if it isn't one
+  std::vector<Bytes> describe_devices() const;
+  int millivolts_ = 0;
+  std::string readings_;
+
+ private:
+  Storage& settings_storage_;
+  Print settings_print_;
+};
+
+class Handset : public DeviceSettings {
  public:
   static constexpr size_t max_ready = 16;
   static constexpr size_t max_frame = 172;  // the same as MeshCore
@@ -41,23 +66,19 @@ class Handset {
   void turned_to(size_t position);           // rotary switch, from 0
   void turned_by(int steps);                 // knob
   void send_selected();
+  // A recording made on the radio itself. It goes where the talk button is set to.
+  void recorded(const Bytes& sound, uint8_t seconds, bool emergency);
+  // Live voice instead of a recording: an admin, in an open emergency, talking to everyone.
+  bool talks_live() const { return node_.level() == Level::admin && node_.emergency_open() && talk_.type == Place::everyone; }
   void emergency_held();                     // after 3 seconds
   void contact_closed();
   size_t selected() const { return selected_; }
   void set_place(int32_t lat, int32_t lon) { lat_ = lat; lon_ = lon; }  // from GPS
-  void set_battery(int millivolts) { millivolts_ = millivolts; }
-  void set_readings(const std::string& text) { readings_ = text; }
 
   std::function<void(Signal, int)> on_signal;
   std::function<void(const Incoming&)> on_sound;       // for a speaker on the radio itself
-  std::function<void()> on_devices;                    // the pins were changed
-  std::function<void(const std::string&)> on_restart;  // the app asked for a restart
-  Devices devices;
-  LoraSettings lora;
-  std::function<void(const LoraSettings&)> on_lora;
   std::function<bool(const Bytes&)> lora_send;         // the radio's own LoRa, if it has one
   Mesh mesh;
-  uint32_t pin_code = 0;                               // Bluetooth pairing code
 
   // False if there is nowhere to send it now.
   bool send_to(const Place& to, const std::string& text);
@@ -91,6 +112,7 @@ class Handset {
   Print print_;
   std::vector<ReadyMessage> ready_;
   size_t selected_ = 0;
+  Place talk_{Place::everyone, {}, "Public"};
   std::array<Id, RadioNode::max_groups> slots_{};
   std::map<Id, uint32_t> met_;
   std::deque<Bytes> for_app_, sounds_;
@@ -101,20 +123,18 @@ class Handset {
   uint8_t app_version_ = 0;
   uint32_t seconds_ = 0, last_status_ = 0;
   int32_t lat_ = 0, lon_ = 0;
-  int millivolts_ = 0;
-  std::string readings_;
 };
 
 // The app's side of a tower: commands, status and updates. A tower has no messages of its own.
-class TowerPanel {
+class TowerPanel : public DeviceSettings {
  public:
-  explicit TowerPanel(TowerNode& t) : tower_(t) {}
+  TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print);
+  void command(const std::string& line);     // from USB or the app
   std::function<void(const Bytes&)> to_app;
   void app_connected(bool yes) { app_ = yes; hopcell_app_ = false; }
   void from_app(const Bytes& frame);
   void on_print(const std::string& line);
   void tick(uint32_t seconds);
-  void set_battery(int millivolts) { millivolts_ = millivolts; }
 
  private:
   void frame(const Bytes& b) { if (to_app && app_) to_app(b); }
@@ -122,7 +142,6 @@ class TowerPanel {
   TowerNode& tower_;
   bool app_ = false, hopcell_app_ = false;
   uint32_t seconds_ = 0;
-  int millivolts_ = 0;
 };
 
 }  // namespace hopcell

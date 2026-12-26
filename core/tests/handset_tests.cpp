@@ -45,6 +45,31 @@ static void pins() {
   CHECK(e.all().size() == d.all().size());
 }
 
+static void gps_and_battery() {
+  Gps g;
+  int news = 0;
+  auto feed = [&](const std::string& body) {
+    uint8_t sum = 0;
+    for (char c : body) sum = uint8_t(sum ^ c);
+    for (char c : "$" + body + "*" + to_hex(&sum, 1) + "\r\n") news += g.read(c);
+  };
+  feed("GPRMC,123519.00,A,4807.03800,N,01131.00000,E,022.4,084.4,230326,,,A");
+  CHECK(news == 1 && g.lat == 48117300 && g.lon == 11516666 && g.time == 1774269319);
+  feed("GNRMC,000000.00,A,3351.50000,S,15112.50000,W,,,290228,,,A");
+  CHECK(news == 2 && g.lat == -33858333 && g.lon == -151208333 && g.time == 1835395200);
+  feed("GPRMC,123519.00,V,,,,,,,230326,,,N");
+  feed("GPRMC,,A,,,,,,,,,,N");
+  for (char c : std::string("$GPRMC,123519.00,A,4807.03800,N,01131.00000,E,022.4,084.4,230326,,,A*00\r\n")) news += g.read(c);
+  CHECK(news == 2);
+  for (int i = 0; i < 20000; i++) { uint8_t c; random_bytes(&c, 1); g.read(char(c)); }
+  for (bool iron : {false, true}) {
+    int last = 0;
+    for (int mv = 2000; mv < 4500; mv += 5) { const int p = battery_percent(mv, iron); CHECK(p >= last && p <= 100); last = p; }
+    CHECK(last == 100 && battery_percent(2000, iron) == 0);
+  }
+  CHECK(battery_percent(3680, false) == 25 && battery_percent(3500, false) == 10);
+}
+
 static void lora_modem() {
   std::vector<Bytes> out;
   std::vector<std::pair<Bytes, int>> heard;
@@ -373,7 +398,11 @@ static void falls_back_to_lora() {
 static void a_tower_and_its_app() {
   Town t({"Ana"});
   std::vector<Bytes> got;
-  TowerPanel p(*t.w.tower);
+  std::vector<std::string> said;
+  TowerPanel p(t.people["Ana"].flash, *t.w.tower, esp32s3_board, [&](const std::string& s) { said.push_back(s); });
+  p.load_settings();
+  p.command("device led 21");
+  CHECK(p.devices.get("led") && said.back() == "Saved." && p.pin_code >= 100000);
   p.to_app = [&](const Bytes& b) { got.push_back(b); };
   p.app_connected(true);
   p.from_app({22, 9});
@@ -396,7 +425,7 @@ static void a_tower_and_its_app() {
 int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
-      {"AES known values", aes_known_values}, {"pins", pins}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
+      {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
       {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {

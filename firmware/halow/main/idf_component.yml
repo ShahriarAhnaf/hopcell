@@ -4,3 +4,4 @@ dependencies:
     git: https://github.com/MorseMicro/esp-halow.git
     path: halow
     version: 18a81cfa971cfdb477b013cd0541ea70d2e05d32
+  78/esp-opus: "1.0.5"

@@ -1,4 +1,7 @@
+# For 8 MB of flash. Two places for the program, so an update never overwrites the one that works.
 # The saved keys and bans get 256 KB, enough to replace a full list of bans safely.
 nvs,data,nvs,0x9000,256K,
-phy_init,data,phy,0x49000,4K,
-factory,app,factory,0x50000,3M,
+otadata,data,ota,0x49000,8K,
+phy_init,data,phy,0x4B000,4K,
+ota_0,app,ota_0,0x50000,0x3D0000,
+ota_1,app,ota_1,0x420000,0x3D0000,

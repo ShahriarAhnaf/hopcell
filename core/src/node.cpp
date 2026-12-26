@@ -119,6 +119,7 @@ void Node::command(const std::string& line) {
   const std::string word = first_word(rest);
   if (word.empty()) return;
   if (!started_) { print_("Not running: the saved data could not be read."); return; }
+  if (firmware_command && firmware_command(word, rest)) return;
   if (word == "label") {
     if (!canada::label_matches(radio_, rest)) {
       print_(std::string("That is not the certified radio. This firmware is only for ") + radio_.model + ", IC: " +
@@ -127,7 +128,7 @@ void Node::command(const std::string& line) {
     }
     if (!save("label", Bytes(rest.begin(), rest.end()))) return;
     label_ok_ = true;
-    print_("Label confirmed. Restart to turn the radio on.");
+    print_("Label confirmed.");
   } else if (word == "time") {
     const auto t = number(rest);
     // 2026-01-01. An earlier date is a mistake, and going back in time could bring back old keys.
