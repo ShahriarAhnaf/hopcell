@@ -40,7 +40,16 @@ edit("lib/screens/settings_screen.dart",
      ("            // ABOUT\n", "            const SectionHeader('HopCell'),\n            MeshCard(\n              padding: EdgeInsets.zero,\n              child: MeshNavTile(\n                icon: Icons.record_voice_over,\n                title: 'Voice, pins, updates and reports',\n                onTap: () => openHopCell(context),\n              ),\n            ),\n\n            // ABOUT\n"))
 edit("lib/screens/connect_screen.dart",
      ("  Widget build(BuildContext context) {\n    final l10n = context.l10n;\n    final state", "  Widget build(BuildContext context) {\n    // Once per start: is there a newer app?\n    WidgetsBinding.instance.addPostFrameCallback((_) => AppUpdate.tell(context));\n    final l10n = context.l10n;\n    final state"),
-     ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"))
+     ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
+     # No ads: theirs is a shop link, with its text looked up on the internet at every start.
+     ("import '../widgets/get_node_banner.dart';\n", ""),
+     ("      bottomNavigationBar: const GetNodeBanner(),\n", "      bottomNavigationBar: const SafeArea(top: false, child: SizedBox.shrink()),\n"))
+for name in ("lib/widgets/get_node_banner.dart", "lib/services/node_banner_service.dart",
+             "test/widgets/get_node_banner_test.dart", "test/services/node_banner_service_test.dart"):
+    (app / name).unlink()
+for path in (app / "lib").rglob("*.dart"):
+    text = path.read_text(encoding="utf-8")
+    assert not any(x in text for x in ("GetNodeBanner", "NodeBannerService", "_banner.meshcoreopen.org")), f"{path}: an ad"
 edit("android/app/src/main/AndroidManifest.xml",
      ('android:label="MeshCore Open"', 'android:label="HopCell"'),
      ('    <uses-permission android:name="android.permission.CAMERA"/>\n', '    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'))
