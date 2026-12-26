@@ -135,8 +135,10 @@ class _MapTabState extends State<MapTab> {
                 ],
               ),
               // The map's makers ask for this line.
-              // ignore: deprecated_member_use
-              SimpleAttributionWidget(source: const Text('OpenStreetMap contributors'), backgroundColor: l.card.withValues(alpha: .8)),
+              MediaQuery.withNoTextScaling(
+                // ignore: deprecated_member_use
+                child: SimpleAttributionWidget(source: const Text('OpenStreetMap contributors'), backgroundColor: l.card.withValues(alpha: .8)),
+              ),
             ],
           ),
           SafeArea(

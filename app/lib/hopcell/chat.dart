@@ -78,7 +78,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     return _radio.channels.where((c) => c.index == g.index && c.pskHex == g.pskHex).firstOrNull ?? g;
   }
 
-  String get _name => _person?.name ?? (_group!.name.isEmpty ? 'Group ${_group!.index}' : _group!.name);
+  String get _name => _person?.name ?? groupName(_group!);
 
   @override
   void initState() {
@@ -139,7 +139,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           if (!m.isFiltered) _Item(m.receivedAt, m.isOutgoing, m.senderName, m.text, group: m),
       for (final r in _link.recordings)
         if (r.complete && (p != null ? r.place == 255 && keyHex(r.from) == p.publicKeyHex.toLowerCase() : r.place == g!.index && r.place >= winternetPublic))
-          _Item(r.sent, r.mine, _link.nameOf(r.from), '', voice: r),
+          _Item(r.sent, r.mine, r.mine ? 'You' : _link.nameOf(r.from), '', voice: r),
     ]..sort((a, b) => a.at.compareTo(b.at));
   }
 
@@ -244,7 +244,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       final items = _items().reversed.toList();
       return Scaffold(
         appBar: AppBar(
-          titleSpacing: 0,
+          titleSpacing: Navigator.of(context).canPop() ? 0 : 16,
           toolbarHeight: 64,
           title: Row(
             children: [
@@ -457,7 +457,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 SizedBox.square(
                   dimension: 54,
                   child: IconButton.filled(
-                    style: IconButton.styleFrom(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+                    style: IconButton.styleFrom(foregroundColor: l.onPine, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
                     tooltip: 'Send',
                     onPressed: empty || _left < 0 || _busy ? null : () => unawaited(_send()),
                     icon: const Icon(Icons.send),

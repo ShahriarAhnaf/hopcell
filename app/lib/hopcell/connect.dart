@@ -146,14 +146,15 @@ class _FindRadioScreenState extends State<FindRadioScreen> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-              child: Row(
-                children: [
-                  if (PlatformInfo.supportsUsbSerial) ...[
-                    Expanded(child: OutlinedButton.icon(onPressed: () => _other(MeshCoreTransportType.usb), icon: const Icon(Icons.usb), label: const Text('USB cable'))),
-                    const SizedBox(width: 12),
-                  ],
-                  Expanded(child: OutlinedButton.icon(onPressed: () => _other(MeshCoreTransportType.tcp), icon: const Icon(Icons.lan_outlined), label: const Text('Network'))),
-                ],
+              child: Builder(
+                builder: (context) {
+                  final buttons = [
+                    if (PlatformInfo.supportsUsbSerial) OutlinedButton.icon(onPressed: () => _other(MeshCoreTransportType.usb), icon: const Icon(Icons.usb), label: const Text('USB cable')),
+                    OutlinedButton.icon(onPressed: () => _other(MeshCoreTransportType.tcp), icon: const Icon(Icons.lan_outlined), label: const Text('Network')),
+                  ];
+                  if (bigLetters(context)) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: buttons);
+                  return Row(spacing: 12, children: [for (final b in buttons) Expanded(child: b)]);
+                },
               ),
             ),
           ],

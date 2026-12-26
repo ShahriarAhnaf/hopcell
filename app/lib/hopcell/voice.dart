@@ -14,7 +14,7 @@ class VoiceTo {
   const VoiceTo(this.place, this.key, this.name);
 }
 
-bool get _handset => HopCellLink.instance.isHopCell && HopCellLink.instance.status?.isTower == false;
+bool get _handset => HopCellLink.instance.isHopCell && HopCellLink.instance.connector.isConnected && HopCellLink.instance.status?.isTower == false;
 
 List<VoiceTo> voicePlaces() {
   final link = HopCellLink.instance;

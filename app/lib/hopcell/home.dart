@@ -158,6 +158,13 @@ class _Row {
   _Row(this.name, this.about, this.at, this.unread, {this.person, this.group});
 }
 
+/// A HopCell radio has two Public groups: its own, and MeshCore's over LoRa.
+String groupName(Channel c) => _link.isHopCell && c.index < winternetPublic && c.isPublicChannel
+    ? 'MeshCore Public'
+    : c.name.isEmpty
+    ? 'Group ${c.index}'
+    : c.name;
+
 /// What a message says, for a list. Places, pictures and cards are sent as codes.
 String inWords(String t) {
   if (GifHelper.parseGif(t) != null) return 'GIF';
@@ -193,7 +200,7 @@ class _ChatsTabState extends State<ChatsTab> {
         : m == null
         ? (c.isPublicChannel || c.index == winternetPublic ? 'Everyone can read this' : 'Nothing yet')
         : '${m.isOutgoing ? 'You' : m.senderName}: ${inWords(m.text)}';
-    return _Row(c.name.isEmpty ? 'Group ${c.index}' : c.name, about, _later(m?.receivedAt, v?.sent), _radio.getUnreadCountForChannel(c), group: c);
+    return _Row(groupName(c), about, _later(m?.receivedAt, v?.sent), _radio.getUnreadCountForChannel(c), group: c);
   }
 
   _Row _person(Contact c) {
@@ -311,7 +318,7 @@ class _ChatsTabState extends State<ChatsTab> {
       int newest(_Row a, _Row b) => (b.at ?? DateTime(1970)).compareTo(a.at ?? DateTime(1970));
       final groups = [for (final c in _radio.channels) if (!c.isEmpty) _group(c)].where(fits).toList()
         ..sort((a, b) {
-          int first(_Row r) => r.group!.index == winternetPublic || r.group!.isPublicChannel ? 0 : 1;
+          int first(_Row r) => r.group!.index == winternetPublic ? 0 : r.group!.isPublicChannel ? 1 : 2;
           return first(a) != first(b) ? first(a) - first(b) : newest(a, b);
         });
       final everyone = _radio.contacts.where((c) => c.type == advTypeChat || c.type == advTypeRoom).toList();
@@ -412,9 +419,10 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
             physics: talking ? const NeverScrollableScrollPhysics() : null,
             child: ConstrainedBox(
               constraints: BoxConstraints(minHeight: box.maxHeight),
-              child: IntrinsicHeight(
-                child: Column(
-                  children: [
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(children: [
                     const TabTop('Talk'),
                     if (places.isNotEmpty)
                       SizedBox(
@@ -427,7 +435,7 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
                               for (final p in places)
                                 Padding(
                                   padding: const EdgeInsets.only(right: 8),
-                                  child: ChoiceChip(label: Text(p.name), selected: p == target, onSelected: talking || live ? null : (_) => setState(() => _to = p.name)),
+                                  child: ChoiceChip(label: Text(p.name), selected: p == target, showCheckmark: false, selectedColor: l.pine, labelStyle: TextStyle(fontFamily: 'Barlow', fontSize: 16, fontWeight: FontWeight.w600, color: p == target ? l.onPine : l.ink), onSelected: talking || live ? null : (_) => setState(() => _to = p.name)),
                                 ),
                             ],
                           ),
@@ -459,7 +467,8 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
                           ),
                         ]),
                       ),
-                    const Spacer(),
+                  ]),
+                  Column(children: [
                     const SizedBox(height: 16),
                     _button(l, target, live, range),
                     const SizedBox(height: 12),
@@ -480,11 +489,12 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
                       ),
                     ),
                     const SizedBox(height: 16),
-                    const Spacer(),
+                  ]),
+                  Column(children: [
                     if (newest != null)
                       Panel(children: [
                         PanelRow(
-                          leading: IconButton.filled(icon: const Icon(Icons.play_arrow), tooltip: 'Play', onPressed: () => unawaited(_link.playRecording(newest))),
+                          leading: IconButton.filled(style: IconButton.styleFrom(foregroundColor: l.onPine), icon: const Icon(Icons.play_arrow), tooltip: 'Play', onPressed: () => unawaited(_link.playRecording(newest))),
                           title: newest.place == 255 ? _link.nameOf(newest.from) : '${_link.nameOf(newest.from)}, ${_link.placeName(newest.place)}',
                           about: '${newest.seconds} seconds, ${shortTime(context, newest.sent)}${newest.state == 3 ? '' : ', new'}',
                           strong: newest.state != 3,
@@ -494,8 +504,8 @@ class _TalkTabState extends State<TalkTab> with HoldToTalk {
                     const SizedBox(height: 12),
                     const Padding(padding: EdgeInsets.symmetric(horizontal: 16), child: EmergencyButton()),
                     const SizedBox(height: 14),
-                  ],
-                ),
+                  ]),
+                ],
               ),
             ),
           ),
@@ -580,11 +590,14 @@ class RadioTab extends StatelessWidget {
                     const SizedBox(height: 14),
                     FilledButton.icon(onPressed: () => unawaited(showConnectSheet(context)), icon: const Icon(Icons.bluetooth_searching), label: const Text('Connect a radio')),
                   ] else
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
+                    Flex(
+                      direction: bigLetters(context) ? Axis.vertical : Axis.horizontal,
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: bigLetters(context) ? CrossAxisAlignment.start : CrossAxisAlignment.end,
                       children: [
-                        if (hop && !tower) ...[Semantics(label: '${_link.bars} of 5 bars', child: Bars(_link.bars, height: 92, color: _link.hasKey ? l.ok : l.red)), const SizedBox(width: 20)],
-                        Expanded(
+                        if (hop && !tower) ...[Semantics(label: '${_link.bars} of 5 bars', child: Bars(_link.bars, height: 92, color: _link.hasKey ? l.ok : l.red)), const SizedBox.square(dimension: 20)],
+                        Flexible(
+                          fit: bigLetters(context) ? FlexFit.loose : FlexFit.tight,
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [

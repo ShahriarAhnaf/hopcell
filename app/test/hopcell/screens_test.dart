@@ -47,7 +47,7 @@ class PretendRadio extends MeshCoreConnector {
     person(5, 'Hilltop', type: 2, lat: 51.0, lon: -104.1),
   ];
   final groups = [
-    Channel(index: 0, name: 'Public', psk: Uint8List.fromList(List.filled(16, 1))),
+    Channel(index: 0, name: 'Public', psk: Channel.parsePskHex(Channel.publicChannelPsk)),
     Channel(index: 8, name: 'Public', psk: Uint8List.fromList(List.filled(16, 2))),
     Channel(index: 9, name: 'Family', psk: Uint8List.fromList(List.filled(16, 3)), unreadCount: 2),
     Channel(index: 10, name: '#hiking', psk: Uint8List.fromList(List.filled(16, 4))),
@@ -272,7 +272,7 @@ void main() {
         await show(t, const FindRadioScreen(), 'connect', then: () async => expect(find.text('HopCell Hilltop'), findsOneWidget));
         radio.on = true;
       });
-      testWidgets('chats', (t) => show(t, shell(0), 'chats', then: () async => expect(find.text('Robin'), findsOneWidget)));
+      testWidgets('chats', (t) => show(t, shell(0), 'chats', then: () async => expect(find.text('Family'), findsOneWidget)));
       testWidgets('conversation', (t) => show(t, ConversationScreen(person: radio.people.first), 'conversation'));
       testWidgets('group', (t) => show(t, ConversationScreen(group: radio.groups[2]), 'group'));
       testWidgets('talk', (t) => show(t, shell(1), 'talk'));

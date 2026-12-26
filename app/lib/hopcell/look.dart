@@ -42,8 +42,11 @@ class Look {
 const _titles = 'Barlow Semi Condensed';
 TextStyle bigTitle(BuildContext c) => TextStyle(fontFamily: _titles, fontSize: 32, height: 1.1, fontWeight: FontWeight.w700, letterSpacing: -.5, color: Look.of(c).ink);
 TextStyle smallTitle(BuildContext c) => TextStyle(fontFamily: _titles, fontSize: 20, fontWeight: FontWeight.w700, color: Look.of(c).ink);
-TextStyle rowTitle(BuildContext c) => TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: Look.of(c).ink);
-TextStyle softText(BuildContext c, [double size = 14.5]) => TextStyle(fontSize: size, height: 1.3, color: Look.of(c).soft);
+TextStyle rowTitle(BuildContext c) => TextStyle(fontFamily: 'Barlow', fontSize: 17, fontWeight: FontWeight.w600, color: Look.of(c).ink);
+TextStyle softText(BuildContext c, [double size = 14.5]) => TextStyle(fontFamily: 'Barlow', fontWeight: FontWeight.w400, letterSpacing: 0, fontSize: size, height: 1.3, color: Look.of(c).soft);
+
+/// The person asked their phone for large text.
+bool bigLetters(BuildContext c) => MediaQuery.textScalerOf(c).scale(10) > 13;
 
 /// A hexagon with rounded corners, filling [s].
 Path hexagon(Size s) {
@@ -214,11 +217,11 @@ class PanelRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: rowTitle(context)),
+                Text(title, maxLines: bigLetters(context) ? 2 : 1, overflow: TextOverflow.ellipsis, style: rowTitle(context)),
                 if (about != null && about!.isNotEmpty)
                   Text(
                     about!,
-                    maxLines: leading is Icon ? 2 : 1,
+                    maxLines: leading is Icon || bigLetters(context) ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: strong ? softText(context).copyWith(color: Look.of(context).ink, fontWeight: FontWeight.w600) : softText(context),
                   ),

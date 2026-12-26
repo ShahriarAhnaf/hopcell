@@ -129,7 +129,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
-    final on = _link.isHopCell && _link.status?.isTower == false;
+    final on = _link.isHopCell && _link.connector.isConnected && _link.status?.isTower == false;
     final red = Theme.of(context).colorScheme.error;
     if (_recording) {
       return FilledButton.icon(
@@ -645,7 +645,7 @@ class _SignalSheet extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(_link.hasKey ? 'Registered' : 'Not registered', style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: _link.hasKey ? Look.of(context).ok : Look.of(context).red)),
+              Text(_link.hasKey ? 'Registered' : 'Not registered', style: smallTitle(context).copyWith(fontSize: 26, color: _link.hasKey ? Look.of(context).ok : Look.of(context).red)),
               const SizedBox(height: 12),
               Text(why.$1, style: Theme.of(context).textTheme.titleMedium),
               Text(why.$2),
