@@ -26,8 +26,21 @@ using Print = std::function<void(const std::string& line)>;
 enum class Packet : uint8_t { hello = 1, reply = 2, proof = 3, answer = 4, data = 5 };
 
 // What travels inside an encrypted data packet. Empty means "are you there?".
-enum class Inside : uint8_t { text = 1, answer = 2, deliver = 3, received = 4, people = 5, person = 6 };
-enum class TextAnswer : uint8_t { sent = 0, holding = 1, slow_down = 2, refused = 3 };
+enum class Inside : uint8_t {
+  message = 1,   // radio to tower: carry this
+  answer = 2,    // tower to radio: what became of it
+  deliver = 3,   // tower to radio or tower: here is a message
+  received = 4,  // and the reply to that: stop sending it
+  people = 5,    // radio to tower: who is here?
+  person = 6,
+  who = 7,       // send me this person's key
+  groups = 8,    // radio to tower: the groups it belongs to
+  notice = 9,    // a signed ban, removal and so on
+  routes = 10,   // tower to tower: who can be reached through me
+  power = 11,    // tower to radio: the battery is low
+  mesh = 12,     // a whole MeshCore packet, unchanged
+};
+enum class Answer : uint8_t { sent = 0, holding = 1, slow_down = 2, unknown_person = 3, no_permission = 4, low_power = 5, line_busy = 6, too_old = 7 };
 
 // Numbers every packet, so a packet sent twice or replayed is dropped.
 class Link {
@@ -88,13 +101,19 @@ class TowerNode : public Node {
   static constexpr uint32_t join_timeout = 10;
   static constexpr uint32_t silent_timeout = 45;
 
-  static constexpr size_t max_people = 64;    // remembered since the tower started
-  static constexpr size_t max_waiting = 96;   // private messages held
-  static constexpr size_t max_waiting_each = 24;
-  static constexpr size_t max_public = 16;
-  static constexpr uint32_t public_for = 30;  // seconds
+  static constexpr size_t max_people = 128;
+  static constexpr size_t max_groups = 16;           // for each person
+  static constexpr size_t max_waiting = 1200;        // messages and pieces of recordings
+  static constexpr size_t max_voice_each = 3 * VoicePiece::max_pieces;  // held for one person
+  static constexpr uint32_t public_for = 30;         // seconds a Public message is retried
   static constexpr int texts_per_minute = 10;
+  static constexpr int pieces_per_minute = 2 * VoicePiece::max_pieces;
   static constexpr int receipts_per_minute = 60;
+  static constexpr int live_per_minute = 900;
+  static constexpr int emergency_recordings = 3;     // for each person, until an admin answers
+  static constexpr uint32_t live_limit = 60;         // seconds one admin may talk
+  static constexpr uint32_t routes_every = 10;
+  static constexpr uint32_t save_every = 300;
 
   using Node::Node;
   bool start() override;
@@ -103,6 +122,21 @@ class TowerNode : public Node {
   size_t connected() const { return links_.size(); }
   size_t waiting() const { return waiting_.size(); }
 
+  // How much memory held messages may use. The firmware sets it from what the board has.
+  void set_memory(size_t bytes) { memory_ = bytes; }
+  // Joins another tower as well. `everyone` is the address for the first call to it.
+  void link_to(const Peer& everyone) { uplink_ = everyone; }
+  // Battery charge, 0 to 100. Leave unset on mains power.
+  void set_battery(int percent);
+  bool wants_radio() const;     // false below 25%, except in an emergency
+  bool should_shut_down() const { return battery_ <= 10; }
+  void save_held();             // also done every few minutes
+  bool emergency_open() const { return emergency_until_ > now(); }
+
+  // MeshCore over LoRa. Packets pass through unchanged.
+  std::function<void(const Bytes&)> on_mesh_out;
+  void mesh_in(const Bytes& packet);
+
  protected:
   bool run(const std::string& word, const std::string& rest) override;
   void status() override;
@@ -110,33 +144,105 @@ class TowerNode : public Node {
 
  private:
   struct Joining { std::unique_ptr<TowerJoin> join; uint32_t since; };
-  struct Connected { Link link; uint32_t heard; };
+  struct Connected { Link link; uint32_t heard; bool ours = false; uint32_t checked = 0; };
+  struct Person {
+    Credential credential;
+    std::vector<Id> groups;
+    Id via{};                     // the neighbour tower that reaches them, if they aren't here
+    uint8_t hops = 0;             // 0: not reachable through another tower
+    uint32_t route_seen = 0;
+    uint32_t seen = 0, minute = 0, checked = 0;
+    int texts = 0, pieces = 0, receipts = 0, live = 0, emergencies = 0;
+  };
+  struct Waiting {
+    MessageId id;
+    Id from, to;                  // `to` is a person, or a neighbour tower when for_tower is set
+    std::shared_ptr<const Bytes> packet;
+    Kind kind;
+    bool for_tower, keep;
+    uint32_t until, next;
+  };
+  using Links = std::map<Peer, Connected>;
+  using Key = std::pair<Id, MessageId>;
+
   bool load_network();
   bool load_notices();
   bool save_notices();
-  void drop_disallowed();
-  struct Person { Credential credential; uint32_t seen = 0, minute = 0; int texts = 0, receipts = 0; };
-  struct Waiting { MessageId id; Id from, to; std::shared_ptr<const Bytes> packet; bool is_public; uint32_t until, next; };
-  using Links = std::map<Peer, Connected>;
-  Links::iterator link_of(const Id& person);
-  void send_inside(Links::iterator to, const Bytes& plain);
-  void remember(const Credential& c);
-  void forget(const Id& person);
-  bool still_allowed(const Id& person);
+  bool load_held();
   bool own_key_works();
+  void drop_disallowed();
+  void drop_expired();
+  bool allowed(const Credential& c) const;
+  void forget(const Id& who);
+  bool take_notice(const Notice& n, Result& result);
+
+  static bool is_tower(const Links::value_type& l) { return l.second.link.session().peer.pass.role == Role::tower; }
+  static const Pass& pass_of(const Links::value_type& l) { return l.second.link.session().peer.pass; }
+  Links::iterator link_of(const Id& who);
+  Links::iterator next_hop(const Person& p, const Id& id);
+  bool lives_here(const Id& id) { return link_of(id) != links_.end() || people_.at(id).hops == 0; }
+  void send_inside(Links::iterator to, const Bytes& plain);
+  void connect(const Peer& from, const Session& s, bool ours);
+  void remember(const Credential& c);
   void send_person(Links::iterator to, const Id& person);
-  void on_inside(Links::iterator from, const Bytes& plain);
-  std::optional<TextAnswer> take_text(const Credential& from, const Bytes& raw, MessageId& id);
+  void send_routes();
+  void on_inside(const Peer& from, const Bytes& plain);
+  void on_routes(const Id& neighbour, Reader& r);
+  std::optional<Answer> take(const Credential& from, const Bytes& raw, Envelope& e);
+  Answer permission(Person& who, const Envelope& e);
+  bool relay(const Id& neighbour, Envelope e);
+  Answer spread(Envelope e, const Id* came_from);
+  bool take_emergency(const Envelope& e);
+  bool make_room(size_t bytes, const Id& sender);
+  void hold(const Envelope& e, const Id& to, bool for_tower, const std::shared_ptr<const Bytes>& packet, uint32_t until, bool keep);
   void deliver();
+  void note(const std::string& line);
+
   std::map<Id, Person> people_;
-  Id checked_{};
   std::deque<Waiting> waiting_;
-  std::deque<std::pair<Id, MessageId>> recent_;
+  size_t memory_ = 4 * 1024 * 1024, used_ = 0;
+  bool held_changed_ = false, held_loaded_ = false;
+  std::deque<Key> recent_, recent_live_;
+  std::deque<Arr<32>> recent_notices_;
+  std::deque<std::string> log_;
   std::unique_ptr<Tower> tower_;
   std::map<Peer, Joining> joining_;
   Links links_;
   Time newest_notice_ = 0;
+
+  Time emergency_until_ = 0, emergency_said_ = 0;
+  Bytes emergency_news_;
+  Id speaker_{};
+  uint32_t speaking_since_ = 0, spoke_ = 0, rest_until_ = 0;
+  Id rested_{};
+
+  int battery_ = 100;
+  bool radio_resting_ = false;
+  size_t next_notice_ = 0;
+
+  Peer uplink_, up_from_;
+  Radio as_radio_;
+  std::unique_ptr<RadioJoin> up_;
+  uint32_t up_next_ = 0;
 };
+
+// Something for the person holding the radio, or for the app.
+struct Incoming {
+  Kind kind = Kind::text;       // text, voice, live, emergency or group_key
+  MessageId id{};
+  Pass from;
+  std::string where;            // a group's name, "Public", or empty for a private message
+  Id to{};
+  bool emergency = false;
+  Time sent = 0;
+  std::string text;
+  Codec codec = Codec::opus;
+  uint8_t seconds = 0;
+  uint16_t number = 0;          // live voice only
+  Bytes sound;
+  EmergencyNews news;
+};
+enum class Progress : uint8_t { sent = 0, held = 1, delivered = 2, played = 3, failed = 4 };
 
 class RadioNode : public Node {
  public:
@@ -144,41 +250,91 @@ class RadioNode : public Node {
   static constexpr uint32_t ask_again_every = 60;
   static constexpr uint32_t check_every = 10;
   static constexpr uint32_t silent_timeout = 35;
+  static constexpr size_t max_outgoing = 40;
+  static constexpr size_t max_recordings = 6;
+  static constexpr uint32_t people_every = 600;
+  static constexpr size_t max_people = 128;
+  static constexpr size_t max_groups = 16;
+  static constexpr size_t max_carried_notices = 16;
 
   RadioNode(Storage& s, const HardwareId& hw, const canada::CertifiedRadio& r, Peer everyone, Send send, Print print);
   bool start() override;
   void receive(const Peer& from, const Bytes& packet) override;
   void tick(uint32_t seconds) override;
   bool connected() const { return link_ != nullptr; }
-  static constexpr size_t max_outgoing = 24;
-  static constexpr uint32_t people_every = 600;
-  static constexpr size_t max_people = 64;
+  std::string tower_name() const { return link_ ? link_->session().peer.pass.name : ""; }
+  Level level() const { return radio_.credential ? radio_.credential->pass.level : Level::none; }
+  const std::string& name() const { return radio_.name; }
+  const SigningKey& signing_key() const { return key_; }
+
+  const std::map<Id, Credential>& people() const { return people_; }
+  bool here(const Id& person) const { return link_ && here_.count(person); }
+  const std::vector<Group>& groups() const { return groups_; }
+  bool add_group(const Group& g);
+  bool leave_group(const Id& id);
+  bool invite(const Id& person, const Group& g);
+
+  // `to` is a person, a group or to_everyone. Returns the message's ID, or nothing if it can't go.
+  std::optional<MessageId> send_text(const Id& to, const std::string& text, bool emergency = false);
+  std::optional<MessageId> send_voice(const Id& to, Codec codec, uint8_t seconds, const Bytes& sound, Range range = Range::local, bool emergency = false);
+  bool send_live(const Id& to, const MessageId& talk, uint16_t number, Codec codec, const Bytes& sound);
+  void played(const Id& from, const MessageId& recording);
+  // Text to every admin, and to Public. Returns how many admins it is going to.
+  size_t call_for_help(const std::string& place);
+  bool send_news(EmergencyStep step, const Id& person = {});
+
+  std::function<void(const Incoming&)> on_incoming;
+  std::function<void(const MessageId&, Progress)> on_progress;
+  std::function<void(const Id&)> on_person;
+  std::function<void(const Bytes&)> on_mesh;
+  bool send_mesh(const Bytes& packet);  // false if there is no tower to pass it to
 
  protected:
   bool run(const std::string& word, const std::string& rest) override;
   void status() override;
 
  private:
+  struct Outgoing { Envelope message; uint32_t next = 0; bool from_recording = false; };
+  struct Recording { MessageId id; Id to; Codec codec; uint8_t seconds; Bytes sound; Range range; bool emergency; size_t next = 0; };
+  struct Unconfirmed { MessageId id, envelope; Id to; std::string name; Time until; };
+  struct Arriving { std::vector<Bytes> pieces; size_t have = 0; uint32_t last = 0; };
+  using Key = std::pair<Id, MessageId>;
+
   void begin();
   void stop(uint32_t wait);
-  struct Outgoing { Envelope message; uint32_t next = 0; };
-  struct Unconfirmed { MessageId id; Id to; std::string name; Time until; };
   void send_inside(const Bytes& plain);
   void on_inside(const Bytes& plain);
-  void on_message(const Credential& from, const Envelope& e);
+  bool on_message(const Envelope& e);
+  void show(const Incoming& i);
+  void on_answer(const MessageId& id, Answer a);
+  void tell(const MessageId& id, Progress p);
   void send_waiting();
   void ask_people();
-  bool queue(const Envelope& e);
-  void write_to(const std::string& who, const std::string& text);
+  void send_groups();
+  std::optional<Envelope> make(Kind kind, const Id& to, const Bytes& plain, Range range, bool emergency);
+  bool queue(const Envelope& e, bool from_recording = false);
+  const Group* group(const Id& id) const;
+  std::string name_for(const Id& to) const;
+  // By name or code. Says why if there isn't exactly one.
+  std::optional<Id> find(const std::string& who, bool groups_too);
+  bool save_groups();
+
   std::map<Id, Credential> people_;
+  std::map<Id, bool> here_;
+  std::vector<Group> groups_;
   std::deque<Outgoing> outgoing_;
+  std::deque<Recording> recordings_;
   std::deque<Unconfirmed> unconfirmed_;
-  std::deque<std::pair<Id, MessageId>> recent_;
+  std::map<Key, Arriving> arriving_;
+  std::deque<Key> recent_, finished_;
+  std::deque<Bytes> notices_;
   Peer everyone_, tower_;
   Radio radio_;
   std::unique_ptr<RadioJoin> join_;
   std::unique_ptr<Link> link_;
   uint32_t next_ = 0, heard_ = 0, last_check_ = 0, next_people_ = 0, show_people_until_ = 0;
+  uint32_t next_alarm_ = 0;
+  Id alarm_{};
 };
 
 std::string to_hex(const uint8_t* p, size_t n);

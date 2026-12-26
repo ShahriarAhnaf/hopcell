@@ -29,33 +29,42 @@ Envelope start(Kind kind, const SigningKey& from, Time now) {
   random_bytes(e.id.data(), e.id.size());
   e.from = permanent_id(from.pub);
   e.created = now;
-  e.minutes = day;
+  e.minutes = kind == Kind::live ? 1 : kind == Kind::emergency ? EmergencyNews::lasts_minutes : day;
   return e;
 }
 
-// Signed first, then locked, so the network can't see who a signature belongs to or swap it.
-bool lock(Envelope& e, const SigningKey& from, const PublicKey& to, const Bytes& plain) {
-  e.flags = Envelope::is_private;
-  e.to = permanent_id(to);
-  const auto theirs = exchange_key_of(to);
-  if (!theirs) return false;
-  ExchangeKey once = ExchangeKey::generate();
-  auto shared = shared_secret(once, *theirs);
-  wipe(once.secret.data(), once.secret.size());
-  if (!shared) return false;
+bool allowed_size(Kind kind, const Bytes& plain, Time now) {
+  return now != 0 && !plain.empty() && plain.size() <= (kind == Kind::text ? max_text : VoicePiece::max_data + 16);
+}
+
+// Signed first, then locked, so the network can't see a signature or swap it.
+void lock(Envelope& e, const SigningKey& from, const PublicKey& once, const Arr<32>& key, const Bytes& plain) {
   Writer inside;
   inside.raw(plain);
   inside.arr(sign(from, domain, to_sign(e, plain)));
-  Arr<32> key = key_for(*shared, once.pub, to);
   Writer w;
-  w.arr(once.pub);
+  w.arr(once);
   w.raw(seal(key, 0, hash(domain, e.signed_part()), inside.out));
   e.content = w.out;
-  wipe(shared->data(), shared->size());
-  wipe(key.data(), key.size());
-  return true;
+}
+
+Arr<32> group_message_key(const Group& g, const PublicKey& once) {
+  return keyed_hash(g.key, "Winternet group message", Bytes(once.begin(), once.end()));
 }
 }  // namespace
+
+Id Group::id() const {
+  const Arr<32> h = hash("Winternet group", Bytes(key.begin(), key.end()));
+  Id i{};
+  std::copy(h.begin(), h.begin() + 16, i.begin());
+  return i;
+}
+Group Group::create(const std::string& name) {
+  Group g;
+  g.name = name;
+  random_bytes(g.key.data(), g.key.size());
+  return g;
+}
 
 Time Envelope::time_left(Time now) const {
   if (now == 0 || uint64_t(created) > uint64_t(now) + clock_slack) return 0;
@@ -96,24 +105,51 @@ std::optional<Envelope> Envelope::decode(const Bytes& b) {
   e.minutes = r.u16();
   e.content = r.rest();
   if (!r.ok() || v != version || e.content.empty() || e.content.size() > max_content) return std::nullopt;
-  if (kind != uint8_t(Kind::text) && kind != uint8_t(Kind::receipt)) return std::nullopt;
+  if (kind < uint8_t(Kind::text) || kind > uint8_t(Kind::group_key)) return std::nullopt;
   e.kind = Kind(kind);
-  // Public texts are readable. Everything to one person is private.
-  if (e.flags != (e.is_public() ? 0 : is_private) || (e.is_public() && e.kind != Kind::text)) return std::nullopt;
+  const uint8_t shape = e.flags & uint8_t(~is_emergency);
+  const bool anyone = e.kind == Kind::text || e.kind == Kind::voice || e.kind == Kind::live;
+  if (e.is_public()) {
+    if ((shape & 7) != 0 || shape >> range_shift > uint8_t(Range::cluster) || !(anyone || e.kind == Kind::emergency)) return std::nullopt;
+  } else if (shape == (is_private | for_group)) {
+    if (!anyone) return std::nullopt;
+  } else if (shape != is_private || e.kind == Kind::emergency) {
+    return std::nullopt;
+  }
   return e;
 }
 
-std::optional<Envelope> private_text(const SigningKey& from, const PublicKey& to, const std::string& text, Time now) {
-  if (text.empty() || text.size() > max_text || now == 0) return std::nullopt;
-  Envelope e = start(Kind::text, from, now);
-  if (!lock(e, from, to, Bytes(text.begin(), text.end()))) return std::nullopt;
+std::optional<Envelope> to_person(Kind kind, const SigningKey& from, const PublicKey& to, const Bytes& plain, Time now, bool emergency) {
+  if (!allowed_size(kind, plain, now)) return std::nullopt;
+  const auto theirs = exchange_key_of(to);
+  if (!theirs) return std::nullopt;
+  Envelope e = start(kind, from, now);
+  e.flags = uint8_t(Envelope::is_private | (emergency ? Envelope::is_emergency : 0));
+  e.to = permanent_id(to);
+  ExchangeKey once = ExchangeKey::generate();
+  auto shared = shared_secret(once, *theirs);
+  wipe(once.secret.data(), once.secret.size());
+  if (!shared) return std::nullopt;
+  lock(e, from, once.pub, key_for(*shared, once.pub, to), plain);
+  wipe(shared->data(), shared->size());
   return e;
 }
 
-std::optional<Envelope> public_text(const SigningKey& from, const std::string& text, Time now) {
-  if (text.empty() || text.size() > max_text || now == 0) return std::nullopt;
-  Envelope e = start(Kind::text, from, now);
-  const Bytes plain(text.begin(), text.end());
+std::optional<Envelope> to_group(Kind kind, const SigningKey& from, const Group& to, const Bytes& plain, Time now, bool emergency) {
+  if (!allowed_size(kind, plain, now)) return std::nullopt;
+  Envelope e = start(kind, from, now);
+  e.flags = uint8_t(Envelope::is_private | Envelope::for_group | (emergency ? Envelope::is_emergency : 0));
+  e.to = to.id();
+  PublicKey once{};
+  random_bytes(once.data(), once.size());
+  lock(e, from, once, group_message_key(to, once), plain);
+  return e;
+}
+
+std::optional<Envelope> to_all(Kind kind, const SigningKey& from, const Bytes& plain, Time now, Range range, bool emergency) {
+  if (!allowed_size(kind, plain, now)) return std::nullopt;
+  Envelope e = start(kind, from, now);
+  e.flags = uint8_t(uint8_t(range) << Envelope::range_shift | (emergency ? Envelope::is_emergency : 0));
   Writer w;
   w.raw(plain);
   w.arr(sign(from, domain, to_sign(e, plain)));
@@ -121,42 +157,123 @@ std::optional<Envelope> public_text(const SigningKey& from, const std::string& t
   return e;
 }
 
-Envelope receipt_for(const Envelope& received, const SigningKey& from, const PublicKey& to, Time now) {
-  Envelope e = start(Kind::receipt, from, now);
-  if (!lock(e, from, to, Bytes(received.id.begin(), received.id.end()))) e.content.clear();
-  return e;
+std::optional<Envelope> private_text(const SigningKey& from, const PublicKey& to, const std::string& text, Time now) {
+  return to_person(Kind::text, from, to, Bytes(text.begin(), text.end()), now);
+}
+std::optional<Envelope> public_text(const SigningKey& from, const std::string& text, Time now) {
+  return to_all(Kind::text, from, Bytes(text.begin(), text.end()), now);
 }
 
-Read open_message(const Envelope& e, const SigningKey& me, const Pass& sender, Time now, Opened& out) {
+Read open_message(const Envelope& e, const SigningKey& me, const Pass& sender, Time now, Opened& out, const Group* group) {
   if (e.from != sender.id()) return Read::wrong_sender;
-  if (!e.is_public() && e.to != permanent_id(me.pub)) return Read::not_for_me;
   if (e.time_left(now) == 0) return Read::expired;
+  if (e.to_group() ? !group || e.to != group->id() : !e.is_public() && e.to != permanent_id(me.pub)) return Read::not_for_me;
   Bytes inside = e.content;
   if (!e.is_public()) {
     if (e.content.size() <= 32) return Read::malformed;
-    ExchangeKey mine = exchange_key_of(me);
     PublicKey once{};
     std::copy(e.content.begin(), e.content.begin() + 32, once.begin());
-    const auto shared = shared_secret(mine, once);
-    wipe(mine.secret.data(), mine.secret.size());
-    if (!shared) return Read::damaged;
-    auto opened = open(key_for(*shared, once, me.pub), 0, hash(domain, e.signed_part()), Bytes(e.content.begin() + 32, e.content.end()));
+    Arr<32> key{};
+    if (e.to_group()) {
+      key = group_message_key(*group, once);
+    } else {
+      ExchangeKey mine = exchange_key_of(me);
+      const auto shared = shared_secret(mine, once);
+      wipe(mine.secret.data(), mine.secret.size());
+      if (!shared) return Read::damaged;
+      key = key_for(*shared, once, me.pub);
+    }
+    auto opened = open(key, 0, hash(domain, e.signed_part()), Bytes(e.content.begin() + 32, e.content.end()));
+    wipe(key.data(), key.size());
     if (!opened) return Read::damaged;
     inside = std::move(*opened);
   }
   if (inside.size() <= 64) return Read::malformed;
-  const Bytes plain(inside.begin(), inside.end() - 64);
+  Bytes plain(inside.begin(), inside.end() - 64);
   Signature sig{};
   std::copy(inside.end() - 64, inside.end(), sig.begin());
   if (!verify(sender.key, domain, to_sign(e, plain), sig)) return Read::damaged;
-  if (e.kind == Kind::receipt) {
-    if (plain.size() != out.receipt_for.size()) return Read::malformed;
-    std::copy(plain.begin(), plain.end(), out.receipt_for.begin());
-  } else {
+  if (e.kind == Kind::text) {
     if (plain.size() > max_text) return Read::malformed;
     out.text.assign(plain.begin(), plain.end());
   }
+  out.plain = std::move(plain);
   return Read::ok;
+}
+
+Bytes VoicePiece::encode() const {
+  Writer w;
+  w.arr(recording);
+  w.u8(index);
+  w.u8(count);
+  w.u8(uint8_t(codec));
+  w.u8(seconds);
+  w.raw(data);
+  return w.out;
+}
+std::optional<VoicePiece> VoicePiece::decode(const Bytes& b) {
+  Reader r(b);
+  VoicePiece p;
+  p.recording = r.arr<8>();
+  p.index = r.u8();
+  p.count = r.u8();
+  p.codec = Codec(r.u8());
+  p.seconds = r.u8();
+  p.data = r.rest();
+  if (!r.ok() || p.index >= p.count || p.count > max_pieces || p.data.empty() || p.data.size() > max_data) return std::nullopt;
+  if (p.codec != Codec::opus && p.codec != Codec::codec2_1600) return std::nullopt;
+  return p;
+}
+
+Bytes LiveFrame::encode() const {
+  Writer w;
+  w.arr(talk);
+  w.u16(number);
+  w.u8(uint8_t(codec));
+  w.raw(data);
+  return w.out;
+}
+std::optional<LiveFrame> LiveFrame::decode(const Bytes& b) {
+  Reader r(b);
+  LiveFrame f;
+  f.talk = r.arr<8>();
+  f.number = r.u16();
+  f.codec = Codec(r.u8());
+  f.data = r.rest();
+  if (!r.ok() || f.data.empty() || f.data.size() > max_data) return std::nullopt;
+  if (f.codec != Codec::opus && f.codec != Codec::codec2_1600) return std::nullopt;
+  return f;
+}
+
+Bytes Receipt::encode() const {
+  Writer w;
+  w.arr(of);
+  w.u8(played);
+  return w.out;
+}
+std::optional<Receipt> Receipt::decode(const Bytes& b) {
+  Reader r(b);
+  Receipt x;
+  x.of = r.arr<8>();
+  x.played = r.u8() == 1;
+  if (!r.done()) return std::nullopt;
+  return x;
+}
+
+Bytes EmergencyNews::encode() const {
+  Writer w;
+  w.u8(uint8_t(step));
+  w.arr(person);
+  return w.out;
+}
+std::optional<EmergencyNews> EmergencyNews::decode(const Bytes& b) {
+  Reader r(b);
+  EmergencyNews n;
+  const uint8_t s = r.u8();
+  n.person = r.arr<16>();
+  if (!r.done() || s > uint8_t(EmergencyStep::answer)) return std::nullopt;
+  n.step = EmergencyStep(s);
+  return n;
 }
 
 }  // namespace hopcell

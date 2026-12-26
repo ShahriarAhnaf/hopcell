@@ -36,15 +36,18 @@ struct Air {
   std::deque<Item> queue;
   std::vector<Item> seen;
   std::map<Peer, Node*> nodes;
+  std::map<Peer, Peer> home;  // which tower hears a radio's first call; "tower" if not listed
   std::function<bool(const Item&)> lose = [](const Item&) { return false; };
+  std::function<void()> each_second;
   uint32_t seconds = 0;
 
   Send from(const Peer& me) {
-    return [this, me](const Peer& to, const Bytes& d) { queue.push_back({me, to == "all" ? "tower" : to, d}); };
+    return [this, me](const Peer& to, const Bytes& d) { queue.push_back({me, to != "all" ? to : home.count(me) ? home[me] : "tower", d}); };
   }
   void run(uint32_t for_seconds) {
     for (uint32_t end = seconds + for_seconds; seconds < end;) {
       seconds++;
+      if (each_second) each_second();
       for (auto& n : nodes) n.second->tick(seconds);
       while (!queue.empty()) {
         const Item i = queue.front();
@@ -330,7 +333,7 @@ static void setup_is_for_this_tower_only() {
 
 // A tower with several people, all joined.
 struct Town {
-  struct Member { Flash flash; Lines says; HardwareId hw{}; std::unique_ptr<RadioNode> radio; std::string name; };
+  struct Member { Flash flash; Lines says; HardwareId hw{}; std::unique_ptr<RadioNode> radio; std::unique_ptr<TowerNode> tower; std::string name; };
   World w;
   std::map<std::string, Member> people;
 
@@ -349,7 +352,7 @@ struct Town {
     return *m.radio;
   }
   Id tag(const std::string& n) { return hardware_tag(w.secret, people[n].hw); }
-  void add(const std::string& n) {
+  void add(const std::string& n, Level level = Level::user) {
     Member& m = people[n];
     m.name = n.substr(0, n.find('#'));
     random_bytes(m.hw.data(), m.hw.size());
@@ -358,10 +361,26 @@ struct Town {
     r.command("owner " + to_hex(w.owner.owner.data(), 32));
     r.command("name " + m.name);
     // Saves the key directly. asks_then_joins covers asking for one.
-    m.flash.data["pass"] = issue(w.owner, r.key(), tag(n), Grant{Role::client, Level::user, m.name, 2, 365}, w.time())->encode();
+    m.flash.data["pass"] = issue(w.owner, r.key(), tag(n), Grant{Role::client, level, m.name, 2, 365}, w.time())->encode();
     boot(n);
     w.air.run(2);
   }
+  // Another tower. Radios given to it reach only that one.
+  TowerNode& tower(const std::string& n) {
+    Member& m = people[n];
+    m.name = n;
+    random_bytes(m.hw.data(), m.hw.size());
+    m.tower = std::make_unique<TowerNode>(m.flash, m.hw, canada::halow_radios[0], w.air.from(n), m.says.print());
+    w.air.nodes[n] = m.tower.get();
+    m.tower->start();
+    m.tower->command("time " + std::to_string(w.time()));
+    m.tower->command("label " + label);
+    const auto c = issue(w.owner, m.tower->key(), tag(n), Grant{Role::tower, Level::none, n, 3, 365}, w.time());
+    m.tower->command("setup " + to_hex(w.owner.owner.data(), 32) + " " + to_hex(w.secret.data(), 32) + " " + to_hex(c->encode()));
+    return *m.tower;
+  }
+  TowerNode& tower_at(const std::string& n) { return *people[n].tower; }
+  void move(const std::string& radio, const std::string& to) { w.air.home[radio] = to; }
   RadioNode& operator[](const std::string& n) { return *people[n].radio; }
   Lines& says(const std::string& n) { return people[n].says; }
   int count(const std::string& n, const std::string& part) {
@@ -370,7 +389,7 @@ struct Town {
     return c;
   }
   void away(const std::string& n) { w.air.nodes.erase(n); }
-  void back(const std::string& n) { w.air.nodes[n] = people[n].radio.get(); }
+  void back(const std::string& n) { w.air.nodes[n] = people[n].radio ? static_cast<Node*>(people[n].radio.get()) : people[n].tower.get(); }
 };
 
 static void private_texts() {
@@ -492,7 +511,7 @@ static void banned_tower_serves_nobody() {
 static void names_and_limits() {
   Town t({"Ana", "Ben", "Ben#2"});
   t["Ana"].command("text Ben: which one");
-  CHECK(t.count("Ana", "More than one person") == 1);
+  CHECK(t.count("Ana", "More than one has that name") == 1);
   t["Ana"].command("text " + request_code(t["Ben#2"].key()) + ": you");
   t.w.air.run(5);
   CHECK(t.count("Ben#2", ": you") == 1 && t.count("Ben", ": you") == 0);
@@ -583,9 +602,9 @@ static void hostile_member() {
   // Writing as Ana, an old message, and one to a stranger.
   Envelope e = *public_text(r.key, "I am Ana", w.time());
   e.from = permanent_id(t["Ana"].key());
-  say(Inside::text, e.encode());
-  say(Inside::text, public_text(r.key, "old", w.time() - 25 * 3600)->encode());
-  say(Inside::text, private_text(r.key, SigningKey::generate().pub, "who", w.time())->encode());
+  say(Inside::message, e.encode());
+  say(Inside::message, public_text(r.key, "old", w.time() - 25 * 3600)->encode());
+  say(Inside::message, private_text(r.key, SigningKey::generate().pub, "who", w.time())->encode());
   CHECK(w.tower->waiting() == 0);
   // Making Ben's messages disappear.
   t.away("Ben");
@@ -603,14 +622,420 @@ static void hostile_member() {
   CHECK(w.tower->waiting() == held);
   // Filling the tower: Ana's message must stay.
   for (int i = 0; i < 500; i++) {
-    say(Inside::text, private_text(r.key, t["Ben"].key(), "spam", w.time())->encode());
+    say(Inside::message, private_text(r.key, t["Ben"].key(), "spam", w.time())->encode());
     if (i % 5 == 0) { w.air.seconds += 1; w.tower->tick(w.air.seconds); }
   }
-  CHECK(w.tower->waiting() <= held + TowerNode::max_waiting_each);
+  CHECK(w.tower->waiting() <= TowerNode::max_waiting);
   w.air.queue.clear();
   t.back("Ben");
   w.air.run(90);
   CHECK(t.count("Ben", "keep me") == 1);
+}
+
+static Bytes sound_of(size_t n, uint8_t seed) {
+  Bytes b(n);
+  for (size_t i = 0; i < n; i++) b[i] = uint8_t(i * 7 + i / 251 + seed);
+  return b;
+}
+struct Ear {
+  std::vector<Incoming> heard;
+  void listen(RadioNode& r) { r.on_incoming = [this](const Incoming& i) { heard.push_back(i); }; }
+  int count(Kind k) const { return int(std::count_if(heard.begin(), heard.end(), [k](const Incoming& i) { return i.kind == k; })); }
+};
+
+static void voice_messages() {
+  Town t({"Ana", "Ben", "Cam"});
+  Ear ben, cam;
+  ben.listen(t["Ben"]);
+  cam.listen(t["Cam"]);
+  std::vector<Progress> progress;
+  t["Ana"].on_progress = [&](const MessageId&, Progress p) { progress.push_back(p); };
+  const Id to_ben = permanent_id(t["Ben"].key());
+  const Bytes sound = sound_of(30000, 1);
+  t.w.air.seen.clear();
+  CHECK(t["Ana"].send_voice(to_ben, Codec::opus, 30, sound));
+  CHECK(!t["Ana"].send_voice(to_ben, Codec::opus, 30, sound));  // one at a time
+  t.w.air.run(3);
+  CHECK(ben.count(Kind::voice) == 1 && ben.heard[0].sound == sound && ben.heard[0].seconds == 30 && cam.heard.empty());
+  CHECK((progress == std::vector<Progress>{Progress::sent, Progress::delivered}));
+  for (const auto& i : t.w.air.seen) CHECK(i.data.size() <= 1400);
+  t["Ben"].played(permanent_id(t["Ana"].key()), ben.heard[0].id);
+  t.w.air.run(2);
+  CHECK(progress.back() == Progress::played);
+  // Too long, and to nobody.
+  CHECK(!t["Ana"].send_voice(to_ben, Codec::opus, 60, sound_of(50000, 2)));
+  CHECK(!t["Ana"].send_voice(Id{9}, Codec::opus, 1, sound_of(10, 2)));
+}
+
+static void voice_survives_losses_and_absence() {
+  Town t({"Ana", "Ben"});
+  Ear ben;
+  ben.listen(t["Ben"]);
+  const Id to_ben = permanent_id(t["Ben"].key());
+  uint32_t n = 3;
+  t.w.air.lose = [&n](const Air::Item&) { return ((n = n * 1103515245 + 12345) >> 16) % 4 == 0; };
+  const Bytes a = sound_of(20000, 4), b = sound_of(9000, 5);
+  CHECK(t["Ana"].send_voice(to_ben, Codec::opus, 20, a));
+  t.w.air.run(300);
+  CHECK(ben.count(Kind::voice) == 1 && ben.heard[0].sound == a);
+  t.w.air.lose = [](const Air::Item&) { return false; };
+  t.w.air.run(100);
+  t.away("Ben");
+  t.w.air.run(60);
+  CHECK(t["Ana"].send_voice(to_ben, Codec::opus, 9, b));
+  t.w.air.run(600);
+  CHECK(t.w.tower->waiting() == 11);
+  t.back("Ben");
+  t.w.air.run(60);
+  CHECK(ben.count(Kind::voice) == 2 && ben.heard.back().sound == b && t.w.tower->waiting() == 0);
+}
+
+static void levels_limit_public_voice() {
+  Town t({"Ana"});
+  t.add("Ann", Level::announcer);
+  t.add("Bro", Level::broadcaster);
+  t.add("Far");
+  t.w.air.run(5);
+  Ear far;
+  far.listen(t["Far"]);
+  const Bytes s = sound_of(2000, 1);
+  int expected = 0;
+  for (const char* who : {"Ana", "Ann", "Bro"})
+    for (Range r : {Range::local, Range::area, Range::cluster}) {
+      const bool ok = r == Range::local || std::string(who) == "Bro" || (std::string(who) == "Ann" && r == Range::area);
+      expected += ok;
+      CHECK(t[who].send_voice(to_everyone, Codec::opus, 2, s, r));
+      t.w.air.run(5);
+      CHECK(far.count(Kind::voice) == expected);
+    }
+  CHECK(t.says("Ana").has("You don't have permission"));
+}
+
+static void private_groups() {
+  Town t({"Ana", "Ben", "Cam"});
+  Ear ben, cam;
+  ben.listen(t["Ben"]);
+  cam.listen(t["Cam"]);
+  t["Ana"].command("group new Hikers");
+  t["Ana"].command("group add Hikers: Ben");
+  t.w.air.run(3);
+  CHECK(t.says("Ben").has("added you to the group Hikers") && t["Ben"].groups().size() == 1);
+  t["Ana"].command("text Hikers: Trail is open");
+  CHECK(t["Ana"].send_voice(t["Ana"].groups()[0].id(), Codec::opus, 3, sound_of(3000, 1)));
+  t.w.air.run(5);
+  CHECK(t.count("Ben", "[Hikers] Ana: Trail is open") == 1 && ben.count(Kind::voice) == 1);
+  CHECK(cam.heard.empty());
+  // Held while away, and remembered after a restart.
+  t.away("Ben");
+  t.w.air.run(60);
+  t["Ana"].command("text Hikers: Second");
+  t.w.air.run(60);
+  t.boot("Ben");
+  t.w.air.run(60);
+  CHECK(t.count("Ben", "[Hikers] Ana: Second") == 1);
+  // Someone without the group's key can't write to it, even knowing its ID.
+  Group fake = Group::create("Hikers");
+  const auto e = to_group(Kind::text, t["Cam"].signing_key(), fake, Bytes{'x'}, t.w.time());
+  Envelope moved = *e;
+  moved.to = t["Ana"].groups()[0].id();
+  Opened o;
+  Pass cp;
+  cp.key = t["Cam"].key();
+  CHECK(open_message(moved, t["Ana"].signing_key(), cp, t.w.time(), o, &t["Ana"].groups()[0]) != Read::ok);
+  t["Ben"].command("group leave Hikers");
+  t["Ana"].command("text Hikers: Third");
+  t.w.air.run(5);
+  CHECK(!t.says("Ben").has("Third"));
+}
+
+static void emergencies() {
+  Town t({"Ana", "Ben"});
+  t.add("Adm", Level::admin);
+  t.w.air.run(5);
+  Ear adm, ben;
+  adm.listen(t["Adm"]);
+  ben.listen(t["Ben"]);
+  t["Ana"].command("emergency 49.1, -123.2");
+  CHECK(t.says("Ana").has("1 admin.") && t.says("Ana").has("does not call 911"));
+  CHECK(t["Ana"].send_voice(to_everyone, Codec::opus, 5, sound_of(5000, 1), Range::cluster, true));
+  t.w.air.run(35);
+  CHECK(t.count("Adm", "At 49.1, -123.2") == 1 && t.count("Adm", "*** EMERGENCY: Ana") >= 3);
+  CHECK(t.count("Ben", "EMERGENCY. Ana needs help.") == 1 && !t.says("Ben").has("49.1"));
+  CHECK(adm.count(Kind::voice) == 1 && ben.count(Kind::voice) == 1);
+  t["Adm"].command("helping");
+  t.w.air.run(3);
+  CHECK(t.says("Ana").has("Adm is helping you"));
+  t.says("Adm").all.clear();
+  t.w.air.run(40);
+  CHECK(!t.says("Adm").has("*** EMERGENCY"));
+
+  // Live voice: only an admin, and only while an emergency is open.
+  const MessageId talk{1, 2, 3};
+  auto talks = [&](const char* who) {
+    for (int i = 0; i < 4; i++) t[who].send_live(to_everyone, talk, uint16_t(i), Codec::opus, sound_of(48, uint8_t(i)));
+    t.w.air.run(1);
+  };
+  talks("Adm");
+  CHECK(ben.count(Kind::live) == 0);
+  t["Ben"].command("emergency open");
+  t.w.air.run(3);
+  CHECK(!t.w.tower->emergency_open());
+  t["Adm"].command("emergency open");
+  t.w.air.run(3);
+  CHECK(t.w.tower->emergency_open() && t.says("Ana").has("EMERGENCY opened by Adm"));
+  talks("Adm");
+  CHECK(ben.count(Kind::live) == 4);
+  talks("Ana");
+  CHECK(ben.count(Kind::live) == 4);
+  t["Adm"].command("emergency close");
+  t.w.air.run(3);
+  talks("Adm");
+  CHECK(!t.w.tower->emergency_open() && ben.count(Kind::live) == 4);
+  t["Adm"].command("emergency open");
+  t.w.air.run(3700);
+  CHECK(!t.w.tower->emergency_open());
+}
+
+static void live_voice_has_one_speaker() {
+  Town t({"Ben"});
+  t.add("Ada", Level::admin);
+  t.add("Bob", Level::admin);
+  t.w.air.run(5);
+  Ear ben;
+  ben.listen(t["Ben"]);
+  t["Ada"].command("emergency open");
+  t.w.air.run(3);
+  uint16_t n = 0;
+  std::map<std::string, int> heard;
+  t.w.air.each_second = [&] {
+    for (int i = 0; i < 4; i++, n++) {
+      t["Ada"].send_live(to_everyone, MessageId{1}, n, Codec::opus, sound_of(48, 1));
+      if (n > 8) t["Bob"].send_live(to_everyone, MessageId{2}, n, Codec::opus, sound_of(48, 1));
+    }
+  };
+  t.w.air.run(30);
+  for (const auto& i : ben.heard) heard[i.from.name]++;
+  CHECK(heard["Ada"] >= 110 && heard["Bob"] == 0 && t.says("Bob").has("Someone else is talking"));
+  t.w.air.run(45);
+  heard.clear();
+  for (const auto& i : ben.heard) heard[i.from.name]++;
+  CHECK(heard["Ada"] <= 4 * 62 && heard["Bob"] > 0);  // a minute at most, then the next one
+}
+
+static void revoked_people_can_still_ask_for_help() {
+  Town t({"Ana", "Ben"});
+  t.add("Adm", Level::admin);
+  t.w.air.run(5);
+  const auto n = make_notice(t.w.owner, Action::revoke, permanent_id(t["Ana"].key()), t.tag("Ana"), "false alarms", 1, t.w.time());
+  t.w.tower->command("notice " + to_hex(n->encode()));
+  Ear ben;
+  ben.listen(t["Ben"]);
+  t["Ana"].command("emergency home");
+  t["Ana"].send_voice(to_everyone, Codec::opus, 5, sound_of(5000, 1), Range::cluster, true);
+  t.w.air.run(10);
+  CHECK(t.says("Adm").has("Ana needs help") && ben.heard.empty());
+  t["Ana"].command("text Ben: normal text");
+  t.w.air.run(5);
+  CHECK(ben.count(Kind::text) == 1);
+}
+
+// Three towers in a line: tower - B - C. Only neighbours are linked.
+struct Line : Town {
+  Line() : Town({"Ana"}) {
+    tower("B").link_to("all");
+    tower("C").link_to("all");
+    move("C", "B");
+    move("Bea", "B");
+    move("Cat", "C");
+    w.air.run(5);
+    add("Bea");
+    add("Cat");
+    add("Bro", Level::broadcaster);
+    w.air.run(30);
+  }
+};
+
+static void linked_towers() {
+  Line t;
+  Ear bea, cat;
+  bea.listen(t["Bea"]);
+  cat.listen(t["Cat"]);
+  CHECK(t.w.tower->connected() == 3 && t.tower_at("B").connected() == 3 && t.tower_at("C").connected() == 2);
+  t["Ana"].command("text Cat: across three towers");
+  t["Cat"].command("text Ana: and back");
+  t.w.air.run(10);
+  CHECK(t.count("Cat", "[Private] Ana: across three towers") == 1 && t.count("Ana", "Delivered to Cat.") == 1);
+  CHECK(t.count("Ana", "[Private] Cat: and back") == 1 && t.count("Cat", "Delivered to Ana.") == 1);
+  const Bytes s = sound_of(12000, 3);
+  CHECK(t["Ana"].send_voice(permanent_id(t["Cat"].key()), Codec::opus, 12, s));
+  t.w.air.run(10);
+  CHECK(cat.count(Kind::voice) == 1 && cat.heard.back().sound == s);
+  t["Ana"].command("public to all");
+  t.w.air.run(10);
+  CHECK(t.count("Bea", "to all") == 1 && t.count("Cat", "to all") == 1);
+  // Local reaches only the next tower. Cluster reaches all.
+  bea.heard.clear();
+  cat.heard.clear();
+  t["Bro"].send_voice(to_everyone, Codec::opus, 2, sound_of(2000, 1), Range::local);
+  t.w.air.run(10);
+  CHECK(bea.count(Kind::voice) == 1 && cat.count(Kind::voice) == 0);
+  t["Bro"].send_voice(to_everyone, Codec::opus, 2, sound_of(2000, 1), Range::cluster);
+  t.w.air.run(10);
+  CHECK(bea.count(Kind::voice) == 2 && cat.count(Kind::voice) == 1);
+  for (const char* x : {"B", "C"}) CHECK(t.tower_at(x).waiting() == 0);
+  CHECK(t.w.tower->waiting() == 0);
+
+  t["Ana"].command("group new Trio");
+  t["Ana"].command("group add Trio: Cat");
+  t.w.air.run(10);
+  t["Cat"].command("text Trio: group works");
+  t.w.air.run(10);
+  CHECK(t.count("Ana", "[Trio] Cat: group works") == 1 && !t.says("Bea").has("group works"));
+}
+
+static void bans_spread_between_towers() {
+  Line t;
+  const auto n = make_notice(t.w.owner, Action::ban, permanent_id(t["Cat"].key()), t.tag("Cat"), "test", 1, t.w.time());
+  t.w.tower->command("notice " + to_hex(n->encode()));
+  t.w.air.run(5);
+  CHECK(!t["Cat"].connected() || t.tower_at("C").connected() == 1);
+  t.w.air.run(100);
+  CHECK(!t["Cat"].connected() && t.says("Cat").has("banned"));
+
+  // Two separate networks of towers: a person walking between them carries the ban.
+  Town u({"Ana", "Eve"});
+  u.tower("Lone");
+  const auto m = make_notice(u.w.owner, Action::ban, permanent_id(u["Eve"].key()), u.tag("Eve"), "test", 1, u.w.time());
+  u.w.tower->command("notice " + to_hex(m->encode()));
+  u.w.air.run(5);
+  u.move("Eve", "Lone");
+  u.w.air.run(100);
+  CHECK(u["Eve"].connected());  // it hasn't heard yet
+  u.move("Ana", "Lone");
+  u.away("tower");
+  u.w.air.run(100);
+  CHECK(u["Ana"].connected() && !u["Eve"].connected());
+}
+
+static void messages_follow_people() {
+  Line t;
+  t.away("Cat");
+  t.w.air.run(90);
+  t["Ana"].command("text Cat: catch up");
+  t.w.air.run(30);
+  CHECK(t.count("Ana", "Cat is away") == 1);
+  t.move("Cat", "B");  // she comes back at another tower
+  t.back("Cat");
+  t.w.air.run(120);
+  CHECK(t.count("Cat", "catch up") == 1 && t.count("Ana", "Delivered to Cat.") == 1);
+  // A tower in the middle goes down. Text waits, then arrives.
+  t.away("B");
+  t.w.air.run(60);
+  t["Ana"].command("text Cat: after the gap");
+  t.w.air.run(60);
+  t.back("B");
+  t.w.air.run(200);
+  CHECK(t.count("Cat", "after the gap") == 1);
+}
+
+static void emergency_crosses_towers() {
+  Line t;
+  t.move("Adm", "C");
+  t.add("Adm", Level::admin);
+  t.w.air.run(30);
+  Ear ana;
+  ana.listen(t["Ana"]);
+  t["Ana"].command("emergency bridge");
+  t.w.air.run(10);
+  CHECK(t.says("Adm").has("At bridge"));
+  t["Adm"].command("emergency open");
+  t.w.air.run(10);
+  CHECK(t.w.tower->emergency_open() && t.tower_at("B").emergency_open());
+  for (int i = 0; i < 10; i++) t["Adm"].send_live(to_everyone, MessageId{5}, uint16_t(i), Codec::opus, sound_of(48, 1));
+  t.w.air.run(1);
+  CHECK(ana.count(Kind::live) == 10);
+}
+
+static void battery_steps() {
+  Town t({"Ana", "Ben"});
+  t.add("Adm", Level::admin);
+  t.w.air.run(5);
+  Ear ben;
+  ben.listen(t["Ben"]);
+  const Bytes s = sound_of(1000, 1);
+  t.w.tower->set_battery(39);
+  t["Ana"].send_voice(to_everyone, Codec::opus, 1, s);
+  t.w.air.run(5);
+  CHECK(ben.count(Kind::voice) == 0 && t.says("Ana").has("saving its battery"));
+  CHECK(t["Ana"].send_voice(permanent_id(t["Ben"].key()), Codec::opus, 1, s));
+  t.w.air.run(5);
+  CHECK(ben.count(Kind::voice) == 1);
+  t.w.tower->set_battery(28);
+  t.w.air.run(2);
+  CHECK(t.says("Ana").has("may switch off soon") && t.w.tower->wants_radio());
+  t.w.tower->set_battery(24);
+  CHECK(!t.w.tower->wants_radio());
+  t.w.tower->set_battery(30);
+  CHECK(!t.w.tower->wants_radio());
+  t.w.tower->set_battery(35);
+  CHECK(t.w.tower->wants_radio() && !t.w.tower->should_shut_down());
+  t.w.air.run(100);
+  t["Adm"].command("emergency open");
+  t.w.air.run(3);
+  t.w.tower->set_battery(20);
+  CHECK(t.w.tower->wants_radio());  // stays on for the emergency
+  t.w.tower->set_battery(10);
+  CHECK(!t.w.tower->wants_radio() && t.w.tower->should_shut_down());
+}
+
+static void held_texts_survive_a_power_cut() {
+  Town t({"Ana", "Ben"});
+  t.away("Ben");
+  t.w.air.run(60);
+  t["Ana"].command("text Ben: do not lose me");
+  t.w.air.run(400);
+  t.w.boot_tower();
+  t.w.tower->command("time " + std::to_string(t.w.time()));
+  t.w.air.run(5);
+  CHECK(t.w.tower->waiting() == 1);
+  t.back("Ben");
+  t.w.air.run(100);
+  CHECK(t.count("Ben", "do not lose me") == 1 && t.count("Ana", "Delivered to Ben.") == 1);
+  // Damaged, it must not stop the tower.
+  t.w.tower_flash.data["held"] = sound_of(500, 1);
+  t.w.tower_flash.data["held"][0] = 1;
+  CHECK(t.w.boot_tower());
+  t.w.tower->command("time " + std::to_string(t.w.time()));
+  t.w.air.run(100);
+  CHECK(t.w.tower->connected() == 2);
+}
+
+static void one_person_cant_fill_the_tower() {
+  Town t({"Ana", "Ben", "Eve"});
+  t.w.tower->set_memory(60 * 1024);
+  t.away("Ben");
+  t.w.air.run(60);
+  t["Ana"].command("text Ben: small");
+  t.w.air.run(5);
+  for (int i = 0; i < 8; i++) {
+    t["Eve"].send_voice(permanent_id(t["Ben"].key()), Codec::opus, 30, sound_of(30000, uint8_t(i)));
+    t.w.air.run(90);
+  }
+  t.back("Ben");
+  t.w.air.run(100);
+  CHECK(t.count("Ben", "small") == 1);
+}
+
+static void mesh_packets_pass_through() {
+  Town t({"Ana", "Ben"});
+  std::vector<Bytes> out, in;
+  t.w.tower->on_mesh_out = [&](const Bytes& b) { out.push_back(b); };
+  t["Ben"].on_mesh = [&](const Bytes& b) { in.push_back(b); };
+  const Bytes p = sound_of(200, 3);
+  CHECK(t["Ana"].send_mesh(p) && !t["Ana"].send_mesh(sound_of(256, 1)));
+  t.w.tower->mesh_in(p);
+  t.w.air.run(2);
+  CHECK(out.size() == 1 && out[0] == p && in.size() == 1 && in[0] == p);
 }
 
 int main(int argc, char** argv) {
@@ -638,6 +1063,21 @@ int main(int argc, char** argv) {
       {"names and limits", names_and_limits},
       {"messages can't be changed or faked", messages_cant_be_changed_or_faked},
       {"a hostile member", hostile_member},
+      {"voice messages", voice_messages},
+      {"voice survives losses and absence", voice_survives_losses_and_absence},
+      {"levels limit public voice", levels_limit_public_voice},
+      {"private groups", private_groups},
+      {"emergencies", emergencies},
+      {"live voice has one speaker", live_voice_has_one_speaker},
+      {"revoked people can still ask for help", revoked_people_can_still_ask_for_help},
+      {"linked towers", linked_towers},
+      {"bans spread between towers", bans_spread_between_towers},
+      {"messages follow people", messages_follow_people},
+      {"an emergency crosses towers", emergency_crosses_towers},
+      {"battery steps", battery_steps},
+      {"held texts survive a power cut", held_texts_survive_a_power_cut},
+      {"one person can't fill the tower", one_person_cant_fill_the_tower},
+      {"MeshCore packets pass through unchanged", mesh_packets_pass_through},
       {"setup is for this tower only", setup_is_for_this_tower_only}};
   // "hopcell_node_tests 0 4" runs a quarter of them, so they can be run side by side.
   const size_t part = argc > 2 ? size_t(std::atoi(argv[1])) : 0, parts = argc > 2 ? size_t(std::atoi(argv[2])) : 1;
