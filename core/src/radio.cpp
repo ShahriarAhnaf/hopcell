@@ -1,3 +1,4 @@
+#include <cctype>
 #include "node_util.h"
 
 namespace hopcell {
@@ -194,7 +195,14 @@ bool RadioNode::save_groups() {
   return save("groups", w.out);
 }
 
+// These words are shown in front of messages, so a group can't be called that to fool people.
+static bool looks_official(const std::string& name) {
+  std::string s;
+  for (char c : name) if (std::isalnum(static_cast<unsigned char>(c))) s += char(std::tolower(static_cast<unsigned char>(c)));
+  return s.rfind("public", 0) == 0 || s.rfind("private", 0) == 0 || s.rfind("emergency", 0) == 0;
+}
 bool RadioNode::add_group(const Group& g) {
+  if (looks_official(g.name)) return false;
   if (g.name.empty() || g.name.size() > Group::max_name || groups_.size() >= max_groups || group(g.id())) return false;
   groups_.push_back(g);
   if (!save_groups()) { groups_.pop_back(); return false; }
@@ -639,7 +647,7 @@ bool RadioNode::run(const std::string& word, const std::string& given) {
   } else if (word == "group") {
     const std::string what = first_word(rest);
     if (what == "new") {
-      print_(now() && add_group(Group::create(rest)) ? "Group made. Add people with: group add <group>: <name>" : "That group can't be made. A name is 1 to 24 characters, and 16 groups is the limit.");
+      print_(now() && add_group(Group::create(rest)) ? "Group made. Add people with: group add <group>: <name>" : "That group can't be made. A name is 1 to 24 characters and can't start with Public, Private or Emergency. 16 groups is the limit.");
     } else if (what == "add" && rest.find(':') != std::string::npos) {
       const size_t colon = rest.find(':');
       const auto g = find(rest.substr(0, colon), true);

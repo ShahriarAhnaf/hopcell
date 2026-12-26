@@ -37,9 +37,9 @@ class LoraModem {
   LoraSettings settings_;
   std::deque<Bytes> waiting_;
   Bytes in_, last_;
-  bool escaped_ = false, too_long_ = false, told_ = false, answered_ = false, busy_ = false;
+  bool escaped_ = false, too_long_ = false, told_ = false, answered_ = false, busy_ = false, checked_ = false;
   int rssi_ = 0;
-  uint32_t seconds_ = 0, busy_since_ = 0, asked_ = 0, answer_at_ = 0;
+  uint32_t seconds_ = 0, busy_since_ = 0, asked_ = 0, answer_at_ = 0, check_at_ = 0;
 };
 
 }  // namespace hopcell

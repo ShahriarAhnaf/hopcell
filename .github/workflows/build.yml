@@ -132,7 +132,8 @@ jobs:
           name: admin-${{ runner.os }}
           path: out/
   # MeshCore's own modem firmware for the RAK4631, unchanged except that it talks over the RX1 and
-  # TX1 wires instead of USB. MeshCore doesn't publish it ready-made.
+  # TX1 wires instead of USB, and starts on MeshCore's settings for Canada and the United States
+  # instead of Europe's. MeshCore doesn't publish it ready-made.
   lora:
     runs-on: ubuntu-latest
     steps:
@@ -144,6 +145,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install platformio
+      - run: |
+          sed -i 's/LORA_FREQ=869.618/LORA_FREQ=910.525/; s/LORA_SF=8/LORA_SF=7/' platformio.ini
+          grep -q 'LORA_FREQ=910.525' platformio.ini && grep -q 'LORA_SF=7' platformio.ini
       - run: pio run -e RAK_4631_kiss_modem
         env:
           PLATFORMIO_BUILD_FLAGS: -D KISS_UART_RX=15 -D KISS_UART_TX=16

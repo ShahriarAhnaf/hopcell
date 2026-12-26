@@ -94,7 +94,14 @@ static void lora_modem() {
   m.send({5});
   CHECK(out.size() == 4);  // one at a time
   feed(LoraModem::frame(6, {0xF8, 1}));
-  CHECK(out.size() == 5);
+  CHECK(out.size() == 5 && out[4] == LoraModem::frame(6, {0x0B}));  // checks the frequency first
+  // It restarted, and is on another frequency: nothing is sent until that is put right.
+  feed(LoraModem::frame(6, wrong));
+  CHECK(out.size() == 5 && !m.working());
+  m.tick(5);
+  CHECK(out.size() == 8);
+  feed(LoraModem::frame(6, radio));
+  CHECK(out.size() == 9 && out[8] == LoraModem::frame(0, {5}));
   feed(LoraModem::frame(0, p));
   feed(LoraModem::frame(6, {0xF9, 0xF6, 0x90}));
   CHECK(heard.size() == 1 && heard[0].first == p && heard[0].second == -10);
@@ -322,6 +329,13 @@ static void the_app_sends_voice() {
   CHECK(a.ask(s) == (Bytes{0xDF, 0xC2, 0}));
 }
 
+static void group_names() {
+  Town t({"Ana"});
+  auto& ana = *t.people["Ana"].radio;
+  for (const char* bad : {"Public - not private", "PUBLIC", " [Public]", "Private", "Emergency 2"}) CHECK(!ana.add_group(Group::create(bad)));
+  CHECK(ana.add_group(Group::create("Family")) && ana.add_group(Group::create("Republic")));
+}
+
 static void bars_and_registration() {
   Town t({"Ana"});
   App a(t, "Ana");
@@ -512,7 +526,7 @@ int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
-      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
     const int before = failures;

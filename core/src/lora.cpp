@@ -51,6 +51,16 @@ void LoraModem::send(const Bytes& packet) {
 void LoraModem::next() {
   // Nothing goes out until the radio has confirmed its frequency and power.
   if (busy_ || !told_ || !answered_ || waiting_.empty()) return;
+  // A modem that restarts goes back to a frequency that isn't allowed here, and doesn't say so. So
+  // it is asked again just before every packet.
+  if (!checked_) {
+    if (check_at_ && seconds_ - check_at_ < 2) return;
+    check_at_ = seconds_ ? seconds_ : 1;
+    write_(frame(hardware, {0x0B}));
+    return;
+  }
+  checked_ = false;
+  check_at_ = 0;
   busy_ = true;
   busy_since_ = seconds_;
   write_(frame(data_frame, waiting_.front()));
@@ -122,7 +132,9 @@ void LoraModem::take(const Bytes& f) {
     const uint32_t hz = uint32_t(got[0]) | uint32_t(got[1]) << 8 | uint32_t(got[2]) << 16 | uint32_t(got[3]) << 24;
     const uint32_t off = hz > settings_.khz * 1000 ? hz - settings_.khz * 1000 : settings_.khz * 1000 - hz;
     answered_ = off <= 200 && std::equal(got.begin() + 8, got.end(), want.begin() + 8);
+    checked_ = answered_;
     if (answered_) answer_at_ = seconds_;
+    else check_at_ = 0;
     next();
   } else if (f[1] == 0xF8 || (f[1] == 0xF1 && f.size() >= 3 && f[2] == 7)) {
     busy_ = false;
