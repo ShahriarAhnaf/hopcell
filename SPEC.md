@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.19 (draft), 2026-12-26
+Version 0.20 (draft), 2026-12-26
 
 **[Winternet](https://github.com/bclml/winternet)** links different kinds of wireless connection, such as HaLow, LoRa and ham radio, into one network that is separate from the regular internet. **HopCell** is a set of radios and an app that connect to it. The network's rules and protocol have their own repository. **If the two ever differ, the Winternet repository is right.** HopCell radios include the towers.
 
@@ -125,14 +125,14 @@ From ISED **RSS-247 Issue 4**, section 6, for 902-928 MHz:
 - There is no extra allowance for directional antennas in this band. Radiated power must stay within 4 W (36 dBm).
 - **MeshCore settings** are not HopCell's to choose. See question 4 about how its narrow channel fits these rules.
 - **HaLow towers:** 27 dBm with a 6 dBi antenna is 33 dBm radiated, or about 2 dBm per 3 kHz over 1 MHz and -7 dBm over 8 MHz. Both are within the limit.
-- **A module's certification may cover only certain antennas.** At least one HaLow module is certified for Canada with a 1 dBi antenna. A 6 dBi antenna may need new testing.
+- **The chosen module's certificate allows less than that.** The Quectel FGH100M-H is certified in Canada at up to 1012 mW (30 dBm) radiated on 1 MHz channels and 1272 mW (31 dBm) on 8 MHz. A 6 dBi antenna at 27 dBm goes over it. Until a tower with a bigger antenna is tested and certified, towers use a small one (up to 2.5 dBi at 27 dBm) and reach less far than the estimates here.
 
 ### 3.2 Channels
 
 | Radio | Channels | Use |
 |---|---|---|
 | HaLow, close towers | 1 channel, 8 MHz wide, 920 to 928 MHz | Voice messages, text and emergency live voice, with automatic fallback to narrower signals |
-| HaLow, spread-out towers | 8 channels, 1 MHz wide, centred at 920.5 to 927.5 MHz | The same, with the longest range |
+| HaLow, spread-out towers | 7 channels, 1 MHz wide, centred at 920.5 to 926.5 MHz (the chosen module isn't certified at 927.5) | The same, with the longest range |
 | LoRa | The local MeshCore channel, 909.000 MHz here | Text between towers, repeaters and clients out of HaLow range, using that network's settings |
 
 - All towers in a cluster share one HaLow channel and width. **8 MHz is the choice where towers are close; 1 MHz is for spread-out clusters.** The owner or an admin sets it.
@@ -769,7 +769,7 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 
 1. **Can one HaLow module serve clients and link to other towers at once?** Not confirmed, but Morse Micro's ESP32 software now has examples for running as an access point, and for doing that while connected to another one. No client limit was found. Its 802.11s mesh is still beta on Linux, and its relay feature for small boards is alpha. M1a decides.
 2. **Can an ESP32-S3 run a whole tower?** It is the plan because of solar power, but Morse Micro's ESP32 software is a pre-release, and it must serve clients, link towers, hold messages and run MeshCore. If it can't, the fallback is a Raspberry Pi Zero 2 W running **OpenMANET**, with about twice the panel and battery. OpenMANET lists that board as not fully tested, its GPL 3.0 licence means changes must be shared if the firmware is distributed, and it has no MeshCore link. M1a and M1f decide.
-3. **Which boards and modules?** HaLow modules should be certified for Canada; some are listed as such, but the ones in the ESP32 guides read so far don't mention it.
+3. **Which boards and modules?** Partly answered. The first firmware is for the Quectel FGH100M-H HaLow module with an Espressif ESP32-S3-WROOM-1, both found in Canada's Radio Equipment List, and the RAK4630 for LoRa (see `firmware/halow/README.md`). Still open: which antennas the HaLow certificate covers, and whether a finished radio with several transmitters needs its own testing.
 4. **Regulatory check.** What do custom firmware, higher-gain antennas and two transmitters in one box need in Canada? Also ask which rule covers MeshCore's setup: its fixed 62.5 kHz channel is neither hopping nor 500 kHz wide, so it matches neither column in 3.1. HopCell clients would be transmitting that way too.
 5. **Can MeshCore, HaLow and Bluetooth share one ESP32-S3?** The MeshCore and HaLow software are open source (MIT and Apache 2.0), but come from different build systems, and Bluetooth voice adds load. M1b and M1d decide.
 6. **How long will the pocket radio's battery last?** Bluetooth and HaLow must stay connected, but recorded voice lets HaLow sleep between messages. Measure in M3.

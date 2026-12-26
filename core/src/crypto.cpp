@@ -85,7 +85,9 @@ std::optional<Bytes> open(const Arr<32>& key, uint32_t counter, const Arr<32>& c
   return out;
 }
 
-void random_bytes(uint8_t* to, size_t n) { randombytes_buf(to, n); }
+void random_bytes(uint8_t* to, size_t n) {
+  if (n) randombytes_buf(to, n);
+}
 void wipe(void* p, size_t n) { sodium_memzero(p, n); }
 
 Id permanent_id(const PublicKey& key) {

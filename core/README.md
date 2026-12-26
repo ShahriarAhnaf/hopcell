@@ -8,6 +8,8 @@ The part of HopCell that decides who gets on the network, Winternet. It is plain
 | `notice` | Remove, ban, unban, revoke and restore, as signed notices that can arrive in any order |
 | `join` | The encrypted join between a radio and a tower, access requests and their limits |
 | `crypto` | A thin wrapper over libsodium |
+| `node` | The tower and radio programs, without the hardware: saving, joining, typed commands |
+| `canada` | The only radios and channels the firmware may use |
 
 ## Build and test
 
@@ -24,13 +26,14 @@ Windows, with Visual Studio 2022 Build Tools and libsodium's `msvc` release unpa
 cmake -S core -B build -A x64 -DSODIUM_DIR=<folder with include and x64>
 cmake --build build --config Release
 build\Release\hopcell_tests.exe
+build\Release\hopcell_node_tests.exe
 ```
 
 ESP32-S3: `pio run -d firmware/selftest -t upload -t monitor` runs the same tests on the board.
 
 ## Not done yet
 
-- Saving keys and notices to flash
-- HaLow, LoRa and MeshCore
+- Passing notices from tower to tower
+- LoRa and MeshCore
 - Voice, private groups and emergency messages
 - An independent security review. Don't rely on this code yet.

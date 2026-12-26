@@ -21,11 +21,11 @@ using namespace hopcell;
 #endif
 
 // The build fails here for anything not certified in Canada.
-static_assert(canada::radio_for_driver_file(CONFIG_MM_BCF_FILE) != nullptr,
+static_assert(canada::certified_halow(CONFIG_MM_BCF_FILE),
               "NOT CERTIFIED IN CANADA: this HaLow module is not in core/include/hopcell/canada.h");
 static_assert(canada::same_text(CONFIG_IDF_TARGET, "esp32s3"),
               "NOT CERTIFIED IN CANADA: this processor is not in core/include/hopcell/canada.h");
-static_assert(canada::channel(CONFIG_HOPCELL_CHANNEL) != nullptr,
+static_assert(canada::allowed_channel(CONFIG_HOPCELL_CHANNEL),
               "NOT CERTIFIED IN CANADA: this channel is not in core/include/hopcell/canada.h");
 
 #ifdef CONFIG_HOPCELL_ROLE_TOWER

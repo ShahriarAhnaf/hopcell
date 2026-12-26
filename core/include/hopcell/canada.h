@@ -58,6 +58,18 @@ constexpr const CertifiedRadio* radio_for_driver_file(const char* file) {
   return nullptr;
 }
 
+// Yes or no, for checks made while compiling.
+constexpr bool certified_halow(const char* driver_file) {
+  for (const CertifiedRadio& r : halow_radios)
+    if (same_text(r.driver_file, driver_file)) return true;
+  return false;
+}
+constexpr bool allowed_channel(int number) {
+  for (const Channel& c : channels)
+    if (c.number == number) return true;
+  return false;
+}
+
 // What a person types from the label. Case, spaces and a leading "IC:" don't matter.
 bool label_matches(const CertifiedRadio& r, const std::string& typed);
 
