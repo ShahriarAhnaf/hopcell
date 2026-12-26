@@ -74,9 +74,13 @@ With no HaLow tower in range, a companion with LoRa uses its own LoRa radio. If 
 
 ![Anyone can ask for help; only admins can talk live (Who can send what in an emergency)](images/emergencies.png)
 
+**One press reaches everyone needed.** Holding the emergency button for 3 seconds sends a text at once, then records a voice message of up to 30 seconds. Both go to the admins, the responders the person chose, and every emergency channel that the admins have set up. Voice stays inside the cluster and needs the phone. The text carries on across the region by LoRa.
+
+**Admins are alerted every time,** with who, when, and where if known. If someone abuses it, an admin can revoke their emergency voice and channel messages, for a set time or until restored. They can still send a private emergency text to the admins and their responders, so nobody is cut off from help.
+
 Towers enforce who may talk live, so modified firmware can’t get around it. An emergency closes after 1 hour unless an admin extends it.
 
-Emergency texts go to the chosen responders and to the network’s admins. Live voice stays inside one cluster, so each cluster needs at least one admin.
+Live voice stays inside one cluster, so each cluster needs at least one admin.
 
 ## Technology options at each level
 
@@ -136,7 +140,7 @@ Nothing has been built or radio-tested yet. In a simulation without real terrain
 
 ## Sources
 
-- [HopCell specification](SPEC.md), version 0.13, including its simulations and power estimates
+- [HopCell specification](SPEC.md), version 0.14, including its simulations and power estimates
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local), the rules for 902-928 MHz
 - [MeshCore bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md) and [OpenMANET voice](https://openmanet.github.io/docs/comms/how-it-works)
 - [LR2021 support in MeshCore](https://mesh101.com/news/post-33-lora-plus-family-complete/)

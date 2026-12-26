@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.13 (draft), 2026-12-26
+Version 0.14 (draft), 2026-12-26
 
 HopCell adds long-range WiFi (HaLow) to an existing MeshCore network. It gives clients recorded voice messages and a fast local connection. Live voice is kept for admins in emergencies. Towers are designed to run on solar power.
 
@@ -33,7 +33,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 15. **Long-range voice messages** of up to 10 seconds, one-to-one, are added after version 1 on HopCell's own LoRa channels (section 10).
 16. **The app matches the MeshCore app's features** (6.6), under HopCell's own name, icon and artwork. Android comes first, then iPhone.
 17. **The pocket radio also works with ordinary MeshCore apps**, for text only.
-18. **Emergency text never depends on the phone.** The pocket radio has its own emergency button and GPS.
+18. **Emergency text never depends on the phone.** The pocket radio has its own emergency button and GPS. **One press also sends a voice message to every emergency channel** when the phone and a HaLow tower are there. Admins are alerted every time, and can revoke voice and channels for abuse, but never the private text for help (section 7).
 19. **Towers run on solar power** (2.1). Every tower feature must fit the winter power budget.
 20. **Version 1** is 3-5 towers and the Android app, with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
 
@@ -281,7 +281,7 @@ The **person** and the **tower** have separate statuses.
 | Block a disruptive client on their own tower for up to 24 hours; admins are notified | Remove a device from the network |
 | | Approve towers or appoint operators or admins |
 
-A temporary block never stops emergency messages. An admin can grant an operator Cluster range separately.
+An operator's block never stops emergency messages. Only the owner or an admin can revoke those (section 7). An admin can grant an operator Cluster range separately.
 
 **Tower on probation**
 
@@ -415,7 +415,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 - **Map layers:** HopCell towers, links between them, and places where you have had HaLow signal.
 - **Access:** request access, show your code, and see your level. Admins approve, decline and remove people here.
 - **Tower owners:** battery, charging, health, traffic and settings for their own tower.
-- **Emergency** screen (section 7).
+- **Emergency** screen (section 7). Admins also see the alert log, the emergency channel list, and Revoke and Restore.
 
 **Rules**
 
@@ -446,11 +446,41 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 
 **Asking for help (anyone)**
 
-- Hold the emergency button for 3 seconds, on the pocket radio or in the app.
+**One press does everything.** Hold the emergency button for 3 seconds, on the pocket radio or in the app:
+
+1. The radio buzzes and the **emergency text** goes out at once.
+2. If a HaLow tower is in range and the phone is connected, recording starts by itself. The user speaks for up to 30 seconds, and presses again to finish sooner.
+3. The **emergency voice message** goes to every emergency channel at the same time, ahead of all other voice messages.
+4. **Every admin is alerted** (below).
+
+**Who receives it**
+
+| | Emergency text | Emergency voice message |
+|---|---|---|
+| All admins, and the responders the user chose | Yes, with location | Yes, if in the same cluster |
+| The network's **emergency channels** | Yes, without location | Yes, to members in the same cluster |
+
+- **Admins choose the emergency channels** for the network, such as a dedicated Emergency channel, Public, or a rescue group. A private group receives it only if the sender is a member. Users can add their own groups.
+- On these channels an emergency voice message ignores the normal Public range limits and reaches the whole cluster. On Public or a shared Emergency channel it is not private.
+- Ordinary MeshCore users on a matching MeshCore channel see the text.
 - **Emergency text:** the client sends its name, and location if available, as a private message to each chosen responder **and to the network's admins**, because only an admin can open live voice. The client gets the admins' contacts from its tower, and keeps them. It repeats until someone confirms, up to 5 times. It goes by every radio the client has. With LoRa it works without a tower; **a HaLow-only client needs a HaLow tower**. Either way, **MeshCore gives it no priority and delivery isn't guaranteed**.
-- **Emergency voice message:** if a tower is in range, the user can also record up to 30 seconds. It goes ahead of all other voice messages to admins, chosen responders and nearby towers.
+- **If voice can't be sent**, the text still goes, and the app says that no voice was sent. A LoRa-only companion can send only the text, from the HopCell app.
 - **Without the phone,** the pocket radio still sends the emergency text and its GPS location, and shows by light and buzzer when someone confirms. Voice needs the phone, because it has the microphone.
 - A client needs at least one responder or admin saved as a MeshCore contact. It warns the user if there is none.
+
+**Admin alert**
+
+- Every use alerts all admins with a loud alarm that repeats until one of them answers. It shows who, when, where if known, which channels it reached, and whether the person is unregistered.
+- Admins in other clusters are alerted by the emergency text, so only as reliably as MeshCore delivers it.
+- Each use is kept in a log that admins can read: who, when, which channels and which admin answered. The recording itself isn't kept by towers beyond normal delivery (6.7).
+
+**Revoking it for abuse**
+
+- The owner or an admin can **revoke a person's emergency voice and channel messages**, for a set time or until restored. Operators can't.
+- The admin gives a reason. The person is told in the app, and can ask for it back. Every revoke and restore is logged with the admin's name.
+- **Private emergency texts to admins and chosen responders always stay on**, so a revoked person can still ask for help. They are MeshCore messages, which HopCell couldn't fully block anyway. An admin can silence the alarm for one person, but still sees the text.
+- Towers enforce it, so modified firmware can't get around it. It spreads to other clusters as a signed notice (5.9), so a distant cluster may hear late.
+- An unregistered device can be revoked too, but wiping it gives it a new ID. The per-tower limits below cover that.
 
 **Live voice (owner and admins only)**
 
@@ -467,7 +497,6 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 
 - Emergency messages from unregistered clients are marked **"Unregistered"**. Their content, including location, is not private.
 - They are limited to 3 voice messages until a responder answers. Limits also apply per tower, because wiping a device gives it a new ID.
-- Admins can block repeat abusers from voice.
 - **The emergency screen must say: "This does not call 911."** Each network should have at least two responders, and each cluster at least one admin, preferably two.
 
 ## 8. Security summary
@@ -484,6 +513,7 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 | Lost pocket radio | Remove its pass; it holds no message history beyond unread texts | It could be used until removed |
 | Forged or unwanted text | MeshCore's own protection; blocking on the client | HopCell can't enforce its rules on MeshCore |
 | Tower battery drained by constant messages | Limits per person and per tower; low-battery steps (2.1) | A determined attacker can still shorten its life |
+| False or abusive emergency messages | Every use alerts admins and is logged; admins can revoke voice and channels; limits per person and per tower | Private emergency texts can't be fully blocked; an unregistered device can be wiped and start again |
 | Jamming | Voice and text use different parts of the band | Can't be fully prevented |
 
 Voice encryption: X25519 key agreement and ChaCha20-Poly1305, using an existing, reviewed library. On-air tags are shortened to 8 bytes end to end and 4 bytes per hop.
@@ -639,7 +669,7 @@ Emergency voice may use these messages to reach all admins and responders, ahead
 | **M4** | One tower, 3-5 clients, registration, Public, matching MeshCore contacts and channels | Levels enforced; removal works; packets with a bad hop tag are dropped; one key for both networks is confirmed or replaced |
 | **M5** | Three towers linked by HaLow, with roaming | A voice message still arrives after one tower on its route is unplugged |
 | **M6** | Two separate clusters, and holding messages (6.7) | Text works between clusters; a removal made in one reaches the other as a signed notice; a client switched off for an hour gets its held messages on reconnecting, with no duplicates |
-| **M7** | Private groups and emergencies, including live voice from an admin | All of sections 6 and 7 pass, including an emergency text with the phone switched off; a normal user can't talk live, even with modified firmware |
+| **M7** | Private groups and emergencies, including live voice from an admin | All of sections 6 and 7 pass, including an emergency text with the phone switched off; one press sends the text and a voice message to every emergency channel in the cluster, and alerts every admin; a revoked person loses voice and channels but can still text admins; a normal user can't talk live, even with modified firmware |
 | **A2** | **App, stage 2:** everything on the "Add" list | Each feature is checked side by side with the current MeshCore app |
 | **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use on solar power with logs reviewed; ordinary MeshCore users can text HopCell users normally; no complaints from the MeshCore network |
 | **M9** | After version 1: iPhone app, standalone handheld, long-range voice messages (section 10), Operators, tower probation and promotion | Voice messages arrive within 15 s on 95% of 4-tower routes; Operator can't act outside their tower |
