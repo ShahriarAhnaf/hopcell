@@ -3,7 +3,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -106,6 +105,7 @@ void main() {
   });
 
   Future<void> open(WidgetTester tester, Widget screen, String picture, {Future<void> Function()? then}) async {
+    HopCellLink.instance.attach(radio);  // in this test's own clock
     tester.view.physicalSize = const Size(1080, 2160);
     tester.view.devicePixelRatio = 2.6;
     addTearDown(tester.view.reset);
@@ -143,7 +143,7 @@ void main() {
   testWidgets('placement test', (t) async {
     radio.status(tower: true);
     await open(t, const PlacementScreen(), 'placement');
-    expect(radio.sent.any((f) => f[0] == 0xC4), isTrue);
+    expect(HopCellLink.instance.heard.length, 5);
   });
   testWidgets('requests', (t) => open(t, const RequestsScreen(), 'requests', then: () async => expect(find.text('Code K7QF-2M9X'), findsOneWidget)));
   testWidgets('talk', (t) async {
@@ -162,6 +162,7 @@ void main() {
     await open(t, bar(), 'signal-registered', then: () async {
       await t.tap(find.byType(TowerSignal));
       await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
       expect(find.text('Registered'), findsOneWidget);
       expect(find.text('Ask for a key'), findsNothing);
     });
@@ -172,6 +173,7 @@ void main() {
     await open(t, bar(), 'signal-not-registered', then: () async {
       await t.tap(find.byType(TowerSignal));
       await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
       expect(find.text('Not registered'), findsOneWidget);
       expect(find.text('Ask for a key'), findsOneWidget);
     });
@@ -179,10 +181,13 @@ void main() {
   testWidgets('ask for a key', (t) async {
     radio.status(tower: false, connected: false);
     meter(5, false, 1, 0, 0);
+    HopCellLink.instance.attach(radio);
     await t.pumpWidget(MaterialApp(home: bar()));
     await t.tap(find.byType(TowerSignal));
     await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
     await t.tap(find.text('Ask for a key'));
+    await t.pump(const Duration(seconds: 1));
     await t.pump(const Duration(seconds: 1));
     expect(find.textContaining('K7QF-2M9X'), findsOneWidget);
     await t.pumpWidget(const SizedBox());

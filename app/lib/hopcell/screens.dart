@@ -352,7 +352,7 @@ class _TalkScreenState extends State<TalkScreen> {
             selected: {_range},
             onSelectionChanged: (v) => setState(() => _range = v.first),
           ),
-          _note(context, 'Local is this tower. Area adds the towers next to it. Cluster is every linked tower.'),
+          _note(context, 'Local is your tower and the ones next to it. Area is up to 3 towers away. Cluster is every linked tower.'),
         ],
         if (canLive)
           SwitchListTile(
@@ -692,7 +692,7 @@ class DevicesScreen extends StatelessWidget {
         Card(
           child: ListTile(
             title: Text(d.title),
-            subtitle: Text(d.current.isEmpty ? 'Not connected' : [for (var i = 0; i < d.numbers.length && i < d.wires.length; i++) '${d.wires[i]}: pin ${d.numbers[i]}'].join(', ')),
+            subtitle: Text(d.current.isEmpty ? 'Not connected' : d.wires.length == 1 ? 'Pin ${d.numbers.first}' : [for (var i = 0; i < d.numbers.length && i < d.wires.length; i++) '${d.wires[i]}: pin ${d.numbers[i]}'].join(', ')),
             trailing: const Icon(Icons.edit),
             onTap: () => _edit(context, d),
           ),
@@ -777,7 +777,7 @@ class _SignalSheet extends StatelessWidget {
       final why = _why(r);
       final setup = r >= 1 && r <= 3;
       return SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
