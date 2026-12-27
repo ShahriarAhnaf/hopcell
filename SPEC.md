@@ -208,7 +208,7 @@ The MeshCore channel belongs to everyone using it. HopCell clients and towers:
 - **Failure:** a neighbour is lost after three missed keepalives. Towers recompute, and messages in progress continue by the new route.
 - **Client list:** each tower knows which clients are connected in its cluster. The newest connection wins.
 - **Joining clients** choose the tower with the best signal in both directions, and roam when another is clearly better for several checks.
-- **Time:** devices need the correct date to check passes. Towers get it from GPS, a neighbour, or an admin's client.
+- **Time:** devices need the correct date to check passes. Towers get it from GPS, a neighbour, or an admin's client. After a power cut, a tower carries on from the latest time it is sure has passed: its last saved time, its newest notice or the newest pass it sees. Until GPS, an admin or another tower settles it, an ordinary member's radio may correct it, but by a month at most, so nobody can make everyone's pass look expired.
 
 ### 4.3 Passing text between HaLow and MeshCore
 
@@ -484,15 +484,15 @@ Every tower in range must repeat a Public message, which uses battery and channe
 
 ### 6.6 The HopCell app
 
-**Starting point:** build on [MeshCore Open](https://github.com/zjs81/meshcore-open), an open-source MeshCore app (MIT licence, made with Flutter for Android, iPhone and computers). The official MeshCore app doesn't appear to be open source, so its code, artwork and text are not copied.
+**Starting point:** HopCell's own app, written with Flutter, with no code from another app. It follows the protocol that MeshCore publishes for its companions. The official MeshCore app doesn't appear to be open source, so its code, artwork and text are not copied.
 
 **Connection:** the pocket radio speaks MeshCore's standard app protocol over Bluetooth for text and settings. Voice uses a separate Bluetooth service that other apps ignore. That is why ordinary MeshCore apps also work with it. Only one app can be connected at a time.
 
-**Main tabs:** Chats (people and groups together), **Talk**, Map and Radio. The top of the app always shows the signal bars, whether the radio is registered, and whether HaLow and LoRa are each connected. The layout, colours and icon are HopCell's own.
+**Main tabs:** Contacts, Channels, **Talk**, Map and Settings, each on its own. The top of these tabs always shows the signal bars, whether the radio is registered, and whether HaLow and LoRa are each connected. Screens are plain, like the MeshCore app's, with nothing behind the text.
 
 **Matching features**
 
-"Base" means MeshCore Open lists it already. "Add" means HopCell must build or finish it. Both need checking against the code.
+"Base" means the usual MeshCore apps have it. "Add" means it is extra.
 
 | Area | Features | Status |
 |---|---|---|
@@ -771,7 +771,7 @@ Emergency voice may use these messages to reach all admins and responders, ahead
 | **M1d** | Pocket radio with Bluetooth, HaLow and LoRa together, passing voice to a phone | 50 voice messages arrive complete; 10 minutes of live voice plays without gaps; the current MeshCore app connects and texts normally |
 | **M1f** | **Tower power test.** Measure a test tower idle, busy and in each low-battery step, then run it on a panel and battery outdoors, including below freezing | Average use is known and the sizes in 2.1 are corrected; it restarts by itself after running flat |
 | **M1e** | **LR2021 range test.** Two test boards using the chip's fast mode (FLRC), beside HaLow at the same places | Range and packet loss compared with HaLow at a similar speed; its LoRa mode texts normally with the local MeshCore network |
-| **A1** | **App, stage 1:** build MeshCore Open, connect it to an ordinary MeshCore radio, check the "Base" list | Every "Base" feature is confirmed or moved to "Add" |
+| **A1** | **App, stage 1:** connect it to an ordinary MeshCore radio, check the "Base" list | Every "Base" feature is confirmed |
 | **M2** | PC simulator of HaLow clusters using the real positions, terrain, winter sun and M1 results | Voice messages meet the goal in 6.2; emergency live loss within the M0 limit over 3 links; towers last through a cloudy December week |
 | **M3** | Voice messages between two phones through one tower, using the Talk tab and the radio's button | The 6.2 goal is met; speech understood reliably; works with the Android phone locked; battery life measured |
 | **M4** | One tower, 3-5 clients, registration, Public, matching MeshCore contacts and channels | Levels enforced; a radio without a pass gets nothing but an access request; a banned radio is still refused after being wiped; a pass copied to another radio is refused; removal works; packets with a bad hop tag are dropped; one key for both networks is confirmed or replaced |
@@ -806,9 +806,9 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 6. **How long will the pocket radio's battery last?** Bluetooth and HaLow must stay connected, but recorded voice lets HaLow sleep between messages. Measure in M3.
 7. **Is one key for MeshCore and Winternet safe?** Have it reviewed before M4 finishes.
 8. **How will MeshCore updates be followed?** Clients and towers must stay compatible as that network changes. Offer the HaLow bridge to the MeshCore project, so HopCell doesn't have to maintain its own copy.
-9. **Will the local MeshCore community want this?** Ask before adding towers or changing repeaters. Also talk to MeshCore Open's authors about sharing improvements.
+9. **Will the local MeshCore community want this?** Ask before adding towers or changing repeaters.
 10. **Can Codec2 go in an iPhone app?** Its LGPL 2.1 licence sets conditions that are harder to meet in Apple's store. Android is simpler. Check before starting the iPhone version.
-11. **Which map source?** Offline maps need a provider whose terms allow downloads. MeshCore Open uses Stadia Maps with a key.
+11. **Which map source?** Offline maps need a provider whose terms allow downloads.
 12. **Could one LR2021 chip replace HaLow in the pocket radio?** On paper its fast mode reaches slightly farther than HaLow at similar speeds: about 133 dB of allowed signal loss at 260 kbps, against 129 dB for HaLow at 333 kbps, before antennas. No range test was found. M1e decides.
 13. **What does it cost?** There is no price estimate yet for a tower or a pocket radio. Work it out once M1 has picked the parts, before planning beyond the pilot.
 14. **Is 8 MHz worth it?** It could carry about 5 times more voice messages where towers are close, but shares one channel with every neighbour. M0b and M1a decide.
@@ -825,7 +825,7 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 - WiFi HaLow: [MM8108-M20 datasheet](https://docs.morsemicro.com/datasheets/mm8108-m20-preliminary-data-sheet), [mesh on ESP32-S3](https://community.morsemicro.com/t/can-i-create-a-mesh-network-using-an-esp32-s3-and-a-fgh100maamd/1734)
 - HaLow software and modules: [Morse Micro for ESP32](https://components.espressif.com/components/morsemicro/halow), [access point example](https://components.espressif.com/components/morsemicro/halow/examples/softap), [how it picks speed and width](https://docs.morsemicro.com/application-notes/appnote-28-morse-micro-rate-control), [OpenWrt release notes](https://docs.morsemicro.com/software-releases/openwrt-software-release-notes), [module list](https://morsemicro.com/products/modules)
 - [MeshCore](https://github.com/meshcore-dev/MeshCore), its [packet format](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/packet_format.md) and [bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md)
-- App: [MeshCore Open](https://github.com/zjs81/meshcore-open), [official MeshCore app listing](https://apps.apple.com/us/app/meshcore/id6742354151), [meshcore.js](https://github.com/meshcore-dev/meshcore.js)
+- App: [official MeshCore app listing](https://apps.apple.com/us/app/meshcore/id6742354151), [meshcore.js](https://github.com/meshcore-dev/meshcore.js)
 - OpenMANET: [firmware](https://github.com/OpenMANET/firmware), [how its voice works](https://openmanet.github.io/docs/comms/how-it-works), [range tests](https://openmanet.github.io/docs/range-testing.html)
 - LR2021: [Semtech](https://www.semtech.com/products/wireless-rf/lora-plus/lr2021), [MeshCore support](https://mesh101.com/news/post-33-lora-plus-family-complete/). The full datasheet hasn't been read.
 - Holding messages: [modified MeshCore repeater](https://github.com/edotassi/MeshCore)
