@@ -1,7 +1,7 @@
 name: hopcell
 description: The app for HopCell and MeshCore radios.
 publish_to: none
-version: 1.0.6
+version: 1.0.7
 
 environment:
   sdk: ^3.12.0

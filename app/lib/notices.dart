@@ -93,7 +93,7 @@ abstract final class Notices {
 
   static void open(String id) {
     if (id == 'new') return showTab(0);
-    if (id == 'battery') return showTab(3);
+    if (id == 'battery') return showTab(4);
     final person = _radio.contact(id), group = _group(id);
     if ((person == null && group == null) || _radio.open == id) return;
     showTab(group != null ? 1 : 0);

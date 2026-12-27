@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hopcell/air.dart';
 import 'package:hopcell/cards.dart';
 import 'package:hopcell/chat.dart';
 import 'package:hopcell/connect.dart';
@@ -34,6 +35,7 @@ import 'package:hopcell/radio/saved.dart';
 import 'package:hopcell/remote.dart';
 import 'package:hopcell/screens.dart';
 import 'package:hopcell/settings.dart';
+import 'package:hopcell/tools.dart';
 import 'package:hopcell/update.dart';
 import 'package:hopcell/voice.dart';
 import 'package:http/http.dart' as http;
@@ -68,6 +70,7 @@ class PretendRadio extends Pipe {
   final refused = <int>{}; // commands it doesn't know
   int protocol = 10;
   bool far = true; // whether a repeater answers
+  int noise = -120;
   final asked = <String>[]; // commands sent to a repeater, without their tags
   static const asSet = {
     'get name': '> Ridge', 'get lat': '> 51.08', 'get lon': '> -103.9', 'get advert.loc': '> prefs', 'get owner.info': '> Jo|Call me', 'get radio': '> 910.525,62.5,7,5',
@@ -196,6 +199,18 @@ class PretendRadio extends Pipe {
         say([0x8C, 0, 9, 9, 9, f[33], if (f[33] == 6) ...[2, 0, 2, 0, ...key(5).take(6), ...le32(90), 26, ...key(77).take(6), ...le32(7200), 0xF8] else ...[...key(99).take(6), 3, ...key(1).take(6), 2]]);
       case 59:
         say([25, 2, 0]);
+      case 55: // who is near: two answers, one to someone else's question, and a damaged one
+        say([0]);
+        if (!far) return;
+        for (final (n, heard, hears, tag) in [(4, 26, -6, f.sublist(3, 7)), (5, 40, 36, f.sublist(3, 7)), (7, 40, 36, [1, 2, 3, 4])]) {
+          say([0x8E, heard, 0xA6, 0, 0x92, hears & 255, ...tag, ...key(n)]);
+        }
+        say([0x8E, 1, 2]);
+      case 36: // a trace: how well each step heard the one before
+        say([6, 0, ...f.sublist(1, 5), ...le32(1000)]);
+        final way = f.sublist(10);
+        say([0x89, 0, 1, 0, 9, 9, 9, 9, 0, 0, 0, 0, 4, 40, 40]); // someone else's
+        if (far) say([0x89, 0, way.length, 0, ...f.sublist(1, 9), ...way, for (var i = 0; i <= way.length; i++) (30 - 14 * i) & 255]);
       case 43:
         say([23, ...le32(0), ...le32(1000)]);
       case 14:
@@ -211,7 +226,7 @@ class PretendRadio extends Pipe {
       case 64:
         say([28]);
       case 56:
-        say([24, f[1], ...switch (f[1]) { 0 => [0xA0, 0x0F, ...le32(90000), 0, 0, 0], 1 => [0x88, 0xFF, 0xA6, 40, ...le32(4000), ...le32(9000)], _ => [...le32(1200), ...le32(800)] }]);
+        say([24, f[1], ...switch (f[1]) { 0 => [0xA0, 0x0F, ...le32(90000), 0, 0, 0], 1 => [noise & 255, noise >> 8 & 255, 0xA6, 40, ...le32(4000), ...le32(9000)], _ => [...le32(1200), ...le32(800)] }]);
       case 66:
         final said = cli(utf8.decode(f.sublist(1)));
         say([29, ...utf8.encode(said)]);
@@ -378,7 +393,7 @@ void main() {
     testWidgets('$kind access', (t) => open(t, const AccessScreen(), '$kind-access', ready: ready));
     testWidgets('$kind pins', (t) => open(t, const DevicesScreen(), '$kind-pins', ready: ready));
     testWidgets('$kind updates', (t) => open(t, const UpdatesScreen(), '$kind-updates', ready: ready));
-    testWidgets('$kind settings', (t) => open(t, shell(3), '$kind-settings', ready: ready));
+    testWidgets('$kind settings', (t) => open(t, shell(4), '$kind-settings', ready: ready));
   }
   testWidgets('placement test', (t) => open(t, const PlacementScreen(), 'placement', ready: () => radio.status(tower: true), then: () async => expect(link.heard.length, 5)));
   testWidgets('requests', (t) => open(t, const RequestsScreen(), 'requests', then: () async => expect(find.text('Code K7QF-2M9X'), findsOneWidget)));
@@ -436,7 +451,8 @@ void main() {
       }));
       testWidgets('talk', (t) => show(t, ConversationScreen(group: radio.groups[2]), 'talk'));
       testWidgets('map', (t) => show(t, const Scaffold(body: MapTab(ground: SizedBox.expand())), 'map'));
-      testWidgets('settings', (t) => show(t, shell(3), 'settings', then: () async => expect(find.text('Settings'), findsNWidgets(2))));
+      testWidgets('settings', (t) => show(t, shell(4), 'settings', then: () async => expect(find.text('Settings'), findsNWidgets(2))));
+      testWidgets('tools', (t) => show(t, shell(3), 'tools', then: () async => expect(find.text('Packet log'), findsOneWidget)));
       testWidgets('conversation', (t) => show(t, ConversationScreen(person: radio.people.first), 'conversation'));
       testWidgets('channel', (t) => show(t, ConversationScreen(group: radio.groups[3]), 'channel', then: () async {
         if (kind == '-large') await t.drag(find.byType(ListView).first, const Offset(0, 300)); // large letters leave room for fewer
@@ -454,20 +470,20 @@ void main() {
     });
   }
 
-  testWidgets('four separate tabs, and no Talk tab', (t) async {
+  testWidgets('five separate tabs, and no Talk tab', (t) async {
     talked();
     await connect(t);
     radio.status(tower: false);
     await t.pumpWidget(app(shell(0)));
     await t.pump(const Duration(seconds: 1));
-    for (final (name, row) in [('Channels', 'Family'), ('Contacts', 'Robin'), ('Settings', 'Test a tower spot')]) {
+    for (final (name, row) in [('Channels', 'Family'), ('Contacts', 'Robin'), ('Tools', 'Packet log'), ('Settings', 'Test a tower spot')]) {
       await t.tap(find.descendant(of: find.byType(HopNav), matching: find.text(name)));
       await t.pump(const Duration(seconds: 1));
       expect(find.text(row).hitTestable(), findsOneWidget);
     }
-    for (final name in ['Contacts', 'Channels', 'Map', 'Settings']) {
-      expect(find.descendant(of: find.byType(HopNav), matching: find.text(name)), findsOneWidget);
-    }
+    double left(String name) => t.getCenter(find.descendant(of: find.byType(HopNav), matching: find.text(name))).dx;
+    final tabs = [for (final name in ['Contacts', 'Channels', 'Map', 'Tools', 'Settings']) left(name)];
+    expect(tabs, [...tabs]..sort()); // Tools just before Settings
     expect(find.text('Talk'), findsNothing);
     await leave(t);
     forget();
@@ -484,7 +500,7 @@ void main() {
     radio.empty = true;
     await connect(t);
     await mesh.disconnect();
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 5; i++) {
       await open(t, i == 2 ? const Scaffold(body: MapTab(ground: SizedBox.expand())) : shell(i), 'empty-$i', on: false, then: null);
     }
     radio.empty = false;
@@ -1432,6 +1448,104 @@ void main() {
     });
   });
 
+  group('tools', () {
+    setUp(Air.instance.rested);
+    tearDown(() {
+      radio.far = true;
+      Air.instance
+        ..clear()
+        ..pause(false);
+    });
+    Future<void> tap(WidgetTester t, Finder f) async {
+      await t.tap(f);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    testWidgets('nearby repeaters: who answered, best first, and not too often', (t) => open(t, const NearScreen(), 'tool-near', then: () async {
+      await tap(t, find.text('Ask now'));
+      await t.pump(const Duration(seconds: 9));
+      expect(find.text('You hear it at 10 dB, it hears you at 9 dB'), findsOneWidget);
+      expect(find.text('You hear it at 6.5 dB, it hears you at -1.5 dB'), findsOneWidget);
+      expect(t.getTopLeft(find.text('Hilltop').last).dy, lessThan(t.getTopLeft(find.text('Ridge')).dy));
+      expect(find.byType(PanelRow), findsNWidgets(2));
+      radio.sent.clear();
+      await tap(t, find.text('Ask now'));
+      expect(find.textContaining('Everyone shares this channel'), findsOneWidget);
+      expect(radio.sent.where((f) => f[0] == 55), isEmpty);
+    }));
+    testWidgets('nearby repeaters: nobody', (t) async {
+      radio.far = false;
+      await open(t, const NearScreen(), 'tool-near-none', then: () async {
+        await tap(t, find.text('Ask now'));
+        await t.pump(const Duration(seconds: 9));
+        expect(find.textContaining('Nobody answered'), findsOneWidget);
+      });
+    });
+    testWidgets('a trace goes there and back, and shows each step', (t) => open(t, const TraceScreen(), 'tool-trace', then: () async {
+      for (final name in ['Hilltop', 'Ridge']) {
+        await tap(t, find.text('Add a repeater'));
+        await tap(t, find.widgetWithText(ListTile, name));
+      }
+      await tap(t, find.text('Test it'));
+      expect(radio.sent.lastWhere((f) => f[0] == 36).sublist(9), [0, 5, 4, 5]);
+      expect(find.text('Heard your radio at 7.5 dB'), findsOneWidget);
+      expect(find.text('Heard Hilltop at 4 dB'), findsOneWidget);
+      expect(find.text('Back at your radio'), findsOneWidget);
+    }));
+    testWidgets('a trace that is lost says so', (t) async {
+      radio.far = false;
+      await open(t, const TraceScreen(), 'tool-trace-lost', then: () async {
+        await tap(t, find.text('Add a repeater'));
+        await tap(t, find.widgetWithText(ListTile, 'Hilltop'));
+        await tap(t, find.text('Test it'));
+        await t.pump(const Duration(seconds: 5));
+        expect(find.textContaining('didn\'t come back'), findsOneWidget);
+      });
+    });
+    testWidgets('the packet log fills, pauses and clears', (t) => open(t, const PacketsScreen(), 'tool-packets', then: () async {
+      Air.instance.start();
+      expect(find.textContaining('Nothing heard yet'), findsOneWidget);
+      radio.say([0x88, 26, 0xA6, 5 << 2 | 1, 2, 5, 4, 1, 2, 3]); // a channel message, through two repeaters
+      radio.say([0x88, 0xF8, 0x9C, 4 << 2 | 1, 0, 1, 2, 3]); // an advert, direct
+      radio.say([0x88, 0xF8, 0x9C, 5 << 2 | 1, 60, 1]); // says 60 hops, and has none
+      await t.pump();
+      expect(Air.instance.packets, hasLength(2));
+      expect(find.text('Channel message'), findsOneWidget);
+      expect(find.text('2 hops'), findsOneWidget);
+      expect(find.text('Direct'), findsOneWidget);
+      await tap(t, find.text('Channel message'));
+      expect(find.text('Hilltop > Ridge'), findsOneWidget);
+      await tap(t, find.byTooltip('Pause'));
+      radio.say([0x88, 26, 0xA6, 4 << 2 | 1, 0, 1, 2, 3]);
+      expect(Air.instance.packets, hasLength(2));
+    }));
+    testWidgets('background noise: measured while the page is open', (t) => open(t, const NoiseScreen(), 'tool-noise', then: () async {
+      for (final n in [-118, -112, -109, -116, -119]) {
+        radio.noise = n;
+        await t.pump(const Duration(seconds: 2));
+        await t.pump();
+      }
+      expect(find.text('-119 dBm'), findsOneWidget);
+      expect(find.textContaining('loudest -109'), findsOneWidget);
+      radio.noise = -120;
+    }));
+    testWidgets('background noise: a radio that can\'t says so', (t) async {
+      radio.refused.add(56);
+      await open(t, const NoiseScreen(), 'tool-noise-no', then: () async => expect(find.text('This radio can\'t do that.'), findsOneWidget));
+      radio.refused.clear();
+    });
+    testWidgets('duplicate IDs', (t) async {
+      radio.people.add(Contact(key: Uint8List.fromList([4, ...List.filled(31, 9)]), name: 'Old mill', kind: Kind.repeater, routeLength: 0, heard: seconds(ago(5))));
+      await open(t, const SameIdsScreen(), 'tool-same', then: () async {
+        expect(find.text('Ridge'), findsOneWidget);
+        expect(find.text('Old mill'), findsOneWidget);
+        expect(find.text('Hilltop'), findsNothing);
+      });
+      radio.people.removeLast();
+      expect(sameIds(radio.people, 1), isEmpty);
+    });
+  });
   testWidgets('the tabs stay below every screen', (t) async {
     talked();
     await connect(t);
@@ -1497,7 +1611,7 @@ void main() {
     testWidgets('the button is in every channel, and nowhere else', (t) async {
       await connect(t);
       radio.status(tower: false);
-      for (final (screen, n) in [(shell(1), 0), (shell(3), 0), (ConversationScreen(person: radio.people.first), 0), for (final c in radio.groups) (ConversationScreen(group: c), 1)]) {
+      for (final (screen, n) in [(shell(1), 0), (shell(3), 0), (shell(4), 0), (ConversationScreen(person: radio.people.first), 0), for (final c in radio.groups) (ConversationScreen(group: c), 1)]) {
         await t.pumpWidget(app(screen));
         await t.pump(const Duration(seconds: 1));
         expect(find.byType(EmergencyButton), n == 0 ? findsNothing : findsOneWidget);

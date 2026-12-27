@@ -1,4 +1,4 @@
-// The tabs: Contacts, Channels, Map and Settings.
+// The tabs: Contacts, Channels, Map, Tools and Settings.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -11,6 +11,7 @@ import 'look.dart';
 import 'map.dart';
 import 'screens.dart';
 import 'settings.dart';
+import 'tools.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;
@@ -87,10 +88,10 @@ class _HopShellState extends State<HopShell> {
           body: IndexedStack(
             index: tab,
             children: [
-              for (var i = 0; i < 4; i++)
+              for (var i = 0; i < 5; i++)
                 !_made.contains(i)
                     ? const SizedBox.shrink()
-                    : TickerMode(enabled: i == tab, child: switch (i) { 0 => const ContactsTab(), 1 => const ChannelsTab(), 2 => const MapTab(), _ => const SettingsTab() }),
+                    : TickerMode(enabled: i == tab, child: switch (i) { 0 => const ContactsTab(), 1 => const ChannelsTab(), 2 => const MapTab(), 3 => const ToolsTab(), _ => const SettingsTab() }),
             ],
           ),
         ),
@@ -141,7 +142,8 @@ class HopNav extends StatelessWidget {
               item(0, Icons.people_outline, Icons.people, 'Contacts', _radio.contacts.fold(0, (n, c) => n + unreadIn(person: c))),
               item(1, Icons.forum_outlined, Icons.forum, 'Channels', _radio.channels.fold(0, (n, c) => n + unreadIn(group: c))),
               item(2, Icons.map_outlined, Icons.map, 'Map', 0),
-              item(3, Icons.settings_outlined, Icons.settings, 'Settings', 0),
+              item(3, Icons.build_outlined, Icons.build, 'Tools', 0),
+              item(4, Icons.settings_outlined, Icons.settings, 'Settings', 0),
             ],
           ),
         ),
