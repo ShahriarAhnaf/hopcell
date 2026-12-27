@@ -51,4 +51,4 @@ The [build file](../../.github/workflows/build.yml) shows how the two download f
 
 - 20 HaLow connections for each tower, set by the driver. Linked towers count.
 - Each tower can join one other tower. Many can join the same one.
-- Secure boot and flash encryption are off, so someone holding the board could read its key.
+- Someone holding the board can copy its key, unless its **key lock** is on. Type `lock` over USB to read about it. It is permanent, and hasn't been tried on a real board. Even with it, someone who loads their own program can get the key: secure boot is off.

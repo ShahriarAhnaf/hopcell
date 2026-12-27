@@ -24,6 +24,7 @@
 #include "mbedtls/sha256.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "nvs_sec_provider.h"
 #include "sound.h"
 
 using namespace hopcell;
@@ -147,6 +148,41 @@ static void send_app(const Bytes& b) {
   to_phone.push_back(b);
 }
 
+// The key lock. A secret in the chip, which can't be read or removed, scrambles everything saved. It
+// is only ever made by typing the command over USB: never call nvs_flash_init(), which makes one.
+static bool locked = false;
+
+static esp_err_t open_storage() {
+  nvs_sec_cfg_t cfg;
+  const esp_err_t e = nvs_flash_read_security_cfg_v2(nvs_flash_get_default_security_scheme(), &cfg);
+  if (e == ESP_ERR_NVS_SEC_HMAC_KEY_NOT_FOUND) return nvs_flash_init_partition(NVS_DEFAULT_PART_NAME);
+  if (e != ESP_OK) return e;
+  locked = true;
+  const esp_err_t opened = nvs_flash_secure_init_partition(NVS_DEFAULT_PART_NAME, &cfg);
+  memset(&cfg, 0, sizeof(cfg));
+  return opened;
+}
+
+static void lock_command(const std::string& line) {
+  if (locked) { printf("The key lock is on.\n"); return; }
+  if (line != "lock forever") {
+    printf("The key lock is off. It stops a plain copy of this board's key.\n"
+           "It is PERMANENT for this chip, and nobody has tried it on a real board yet. Use a spare one first.\n"
+           "It erases everything saved here, bans and keys too, and the board starts again as new.\n"
+           "To turn it on, type: lock forever\n");
+    return;
+  }
+  // Erased first: if the power fails now, the board is only empty, not half locked.
+  nvs_flash_deinit();
+  if (nvs_flash_erase() != ESP_OK) { printf("NOT LOCKED: the memory couldn't be erased. Restarting.\n"); esp_restart(); }
+  nvs_sec_cfg_t cfg;
+  const esp_err_t e = nvs_flash_generate_keys_v2(nvs_flash_get_default_security_scheme(), &cfg);
+  memset(&cfg, 0, sizeof(cfg));
+  printf(e == ESP_OK ? "The key lock is on. Restarting as a new board.\n" : "NOT LOCKED: the chip refused. Restarting as a new board.\n");
+  vTaskDelay(pdMS_TO_TICKS(300));
+  esp_restart();
+}
+
 static constexpr uint64_t nap = 10ull * 60 * 1000000;
 
 extern "C" void app_main() {
@@ -156,7 +192,7 @@ extern "C" void app_main() {
   if (!crypto_init()) { printf("Cryptography failed to start.\n"); return; }
 
   // If the flash is damaged, stop. Erasing it here would forget bans.
-  if (nvs_flash_init() != ESP_OK) { printf("The saved data can't be read. The radio stays off.\n"); return; }
+  if (open_storage() != ESP_OK) { printf("The saved data can't be read. The radio stays off.\n"); return; }
   nvs_handle_t handle;
   ESP_ERROR_CHECK(nvs_open("hopcell", NVS_READWRITE, &handle));
   static Flash flash(handle);
@@ -406,6 +442,7 @@ extern "C" void app_main() {
     for (int i = 0; i < n; i++) {
       if (typed[i] == '\r' || typed[i] == '\n') {
         if (too_long) print("That line is too long.");
+        else if (line == "lock" || line.rfind("lock ", 0) == 0) lock_command(line);  // only over USB
         else if (handset) handset->command(line);
         else panel->command(line);
         line.clear();
