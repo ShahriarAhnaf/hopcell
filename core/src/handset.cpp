@@ -1455,7 +1455,7 @@ void Handset::hopcell_command(const Bytes& f) {
 
 // --- A tower's app side ---
 
-TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print) : DeviceSettings(s, t.signing_key(), board, print), tower_(t), storage_(s), print_(std::move(print)) {
+TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print) : DeviceSettings(s, t.signing_key(), board, print), storage_(s), tower_(t), print_(std::move(print)) {
   box.tower = true;
   box.now = [this] { return tower_.now(); };
   box.own_name = [this] { return tower_.name(); };
