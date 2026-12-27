@@ -14,7 +14,7 @@ import 'screens.dart';
 void findRadio(BuildContext c) => unawaited(Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => const FindRadioScreen())));
 
 /// Words, not bars: the five bars are only ever the signal between a radio and its tower.
-String _distance(int rssi) => rssi >= -65 ? 'close to your phone' : rssi >= -80 ? 'near your phone' : 'far from your phone';
+String _distance(int rssi) => rssi >= -65 ? 'very close' : rssi >= -80 ? 'near' : 'far';
 
 class FindRadioScreen extends StatefulWidget {
   /// Tests give their own.
