@@ -551,7 +551,8 @@ void RadioNode::on_inside(const Bytes& plain) {
       if (!r.done() || !c || c->pass.role != Role::client || c->pass.key == key_.pub || !trusted(*c)) return;
       const Id id = c->pass.id();
       const bool known = people_.count(id);
-      if (people_.size() >= max_people && !known) return;
+      // This network's admins are always kept: the owner's radio lists them, so that each can vote.
+      if (people_.size() >= max_people && !known && !(pact_.home(c->pass) && c->pass.level == Level::admin)) return;
       people_[id] = *c;
       if (here) here_[id] = true; else here_.erase(id);
       if (on_person) on_person(id);

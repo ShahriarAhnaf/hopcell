@@ -260,6 +260,8 @@ extern "C" void app_main() {
     radio->allow_files(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0);
   }
 
+  if (!heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) node->set_pact_room(40 * 1024);  // about 300 votes in all, not 3,000
+
   inbox = xQueueCreate(48, sizeof(Event*));
   ESP_ERROR_CHECK(inbox ? ESP_OK : ESP_ERR_NO_MEM);
   ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 4096, 0, 0, nullptr, 0));

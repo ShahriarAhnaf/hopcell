@@ -91,7 +91,7 @@ A vote ends at once when 80% say yes or 80% say no. Otherwise it ends after 5 da
 
 **Never voted on:** someone’s own tower settings, relays and sensors, private messages, and turning off SOS.
 
-A network with more admins has more votes, up to 16 each, so people should only join networks they trust.
+There is no limit on admins, and a network with more of them has more votes, so people should only join networks they trust.
 
 ## The towers share a signal map
 

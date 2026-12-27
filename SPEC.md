@@ -505,7 +505,9 @@ A network that has just come into a group is still being introduced: for 7 days,
 
 After a ban on their own towers, the other owners get a warning with the reason, and decide for themselves. Removing someone works the same way.
 
-**What is decided by vote.** **Every admin of every joined network has one vote,** and all votes count the same. The owner of a network is one of its admins. A spare radio of the owner has no extra vote. The owner's radio signs the list of its admins, at most 16. Someone who became an admin less than a day ago can be left out of a new vote.
+**What is decided by vote.** **Every admin of every joined network has one vote,** and all votes count the same. The owner of a network is one of its admins. A spare radio of the owner has no extra vote. The owner's radio signs the list of its admins. **There is no limit on how many there are.** Someone who became an admin less than a day ago can be left out of a new vote.
+
+The list of admins and the vote paper name every admin, so they grow with the network. Up to 16 admins in each network they fit in one HaLow message, in the form that firmware 8 knows. Beyond that, firmware 9 uses a longer form, and sends it in parts of 1,200 bytes that the other side puts together. Memory sets the only bound: a tower or radio with extra memory holds about 3,000 votes, and one without it about 300, counted over all votes that it keeps. A new vote starts only if everyone's answer to it fits. The votes on older decisions may leave the saved memory first. The decisions themselves stay.
 
 | Vote | What happens |
 |---|---|

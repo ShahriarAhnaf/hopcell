@@ -120,6 +120,7 @@ class Node {
 
   // The networks that joined this one.
   const Pact& pact() const { return pact_; }
+  void set_pact_room(size_t bytes) { pact_room_ = bytes; }  // before it starts. See Pact::set_room
   std::function<void(const std::string& text)> on_news;  // something the owner should hear about
   std::string describe(const Proposal& p) const;         // in a few words
   std::string network_name(const Id& network) const;
@@ -128,13 +129,21 @@ class Node {
   // Passing papers on. Each side tells which it has, and the other sends what is missing.
   static constexpr uint32_t papers_every = 60, papers_again = 5;
   static constexpr size_t papers_at_once = 12;
-  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3, waiting = 4, allow = 5, decline = 6, near_size = 7, spot = 8 };
+  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3, waiting = 4, allow = 5, decline = 6, near_size = 7, spot = 8, part = 9 };
   bool start_pact();
   std::map<Pact::Name, Bytes> papers_for(const Id& network) const;
   std::vector<Bytes> paper_lists(const Id& network) const;
   std::vector<Bytes> missing(Reader& r, const Id& network) const;
   bool take_paper(const Bytes& paper);    // and tells the owner
-  static Bytes paper_packet(const Bytes& paper);
+  // One message, or several for a paper that doesn't fit: its name, which part, how many parts, up to `part_size` bytes.
+  // The parts go in a random order, and no more than `parts_at_once`, because what doesn't fit in the other side's
+  // queue is lost. Whoever still misses some says so with the next list, and keeps what it has.
+  static constexpr size_t part_size = 1200, parts_at_once = 16, max_unfinished = 4;
+  static std::vector<Bytes> paper_packets(const Bytes& paper);
+  std::optional<Bytes> take_part(Reader& r, const Id& from);  // the paper, once all of it is here
+  struct Unfinished { Id from; Pact::Name name; std::vector<Bytes> parts; uint32_t seen = 0; };
+  std::vector<Unfinished> unfinished_;
+  size_t pact_room_ = 400 * 1024;
   void save_pact();
   Pact pact_;
   uint32_t papers_at_ = 0, pact_saved_ = 0;

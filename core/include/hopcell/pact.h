@@ -14,10 +14,12 @@ namespace hopcell {
 
 struct Storage;
 
-enum class Paper : uint8_t { ask = 1, join = 2, end = 3, proposal_7 = 4, vote = 5, tower = 6, admins = 7, proposal = 8, size = 9, advert = 10 };
+enum class Paper : uint8_t { ask = 1, join = 2, end = 3, proposal_7 = 4, vote = 5, tower = 6, admins = 7, proposal = 8, size = 9, advert = 10, admins_long = 11, proposal_long = 12 };
 // proposal_7: of firmware 7, where only owners voted. It is read from memory, and never taken from others.
 // size: how big a tower's joined networks are, for one that comes to visit. Nobody signs it.
 // advert: see advert.h. The tower signs it.
+// admins_long, proposal_long: the same papers, for more admins than fit in the short form. Firmware 8 knows only the
+// short one, so that is used whenever it fits. The form follows from what is in it, so a paper has only one.
 
 // The first part of a network's ID, and of the ID of an admin's radio.
 using Short = Arr<8>;
@@ -48,12 +50,16 @@ struct Ending {
 // Who the admins of a network are, signed by its owner. Those of before stay on it, so that a vote of
 // back then can still be checked.
 struct Admins {
-  static constexpr size_t max_entries = 24, max_active = 16;
+  // How many fit in the short form. There is no limit on how many admins a network has.
+  static constexpr size_t short_entries = 24, short_active = 16;
+  static constexpr size_t former = 24;  // how many of those who no longer are one stay in a long list
   struct Entry { Seat seat{}; Time since = 0, until = 0; };  // until 0: still is. since == until: the owner's own radio
   PublicKey owner{};
   Time at = 0;
   std::vector<Entry> all;
   Signature sig{};
+  size_t active() const;
+  bool is_long() const { return all.size() > short_entries || active() > short_active; }
   Bytes body() const;
   Bytes encode() const;
 };
@@ -69,7 +75,7 @@ struct Limits { uint8_t voice_seconds = 30, file_kb = 100, hours = 24; };
 
 struct Proposal {
   static constexpr size_t max_reason = 60, max_members = 32, max_name = 48;
-  static constexpr size_t max_size = 1200;
+  static constexpr size_t max_size = 1200;  // of the short form: it has to fit in one HaLow message
   Matter matter = Matter::rules;
   PublicKey by{};                     // an admin's radio, or an owner's key
   Short home{};                       // the network they are of
@@ -85,6 +91,7 @@ struct Proposal {
   std::vector<Member> members;
   Bytes of_7;                         // the paper itself, if it is one of firmware 7
   Signature sig{};
+  bool is_long() const;
   Bytes body() const;
   Bytes encode() const;
   Id id() const;
@@ -95,6 +102,9 @@ struct Proposal {
   size_t everyone() const;
   size_t voters() const;
   size_t least() const { return (everyone() * rules.least + 99) / 100; }
+
+ private:
+  Bytes write(bool wide) const;       // wide: the number of admins takes two bytes, not one
 };
 struct Vote {
   PublicKey by{};
@@ -103,6 +113,8 @@ struct Vote {
   Time at = 0;
   Signature sig{};
   Short network{};                    // worked out here, not sent
+  Arr<8> name{};                      // name_of() the paper, kept because there can be thousands
+  static constexpr size_t size = 118;  // of the paper
   Bytes body() const;
   Bytes encode() const;
 };
@@ -118,6 +130,10 @@ class Pact {
   static constexpr size_t big = 3;                     // from this many networks on, joining others needs a vote
   static constexpr size_t open_each = 3;               // proposals the admins of one network may have open
   static constexpr Time slack = 600, ask_lasts = 30 * 86400, settle = 3600, late = 86400;
+  // No paper is bigger, so that its size fits in two bytes. That is room for about 14,000 admins.
+  static constexpr size_t max_paper = 60000;
+  // What may be saved. Boards keep 256 KB for everything, bans included, and need room for the old and the new copy.
+  static constexpr size_t max_saved = 64 * 1024;
   static constexpr Time arriving = 7 * 86400;          // how long a group that joined has to tell who else is in it
 
   struct Case { Proposal proposal; std::vector<Vote> votes; Time learned = 0, closed = 0; Verdict outcome = Verdict::counting; };
@@ -128,6 +144,11 @@ class Pact {
   bool save(Storage& s);                               // only if something changed
   bool started() const { return owner_.has_value(); }
   bool unsaved() const { return changed_; }
+  // The memory, not a rule, decides how many admins and votes a device can hold. A new vote is only taken
+  // if everybody's answer to it fits as well, so that no vote gets stuck halfway.
+  void set_room(size_t bytes) { room_ = bytes; }
+  size_t room() const { return room_; }
+  size_t used() const;
 
   // Takes a paper that somebody passed on. True if it was new and is kept.
   bool take(const Bytes& paper, Time now);
@@ -235,6 +256,7 @@ class Pact {
   Time woke_ = 0, ticked_ = 0;                         // votes may have been missed before this
   uint32_t changes_ = 0;
   bool changed_ = false, dirty_ = true, alone_ = false;
+  size_t room_ = 400 * 1024;
 };
 
 }  // namespace hopcell

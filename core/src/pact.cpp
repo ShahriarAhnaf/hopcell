@@ -8,9 +8,11 @@ constexpr const char* ask_mark = "HopCell join ask v1";
 constexpr const char* join_mark = "HopCell join yes v1";
 constexpr const char* end_mark = "HopCell join end v1";
 constexpr const char* proposal_mark = "HopCell proposal v2";
+constexpr const char* proposal_long_mark = "HopCell proposal v3";
 constexpr const char* admins_mark = "HopCell admins v1";
+constexpr const char* admins_long_mark = "HopCell admins v2";
 constexpr const char* vote_mark = "HopCell vote v1";
-constexpr uint8_t saved_version = 2;
+constexpr uint8_t saved_version = 3;  // 2: fewer than 256 votes on each. 1: of firmware 7
 
 bool in_future(Time t, Time now) { return uint64_t(t) > uint64_t(now) + Pact::slack; }
 
@@ -30,7 +32,8 @@ std::optional<Proposal> read_proposal(const Bytes& b) {
   Reader r(b);
   Proposal p;
   const auto kind = Paper(r.u8());
-  if (kind != Paper::proposal && kind != Paper::proposal_7) return std::nullopt;
+  const bool wide = kind == Paper::proposal_long;
+  if (kind != Paper::proposal && kind != Paper::proposal_7 && !wide) return std::nullopt;
   const bool seven = kind == Paper::proposal_7;
   if (seven) p.of_7 = b;
   const uint8_t m = r.u8();
@@ -54,12 +57,12 @@ std::optional<Proposal> read_proposal(const Bytes& b) {
     if (seven) x.network = short_of(r.arr<16>());
     else {
       x.network = r.arr<8>();
-      for (int k = r.u8(); k > 0 && r.ok(); k--) x.admins.push_back(r.arr<4>());
+      for (int k = wide ? r.u16() : r.u8(); k > 0 && r.ok(); k--) x.admins.push_back(r.arr<4>());
     }
     p.members.push_back(x);
   }
   p.sig = r.arr<64>();
-  if (!r.done()) return std::nullopt;
+  if (!r.done() || (!seven && wide != p.is_long())) return std::nullopt;
   return p;
 }
 bool about_someone(Matter m) { return m == Matter::remove_tower || m == Matter::ban_person || m == Matter::let_back; }
@@ -70,7 +73,6 @@ bool sensible(const Proposal& p) {
   for (size_t i = 0; i < p.members.size(); i++) {
     if (i && !(p.members[i - 1].network < p.members[i].network)) return false;
     const auto& a = p.members[i].admins;
-    if (a.size() > Admins::max_active) return false;
     for (size_t k = 1; k < a.size(); k++) if (!(a[k - 1] < a[k])) return false;
   }
   if (about_someone(p.matter) != p.subject.has_value()) return false;
@@ -102,17 +104,18 @@ Seat seat_of(const PublicKey& admin) {
 
 // --- The papers ---
 
+size_t Admins::active() const { return size_t(std::count_if(all.begin(), all.end(), [](const Entry& e) { return !e.until; })); }
 Bytes Admins::body() const {
   Writer w;
   w.arr(owner);
   w.u32(at);
-  w.u8(uint8_t(all.size()));
+  if (is_long()) w.u16(uint16_t(all.size())); else w.u8(uint8_t(all.size()));
   for (const Entry& e : all) { w.arr(e.seat); w.u32(e.since); w.u32(e.until); }
   return w.out;
 }
 Bytes Admins::encode() const {
   Writer w;
-  w.u8(uint8_t(Paper::admins));
+  w.u8(uint8_t(is_long() ? Paper::admins_long : Paper::admins));
   w.raw(body());
   w.arr(sig);
   return w.out;
@@ -157,6 +160,14 @@ Bytes Ending::encode() const {
 }
 Bytes Proposal::body() const {
   if (!of_7.empty()) return Bytes(of_7.begin() + 1, of_7.end() - 64);
+  return write(is_long());
+}
+bool Proposal::is_long() const {
+  if (!of_7.empty()) return false;
+  if (std::any_of(members.begin(), members.end(), [](const Member& m) { return m.admins.size() > Admins::short_active; })) return true;
+  return write(false).size() + 1 + sig.size() > max_size;
+}
+Bytes Proposal::write(bool wide) const {
   Writer w;
   w.u8(uint8_t(matter));
   w.arr(by);
@@ -169,7 +180,7 @@ Bytes Proposal::body() const {
   if (matter == Matter::merge) { w.arr(other); w.text(name); }
   for (const Member& m : members) {
     w.arr(m.network);
-    w.u8(uint8_t(m.admins.size()));
+    if (wide) w.u16(uint16_t(m.admins.size())); else w.u8(uint8_t(m.admins.size()));
     for (const Seat& x : m.admins) w.arr(x);
   }
   return w.out;
@@ -177,7 +188,7 @@ Bytes Proposal::body() const {
 Bytes Proposal::encode() const {
   if (!of_7.empty()) return of_7;
   Writer w;
-  w.u8(uint8_t(Paper::proposal));
+  w.u8(uint8_t(is_long() ? Paper::proposal_long : Paper::proposal));
   w.raw(body());
   w.arr(sig);
   return w.out;
@@ -306,16 +317,16 @@ std::string Pact::network_name(const Id& network) const {
 // --- Taking papers ---
 
 bool Pact::take(const Bytes& paper, Time now) {
-  if (!owner_ || !now || paper.empty() || paper.size() > Proposal::max_size) return false;
+  if (!owner_ || !now || paper.empty() || paper.size() > max_paper) return false;
   Reader r(paper);
   bool good = false;
   switch (Paper(r.u8())) {
     case Paper::ask: good = take_agreement(r, false, now); break;
     case Paper::join: good = take_agreement(r, true, now); break;
     case Paper::end: good = take_ending(paper, now); break;
-    case Paper::proposal: good = take_proposal(paper, now); break;
+    case Paper::proposal: case Paper::proposal_long: good = take_proposal(paper, now); break;
     case Paper::vote: good = take_vote(r, now); break;
-    case Paper::admins: good = take_admins(paper, now); break;
+    case Paper::admins: case Paper::admins_long: good = take_admins(paper, now); break;
     case Paper::tower: return take_tower(r, now);  // not saved: every tower tells again
     default: return false;
   }
@@ -427,12 +438,17 @@ bool Pact::take_proposal(const Bytes& paper, Time now) {
     if (size_t(open) >= open_each) return false;
   }
   if (!right_voters(*p) || votes_for(*p, p->by) != p->home) return false;
-  if (!verify(p->by, proposal_mark, p->body(), p->sig)) return false;
+  if (!verify(p->by, p->is_long() ? proposal_long_mark : proposal_mark, p->body(), p->sig)) return false;
   if (p->subject) {  // the key it is about must be a real one, or it could name the wrong owner
     const auto owner = owner_of(p->subject->pass.network);
     if (!owner || check_credential(*owner, *p->subject, std::max(p->subject->pass.issued, Time(1))) != Result::ok) return false;
   }
-  if (cases_.size() >= max_proposals) {
+  // Everybody's vote has to fit too. The oldest ones that were voted down make room.
+  const size_t need = paper.size() + p->voters() * Vote::size;
+  size_t spared = 0;
+  for (const auto& c : cases_) if (c.second.outcome == Verdict::failed) spared += c.second.proposal.encode().size() + c.second.votes.size() * Vote::size;
+  if (used() + need > room_ + spared) return false;
+  while (cases_.size() >= max_proposals || used() + need > room_) {
     auto spare = cases_.end();
     for (auto c = cases_.begin(); c != cases_.end(); ++c)
       if (c->second.outcome == Verdict::failed && (spare == cases_.end() || c->second.closed < spare->second.closed)) spare = c;
@@ -489,7 +505,13 @@ bool Pact::take_admins(const Bytes& paper, Time now) {
   if (!a || in_future(a->at, now) || !ever(short_of(network_id(a->owner)))) return false;
   const auto old = admins_.find(a->owner);
   if (old != admins_.end() && old->second.at >= a->at) return false;
-  if (!verify(a->owner, admins_mark, a->body(), a->sig)) return false;
+  // A list in the short form always fits. A long one may take half of the memory at most, together with the others.
+  if (a->is_long()) {
+    size_t lists = paper.size();
+    for (const auto& x : admins_) if (x.first != a->owner) lists += x.second.encode().size();
+    if (lists > room_ / 2) return false;
+  }
+  if (!verify(a->owner, a->is_long() ? admins_long_mark : admins_mark, a->body(), a->sig)) return false;
   admins_[a->owner] = *a;
   return true;
 }
@@ -516,6 +538,7 @@ bool Pact::take_vote(Reader& r, Time now) {
   if (now >= std::max({p.ends() + late, c.learned + settle, woke_ + settle})) return false;
   for (const Vote& x : c.votes) if (x.by == v.by) return false;  // a vote can't be changed
   if (!verify(v.by, vote_mark, v.body(), v.sig)) return false;
+  v.name = name_of(v.encode());
   c.votes.push_back(v);
   return true;
 }
@@ -674,24 +697,22 @@ std::optional<Agreement> Pact::agreement_of(const Bytes& paper) {
 std::optional<Proposal> Pact::proposal_of(const Bytes& paper) { return read_proposal(paper); }
 std::optional<Admins> Pact::admins_of(const Bytes& paper) {
   Reader r(paper);
-  if (Paper(r.u8()) != Paper::admins) return std::nullopt;
+  const auto kind = Paper(r.u8());
+  if (kind != Paper::admins && kind != Paper::admins_long) return std::nullopt;
   Admins a;
   a.owner = r.arr<32>();
   a.at = r.u32();
-  const size_t n = r.u8();
-  if (n > Admins::max_entries) return std::nullopt;
-  size_t active = 0;
-  for (size_t i = 0; i < n; i++) {
+  const size_t n = kind == Paper::admins_long ? r.u16() : r.u8();
+  for (size_t i = 0; i < n && r.ok(); i++) {
     Admins::Entry e;
     e.seat = r.arr<4>();
     e.since = r.u32();
     e.until = r.u32();
     if (!e.since || (e.until && e.until < e.since) || e.since > a.at || e.until > a.at) return std::nullopt;
-    active += !e.until;
     a.all.push_back(e);
   }
   a.sig = r.arr<64>();
-  return r.done() && active <= Admins::max_active ? std::optional<Admins>(a) : std::nullopt;
+  return r.done() && a.is_long() == (kind == Paper::admins_long) ? std::optional<Admins>(a) : std::nullopt;
 }
 std::optional<Ending> Pact::ending_of(const Bytes& paper) {
   Reader r(paper);
@@ -719,7 +740,7 @@ std::map<Pact::Name, Bytes> Pact::papers(bool with_asks) const {
   for (const auto& c : cases_) {
     if (!c.second.proposal.of_7.empty()) continue;
     add(c.second.proposal.encode());
-    for (const Vote& v : c.second.votes) add(v.encode());
+    for (const Vote& v : c.second.votes) out.emplace(v.name, v.encode());
   }
   for (const auto& t : towers_) {
     Writer w;
@@ -740,8 +761,31 @@ std::vector<Bytes> Pact::between(const PublicKey& other) const {
   return out;
 }
 
+size_t Pact::used() const {
+  size_t n = 0;
+  for (const auto& a : admins_) n += a.second.encode().size();
+  // One that is still open gets as many votes as there are voters.
+  for (const auto& c : cases_) n += c.second.proposal.encode().size() + (c.second.outcome == Verdict::counting ? c.second.proposal.voters() : c.second.votes.size()) * Vote::size;
+  return n;
+}
+
+// The votes on what was decided longest ago are left out first, if they don't all fit. What was decided is always
+// saved. The votes come back from the other towers and radios after a restart, to be passed on again.
 bool Pact::save(Storage& s) {
   if (!changed_) return true;
+  size_t left = max_saved;
+  std::vector<const Case*> newest;
+  for (const auto& a : admins_) left -= std::min(left, a.second.encode().size());
+  for (const auto& c : cases_) { newest.push_back(&c.second); left -= std::min(left, c.second.proposal.encode().size()); }
+  const auto open = [](const Case* c) { return c->outcome == Verdict::counting; };
+  std::sort(newest.begin(), newest.end(), [&](const Case* a, const Case* b) { return open(a) != open(b) ? open(a) : a->proposal.at > b->proposal.at; });
+  std::set<const Case*> whole;
+  for (const Case* c : newest) {
+    const size_t n = c->votes.size() * (Vote::size + 2);
+    if (n > left) break;
+    left -= n;
+    whole.insert(c);
+  }
   Writer w;
   w.u8(saved_version);
   w.u16(uint16_t(agreements_.size() + endings_.size() + asks_.size() + admins_.size()));
@@ -756,8 +800,11 @@ bool Pact::save(Storage& s) {
     w.u32(c.learned);
     w.u32(c.closed);
     w.u8(uint8_t(c.outcome));
-    w.u8(uint8_t(c.votes.size()));
-    for (const Vote& v : c.votes) w.blob(v.encode());
+    // An open vote is saved as far as it fits.
+    const size_t n = whole.count(&c) ? c.votes.size() : open(&c) ? std::min(c.votes.size(), left / (Vote::size + 2)) : 0;
+    if (!whole.count(&c)) left -= n * (Vote::size + 2);
+    w.u16(uint16_t(n));
+    for (size_t i = 0; i < n; i++) w.blob(c.votes[i].encode());
   }
   w.u8(uint8_t(met_.size()));
   for (const auto& m : met_) { w.arr(m.first); w.arr(m.second); }
@@ -776,7 +823,7 @@ bool Pact::load(Storage& s) {
   const uint8_t version = r.u8();
   if (version < 1 || version > saved_version) return false;
   for (int n = r.u16(); n > 0 && r.ok(); n--) {
-    const Bytes b = r.blob(Proposal::max_size);
+    const Bytes b = r.blob(max_paper);
     if (b.empty()) return false;
     Reader p(b);
     const auto kind = Paper(p.u8());
@@ -784,7 +831,7 @@ bool Pact::load(Storage& s) {
       const auto e = ending_of(b);
       if (!e) return false;
       endings_[pair_of(e->by, e->other)] = *e;
-    } else if (kind == Paper::admins) {
+    } else if (kind == Paper::admins || kind == Paper::admins_long) {
       const auto a = admins_of(b);
       if (!a) return false;
       admins_[a->owner] = *a;
@@ -796,14 +843,14 @@ bool Pact::load(Storage& s) {
   }
   networks_ = reach(*owner_, UINT32_MAX);
   for (int n = r.u16(); n > 0 && r.ok(); n--) {
-    const auto p = read_proposal(r.blob(Proposal::max_size));
+    const auto p = read_proposal(r.blob(max_paper));
     if (!p) return false;
     Case c;
     c.proposal = *p;
     c.learned = r.u32();
     c.closed = r.u32();
     c.outcome = Verdict(std::min<uint8_t>(r.u8(), 2));
-    for (int v = r.u8(); v > 0 && r.ok(); v--) {
+    for (int v = version > 2 ? r.u16() : r.u8(); v > 0 && r.ok(); v--) {
       const Bytes b = r.blob(200);
       Reader x(b);
       Vote y;
@@ -815,6 +862,7 @@ bool Pact::load(Storage& s) {
       y.sig = x.arr<64>();
       if (!x.done()) return false;
       if (const auto home = votes_for(*p, y.by)) y.network = *home;
+      y.name = name_of(b);
       c.votes.push_back(y);
     }
     cases_.emplace(p->id(), c);
@@ -869,11 +917,15 @@ std::vector<Bytes> Pact::leave(const SigningKey& owner, Time now) const {
   return out;
 }
 Bytes Pact::list_admins(const SigningKey& owner, std::vector<Admins::Entry> all, Time now) const {
-  // The oldest that ended make room.
-  while (all.size() > Admins::max_entries) {
+  // The oldest that ended make room. If the short form can hold all who are an admin now, it stays short.
+  const auto many = [&] {
+    const size_t now_one = size_t(std::count_if(all.begin(), all.end(), [](const auto& e) { return !e.until; }));
+    return now_one <= Admins::short_active ? all.size() > Admins::short_entries : all.size() - now_one > Admins::former;
+  };
+  while (many()) {
     auto old = all.end();
     for (auto e = all.begin(); e != all.end(); ++e) if (e->until && e->since != e->until && (old == all.end() || e->until < old->until)) old = e;
-    if (old == all.end()) return {};
+    if (old == all.end()) break;
     all.erase(old);
   }
   Admins a;
@@ -882,9 +934,10 @@ Bytes Pact::list_admins(const SigningKey& owner, std::vector<Admins::Entry> all,
   if (const Admins* before = admins(owner.pub)) a.at = std::max(now, before->at + 1);
   for (const auto& e : all) a.at = std::max({a.at, e.since, e.until});
   a.all = all;
-  a.sig = sign(owner, admins_mark, a.body());
+  if (all.size() > UINT16_MAX) return {};
+  a.sig = sign(owner, a.is_long() ? admins_long_mark : admins_mark, a.body());
   const Bytes b = a.encode();
-  return now && admins_of(b) ? b : Bytes{};
+  return now && b.size() <= max_paper && admins_of(b) ? b : Bytes{};
 }
 Bytes Pact::vote(const SigningKey& who, const Id& proposal, bool yes, Time now) const {
   const auto c = cases_.find(proposal);
@@ -917,9 +970,10 @@ Bytes Pact::propose(const SigningKey& who, Proposal p, Time now) const {
   }
   if (p.reason.size() > Proposal::max_reason || p.name.size() > Proposal::max_name || !sensible(p) || votes_for(p, who.pub) != p.home) return {};
   if (p.matter == Matter::merge && networks_.size() + std::max<size_t>(p.a, 1) > max_networks) return {};
-  p.sig = sign(who, proposal_mark, p.body());
+  if (std::any_of(p.members.begin(), p.members.end(), [](const auto& m) { return m.admins.size() > UINT16_MAX; })) return {};
+  p.sig = sign(who, p.is_long() ? proposal_long_mark : proposal_mark, p.body());
   const Bytes b = p.encode();
-  return b.size() <= Proposal::max_size ? b : Bytes{};
+  return b.size() <= max_paper ? b : Bytes{};
 }
 
 }  // namespace hopcell

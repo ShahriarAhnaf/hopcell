@@ -21,8 +21,8 @@ int order_of(const Bytes& p) {
   switch (Paper(p[0])) {
     case Paper::end: return 0;
     case Paper::join: return 1;
-    case Paper::admins: return 2;
-    case Paper::proposal: return 3;
+    case Paper::admins: case Paper::admins_long: return 2;
+    case Paper::proposal: case Paper::proposal_long: return 3;
     case Paper::vote: return 4;
     case Paper::ask: return 5;
     default: return 6;
@@ -39,11 +39,10 @@ std::string size_words(int networks, int towers, int people) {
 
 bool Node::start_pact() {
   if (!owner_) return true;
-  pact_ = Pact();
-  pact_.start(*owner_, key_.pub);
+  const auto fresh = [&] { pact_ = Pact(); pact_.set_room(pact_room_); pact_.start(*owner_, key_.pub); };
+  fresh();
   if (pact_.load(storage_)) return true;
-  pact_ = Pact();
-  pact_.start(*owner_, key_.pub);
+  fresh();
   return false;
 }
 
@@ -53,10 +52,59 @@ void Node::save_pact() {
   if (!pact_.save(storage_)) print_("NOT SAVED: the joined networks. The memory may be full or damaged.");
 }
 
-Bytes Node::paper_packet(const Bytes& paper) {
-  Bytes b{uint8_t(Inside::pact), uint8_t(PactStep::paper)};
-  b.insert(b.end(), paper.begin(), paper.end());
-  return b;
+std::vector<Bytes> Node::paper_packets(const Bytes& paper) {
+  if (paper.size() <= Proposal::max_size) {
+    Bytes b{uint8_t(Inside::pact), uint8_t(PactStep::paper)};
+    b.insert(b.end(), paper.begin(), paper.end());
+    return {b};
+  }
+  const auto name = Pact::name_of(paper);
+  const size_t count = (paper.size() + part_size - 1) / part_size;
+  std::vector<Bytes> out;
+  for (size_t i = 0; i < count; i++) {
+    Writer w;
+    w.u8(uint8_t(Inside::pact));
+    w.u8(uint8_t(PactStep::part));
+    w.arr(name);
+    w.u8(uint8_t(i));
+    w.u8(uint8_t(count));
+    w.raw(paper.data() + i * part_size, std::min(part_size, paper.size() - i * part_size));
+    out.push_back(w.out);
+  }
+  for (size_t i = 0; i < out.size(); i++) {
+    uint16_t n;
+    random_bytes(reinterpret_cast<uint8_t*>(&n), 2);
+    std::swap(out[i], out[i + n % (out.size() - i)]);
+  }
+  if (out.size() > parts_at_once) out.resize(parts_at_once);
+  return out;
+}
+static_assert(Pact::max_paper / 1200 < 255);
+
+std::optional<Bytes> Node::take_part(Reader& r, const Id& from) {
+  const auto name = r.arr<8>();
+  const size_t i = r.u8(), count = r.u8();
+  const Bytes data = r.rest();
+  // Every part but the last is full. More than this device can hold is not worth starting on.
+  if (!r.ok() || count < 2 || i >= count || count * part_size > std::min(Pact::max_paper + part_size, pact_.room()) || data.empty() || data.size() > part_size || (i + 1 < count && data.size() != part_size)) return std::nullopt;
+  auto u = std::find_if(unfinished_.begin(), unfinished_.end(), [&](const Unfinished& x) { return x.from == from && x.name == name && x.parts.size() == count; });
+  if (u == unfinished_.end()) {
+    const auto all = pact_.papers(false);
+    if (all.count(name)) return std::nullopt;  // it came another way meanwhile
+    if (unfinished_.size() >= max_unfinished) unfinished_.erase(std::min_element(unfinished_.begin(), unfinished_.end(), [](const Unfinished& a, const Unfinished& b) { return a.seen < b.seen; }));
+    unfinished_.push_back({from, name, std::vector<Bytes>(count), seconds_});
+    u = unfinished_.end() - 1;
+  }
+  u->seen = seconds_;
+  u->parts[i] = data;
+  if (std::any_of(u->parts.begin(), u->parts.end(), [](const Bytes& b) { return b.empty(); })) {
+    papers_at_ = std::min(papers_at_, seconds_ + papers_again);  // ask for the rest soon
+    return std::nullopt;
+  }
+  Bytes paper;
+  for (const Bytes& b : u->parts) paper.insert(paper.end(), b.begin(), b.end());
+  unfinished_.erase(u);
+  return Pact::name_of(paper) == name ? std::optional<Bytes>(paper) : std::nullopt;
 }
 
 std::map<Pact::Name, Bytes> Node::papers_for(const Id& network) const {
@@ -100,6 +148,14 @@ std::vector<Bytes> Node::missing(Reader& r, const Id& network) const {
   if (!r.ok()) return out;
   for (const auto& p : papers_for(network)) if (p.first > from && p.first <= to && !theirs.count(p.first)) out.push_back(p.second);
   std::stable_sort(out.begin(), out.end(), [](const Bytes& a, const Bytes& b) { return order_of(a) < order_of(b); });
+  // One long paper at a time, and any of them, so that one which the other side won't take holds up nobody.
+  const auto is_long = [](const Bytes& p) { return p.size() > Proposal::max_size; };
+  if (const auto n = std::count_if(out.begin(), out.end(), is_long); n > 1) {
+    uint16_t k;
+    random_bytes(reinterpret_cast<uint8_t*>(&k), 2);
+    auto pick = k % n;
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const Bytes& p) { return is_long(p) && pick-- != 0; }), out.end());
+  }
   // Half in order and half at random, so papers that the other side won't take can't hold up the rest.
   for (size_t i = papers_at_once / 2; out.size() > papers_at_once && i < papers_at_once; i++) {
     uint16_t n;
@@ -435,7 +491,7 @@ void TowerNode::spread_paper(const Bytes& paper, const Peer& except) {
     if (l->first == except) continue;
     const Pass& p = pass_of(*l);
     if (ask && !ours(p) && !(is_tower(*l) && (p.network == network_id(ask->asker) || p.network == network_id(ask->other)))) continue;
-    send_inside(l, paper_packet(paper));
+    for (const Bytes& b : paper_packets(paper)) send_inside(l, b);
   }
 }
 
@@ -450,10 +506,11 @@ void TowerNode::on_pact(const Peer& from, Reader& r) {
   }
   const auto step = PactStep(r.u8());
   if (step == PactStep::list) {
-    for (const Bytes& p : missing(r, who.network)) send_inside(l, paper_packet(p));
-  } else if (step == PactStep::paper) {
-    const Bytes paper = r.rest();
-    if (!r.ok() || !take_paper(paper)) return;
+    for (const Bytes& p : missing(r, who.network)) for (const Bytes& b : paper_packets(p)) send_inside(l, b);
+  } else if (step == PactStep::paper || step == PactStep::part) {
+    const auto whole = step == PactStep::part ? take_part(r, who.id()) : std::optional<Bytes>(r.rest());
+    if (!r.ok() || !whole || !take_paper(*whole)) return;
+    const Bytes& paper = *whole;
     spread_paper(paper, from);
     if (const auto p = Pact::proposal_of(paper); p && p->subject && p->subject->pass.key == key_.pub && p->matter == Matter::remove_tower && on_news)
       on_news("The joined networks are voting on removing this tower. The reason given: " + printable(p->reason));
@@ -611,7 +668,6 @@ void RadioNode::list_admins(const PublicKey* gone) {
     if (spare(s) || active(s) != all.end()) continue;
     // A key from before they were removed doesn't bring them back.
     if (std::any_of(all.begin(), all.end(), [&](const Entry& e) { return e.seat == s && e.until >= x.issued; })) continue;
-    if (size_t(std::count_if(all.begin(), all.end(), [](const Entry& e) { return !e.until; })) >= Admins::max_active) continue;
     all.push_back({s, now(), 0});
     changed = true;
   }
@@ -702,7 +758,7 @@ void RadioNode::pact_tick() {
 void RadioNode::on_pact(Reader& r) {
   const auto step = PactStep(r.u8());
   if (step == PactStep::list) {
-    for (const Bytes& p : missing(r, link_->session().peer.pass.network)) if (link_) send_inside(paper_packet(p));
+    for (const Bytes& p : missing(r, link_->session().peer.pass.network)) for (const Bytes& b : paper_packets(p)) if (link_) send_inside(b);
   } else if (step == PactStep::near) {
     NearNetwork n;
     n.owner = r.arr<32>();
@@ -743,9 +799,9 @@ void RadioNode::on_pact(Reader& r) {
     if (asking_.size() >= 20) return;
     asking_.push_back({q, seconds_});
     say_news(q.name + " asks to join your network. Code " + request_code(q.key) + ".");
-  } else if (step == PactStep::paper) {
-    const Bytes paper = r.rest();
-    if (r.ok() && take_paper(paper)) paper_news(paper);
+  } else if (step == PactStep::paper || step == PactStep::part) {
+    const auto paper = step == PactStep::part ? take_part(r, link_->session().peer.pass.id()) : std::optional<Bytes>(r.rest());
+    if (r.ok() && paper && take_paper(*paper)) paper_news(*paper);
   }
 }
 
@@ -770,7 +826,7 @@ void RadioNode::paper_news(const Bytes& paper) {
 bool RadioNode::issue_paper(const Bytes& paper) {
   if (paper.empty() || !pact_.take(paper, now())) return false;
   save_pact();
-  if (link_) send_inside(paper_packet(paper));
+  for (const Bytes& b : paper_packets(paper)) if (link_) send_inside(b);
   return true;
 }
 
@@ -994,7 +1050,7 @@ void RadioNode::net_command(std::string rest) {
       if (c && c->outcome != Verdict::failed) { print_(c->outcome == Verdict::counting ? "The admins are voting on that. Type: net" : "The admins agreed already. The owner's radio does the rest."); return; }
       if (what == "refuse") { print_("The admins decide that together. Vote no."); return; }
       good = start_vote(merge_with(*other));
-      print_(good ? "The vote has started, with your yes." + waits : "That vote can't be started. There can be 3 open at a time for each network, and 32 networks together.");
+      print_(good ? "The vote has started, with your yes." + waits : "That vote can't be started. There can be 3 open at a time for each network, and 32 networks together, and everyone's votes must fit in this radio's memory.");
     } else if (what == "ask") {
       good = issue_paper(pact_.ask(issuer_->key, net_name_, *other, now()));
       print_(good ? "Asked. The other owner decides." + waits : "Not asked. Too many requests are waiting.");
@@ -1036,7 +1092,7 @@ void RadioNode::net_command(std::string rest) {
     if (p.subject && p.subject->pass.role == Role::tower && pact_.home(p.subject->pass)) { print_("That is your own network's tower. No vote is needed for it."); return; }
     if (p.subject && p.subject->pass.key == key_.pub) { print_("That is this radio."); return; }
     good = start_vote(p);
-    print_(good ? "The vote has started, with your yes." + waits : "That vote can't be started. Check the numbers. There can be 3 open at a time for each network, and a reason is up to 60 characters.");
+    print_(good ? "The vote has started, with your yes." + waits : "That vote can't be started. Check the numbers. There can be 3 open at a time for each network, a reason is up to 60 characters, and everyone's votes must fit in this radio's memory.");
   } else {
     print_("Use: net, net ask|accept|refuse|end <network>, net leave, net yes|no <vote>, net vote");
   }

@@ -294,8 +294,6 @@ static void every_admin_votes() {
   Pact alone;
   alone.start(stranger.k[0].pub, stranger.k[0].pub);
   CHECK(everyone(alone.list_admins(stranger.k[0], a.all, today), today) == 0);
-  Crew many(17, today);
-  CHECK(seen[0].list_admins(o.k[0], many.all, today + 9).empty());
   Time t = today + 2 * day;
   // Any admin starts one, and each has one vote.
   const Credential tower = o.card(2, Role::tower, "Hill", today);
@@ -362,6 +360,61 @@ static void every_admin_votes() {
   Pact r;
   r.start(o.k[1].pub, o.k[1].pub);
   CHECK(honest.save(f) && r.load(f) && r.papers(false) == honest.papers(false) && r.networks() == honest.networks());
+}
+
+// There is no limit on how many admins a network has. Sixteen still use the short papers, which firmware 8 knows.
+static void any_number_of_admins() {
+  for (const size_t n : {size_t(16), size_t(17), size_t(300), size_t(1000)}) {
+    Owners o(3);
+    std::vector<Pact> seen;
+    for (size_t i = 0; i < 3; i++) seen.push_back(o.all(i, today));
+    const auto everyone = [&](const Bytes& b, Time t) { int k = 0; for (auto& p : seen) k += p.take(b, t); return k; };
+    Crew a(n, today);
+    const Bytes list = seen[0].list_admins(o.k[0], a.all, today);
+    CHECK(everyone(list, today) == 3 && list[0] == uint8_t(n > 16 ? Paper::admins_long : Paper::admins));
+    CHECK(seen[1].admins(o.k[0].pub)->active() == n);
+    Time t = today + 2 * day;
+    const Bytes paper = seen[1].propose(o.k[1], numbers(Matter::limits, 12, 10, 10), t);
+    CHECK(everyone(paper, t) == 3 && paper[0] == uint8_t(n > 16 ? Paper::proposal_long : Paper::proposal) && (n > 16 || paper.size() <= Proposal::max_size));
+    const auto p = Pact::proposal_of(paper);
+    CHECK(p->voters() == n + 3 && p->encode() == paper);
+    // A paper has one form only. The same words in the other one are not a second vote.
+    Bytes other = paper;
+    other[0] = uint8_t(n > 16 ? Paper::proposal : Paper::proposal_long);
+    CHECK(!Pact::proposal_of(other));
+    // Each of them has a vote, up to the very last one that it takes.
+    const size_t enough = (p->voters() * 80 + 99) / 100;
+    Pact& one = seen[2];
+    for (size_t i = 0; i < enough; i++) {
+      CHECK(state(one, p->id()) == Verdict::counting);
+      const Bytes v = one.vote(a.k[i], p->id(), true, t + Time(i));
+      CHECK(!v.empty() && one.take(v, t + Time(i)));
+    }
+    CHECK(state(one, p->id()) == Verdict::passed && one.limits().voice_seconds == 12);
+    // It is there after a restart. If the votes don't all fit, what was decided does.
+    Flash f;
+    Pact r;
+    r.start(o.k[2].pub, o.k[2].pub);
+    CHECK(one.save(f) && f.data["pact"].size() < Pact::max_saved + 2000 && r.load(f) && r.limits().voice_seconds == 12 && r.admins(o.k[0].pub)->active() == n);
+    r.tick(t + 60);
+    r.tick(t + 10 * day);
+    CHECK(r.limits().voice_seconds == 12 && (n > 300 || r.papers(false) == one.papers(false)));
+    if (n > 300) {  // the votes come back from others
+      Pact q;
+      q.start(o.k[2].pub, o.k[2].pub);
+      CHECK(q.load(f));
+      q.tick(t + 9 * day);
+      for (const auto& x : one.papers(false)) q.take(x.second, t + 9 * day);
+      CHECK(q.papers(false) == one.papers(false) && state(q, p->id()) == Verdict::passed);
+    }
+    // A device that hasn't the memory for everybody's votes doesn't begin on it, and loses nothing it had.
+    if (n != 300) continue;
+    Pact tight = o.all(1, today);
+    tight.set_room(30000);
+    CHECK(tight.take(list, today) && !tight.take(paper, t) && tight.cases().empty() && tight.joined());
+    Crew few(3, today + 10);
+    CHECK(tight.take(seen[0].list_admins(o.k[0], few.all, today + 10), today + 10) && tight.admins(o.k[0].pub)->active() == 3);
+  }
 }
 
 static Proposal joining(const PublicKey& other, uint8_t networks = 0) {
@@ -524,7 +577,7 @@ struct Net {
     const std::string setup = say(of, "network tower " + id(n, "signing key") + " " + id(n, "hardware ID") + " " + n, "setup ");
     CHECK(say(n, setup, "Tower is ready") != "");
   }
-  void person(const std::string& of, const std::string& n) {
+  void person(const std::string& of, const std::string& n, int level = 1) {
     boot(n, false);
     node(n).command("name " + n);
     node(n).command("owner " + id_of_owner(of));
@@ -532,7 +585,7 @@ struct Net {
     air.run(3);
     const std::string q = say(of + "tower", "requests", request_code(node(n).key()));
     const std::string key = q.substr(q.find("key ") + 4, 64), tag = q.substr(q.find("tag ") + 4, 32);
-    say(of + "tower", say(of, "network key " + key + " " + tag + " 1 " + n, "approve "));
+    say(of + "tower", say(of, "network key " + key + " " + tag + " " + std::to_string(level) + " " + n, "approve "));
     air.run(70);
     CHECK(all[n].radio->connected());
   }
@@ -1258,11 +1311,62 @@ static void adverts_over_lora() {
   CHECK(aired.size() == before);
 }
 
+// The long papers don't fit in one message. They get everywhere in parts, even if a third of all messages is lost.
+static void many_admins_on_the_air() {
+  Net n;
+  for (const char* x : {"Ana", "Bob", "Cat"}) n.owner(x);
+  // More real radios with an admin's key than the old limit of sixteen. The owner's radio lists them by itself.
+  std::vector<std::string> crew;
+  for (int i = 0; i < 20; i++) crew.push_back("Ad" + std::to_string(i));
+  for (const auto& x : crew) { n.person("Ana", x, 5); n.node(x).command("time " + std::to_string(n.time())); n.air.seconds += 900; n.air.run(5); }  // a tower takes 5 requests an hour
+  n.join("Ana", "Bob");
+  n.join("Bob", "Cat");
+  n.air.run(2 * hour);
+  const PublicKey ana = *n.all["Ana"].radio->owner();
+  for (const char* t : {"Anatower", "Bobtower", "Cattower"}) { const Admins* a = n.all[t].tower->pact().admins(ana); CHECK(a && a->active() == 20); }
+  // Five hundred more, who are not here now.
+  Reader key(n.all["Ana"].flash.data["netkey"]);
+  SigningKey owner;
+  owner.secret = key.arr<64>();
+  owner.pub = ana;
+  Pact p;
+  p.start(ana, n.node("Ana").key());
+  n.all["Ana"].radio->command("net");
+  CHECK(p.load(n.all["Ana"].flash));
+  auto all = p.admins(ana)->all;
+  const Crew more(500, n.time());
+  all.insert(all.end(), more.all.begin(), more.all.end());
+  const Bytes list = p.list_admins(owner, all, n.time());
+  CHECK(list.size() > 5 * Proposal::max_size && p.take(list, n.time()) && p.save(n.all["Ana"].flash));
+  uint32_t k = 0;
+  size_t biggest = 0;
+  n.air.lose = [&](const Air::Item& i) { biggest = std::max(biggest, i.data.size()); return ++k % 3 == 0; };
+  n.boot("Ana", false);
+  n.air.run(1);  // its seconds start again here, so the time is set once more
+  n.node("Ana").command("time " + std::to_string(n.time()));
+  n.air.run(hour);
+  n.days(2);  // until they have been an admin for a day
+  CHECK(n.say("Ana", "net vote limits 10 20 6", "The vote has started") != "");
+  n.air.run(hour);
+  for (const char* t : {"Anatower", "Bobtower", "Cattower"}) {
+    const Pact& x = n.all[t].tower->pact();
+    CHECK(x.admins(ana) && x.admins(ana)->active() == 520 && x.cases().size() == 1 && x.cases().begin()->second.proposal.voters() == 523);
+  }
+  CHECK(biggest <= 1400);  // what the HaLow radio takes
+  // The twentieth admin has a vote like everyone else.
+  const Id id = n.all["Cattower"].tower->pact().cases().begin()->first;
+  n.air.lose = [](const Air::Item&) { return false; };
+  n.air.run(10 * 60);
+  CHECK(n.say("Ad19", "net yes " + to_hex(id.data(), 16), "Voted yes") != "");
+  n.air.run(5 * 60);
+  CHECK(n.all["Cattower"].tower->pact().cases().begin()->second.votes.size() == 2);
+}
+
 int main(int argc, char** argv) {
   if (!crypto_init()) return 1;
   const std::pair<const char*, void (*)()> tests[] = {
       {"both owners must agree", both_must_agree}, {"joined through others", through_others}, {"counting votes", counting}, {"voting", voting},
-      {"votes and cheats", votes_and_cheats}, {"every admin votes", every_admin_votes}, {"merging", merging}, {"groups join", groups_join}, {"from firmware 7", from_firmware_7}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
+      {"votes and cheats", votes_and_cheats}, {"every admin votes", every_admin_votes}, {"any number of admins", any_number_of_admins}, {"many admins on the air", many_admins_on_the_air}, {"merging", merging}, {"groups join", groups_join}, {"from firmware 7", from_firmware_7}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
       {"the owner's key", owner_key}, {"strangers", strangers}, {"letting people in", letting_people_in}, {"scouting", scouting}, {"junk", junk}, {"adverts over HaLow", adverts}, {"adverts over LoRa", adverts_over_lora}};
   for (const auto& t : tests) {
     if (argc > 1 && std::string(t.first).find(argv[1]) == std::string::npos) continue;
