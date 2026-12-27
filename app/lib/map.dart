@@ -215,7 +215,7 @@ class _MapTabState extends State<MapTab> {
                         child: Wrap(
                           alignment: WrapAlignment.spaceEvenly,
                           children: [
-                            if (picked.kind == Kind.person) TextButton.icon(
+                            TextButton.icon(
                               onPressed: _radio.isOn ? () => unawaited(attempt(context, () => _radio.favourite(picked, !picked.favourite))) : null,
                               icon: Icon(picked.favourite ? Icons.star : Icons.star_outline),
                               label: const Text('Favourite'),
