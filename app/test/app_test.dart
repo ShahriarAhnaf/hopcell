@@ -2128,7 +2128,11 @@ void main() {
       await connect(t);
       radio.sent.clear();
       unawaited(scan.scan());
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));  // it saves my settings first
+      for (var i = 0; i < 20 && scan.now == null; i++) {
+        // It saves my settings first, in several steps.
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+        await t.pump();
+      }
       await t.pump(const Duration(milliseconds: 500));
       radio.say([0x88, 26, 0xA6, 4 << 2 | 1, 0, 1, 2, 3]);
       await t.pump(const Duration(seconds: 2));
