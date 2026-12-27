@@ -430,6 +430,8 @@ Someone who puts up a tower can **lock it to their own radio**. This is separate
 - **Recovery code.** Only an owner can ask the tower for one: 20 random bytes, sent sealed to the owner's radio, once. The tower keeps only the public key that is made from it, so the code can't be read out of the tower. The app locks the code with the owner's password (Argon2id with 64 MB and 3 rounds, then AES-256-GCM) and saves it as a file.
 - A new radio takes the tower back by signing the tower's one-time challenge, its own key and its name with the key made from the code. **The code itself is never sent.** The new radio takes the place of the one that made the code. The backup owner, settings and people lists stay. It also works over USB, where the code is typed.
 - A code works once. A new one ends the one before. Handing the tower over, unlocking it or removing an owner ends it too. The other owners are told when a code is made or used.
+- **Backup.** An owner can also ask for all settings: name, relays and sensors with their people, pins, Bluetooth code, radio settings, place and choices. They come as the commands that set them, sealed to the owner's radio. The app saves them in a file that is locked the same way as the recovery code. It holds no keys of the tower or the network, no owners and no recovery code, so it can't give a tower away.
+- Putting a backup back sends only what is different, after showing it and asking for the phone's fingerprint or PIN. The app takes no other kind of order out of such a file. It works on the same tower or on another one of the same owner.
 - If the owner's radio is lost and there is no backup owner and no recovery code, the tower can only be erased over USB. It starts again as a new one.
 - A locked tower still relays everyone's messages and SOS.
 
@@ -570,14 +572,15 @@ It lists what is missing. Without a needed part it changes nothing, unless its o
 
 ### 5.14 The signal map
 
-The app records how well LoRa works while its user moves, and the towers keep that map together. It follows MeshMapper's published squares, result kinds and colours, so that the two could be connected later. It doesn't use MeshMapper's code or servers.
+The app records how well LoRa and HaLow work while its user moves, and the towers keep that map together. It follows MeshMapper's published squares, result kinds and colours, so that the two could be connected later. MeshMapper knows LoRa only, so HaLow squares would stay here. It doesn't use MeshMapper's code or servers.
 
-- **Squares** are 0.0009 by 0.00128 degrees, about 100 m. Three by three of them make one of MeshMapper's 300 m squares.
+- **Squares** are 0.0009 by 0.00128 degrees, about 100 m. Three by three of them make one of MeshMapper's 300 m squares. A place has one square for LoRa and one for HaLow, and they are never mixed.
 - **A square holds** what happened there (two ways, answered, sent, heard, no route, nothing), the best signal, the first bytes of that repeater's key, and the day. It never says who recorded it or at what time.
-- **Ways to test:** a short message on its own channel and who passes it on, a question to the repeaters near, one repeater there and back, or only listening. At most one test every 30 seconds, and only after moving 25 m. A square that worked both ways in the last 14 days gets no new message.
+- **HaLow is not tested, only written down.** The radio tells the phone every 5 seconds whether it is connected to a tower, and how strong. Connected: the square works, with the strength in dBm. Without a tower for 30 seconds, while it has a key and may send: nothing there.
+- **Ways to test LoRa:** a short message on its own channel and who passes it on, a question to the repeaters near, one repeater there and back, or only listening. At most one test every 30 seconds, and only after moving 25 m. A square that worked both ways in the last 14 days gets no new message.
 - **A tower merges** what it gets, so the order doesn't matter: in one 90-day season it keeps every kind of result and the best signal. A newer season replaces an older one, and a square is dropped after a year.
 - **Between towers** a new square goes out at once. Linked towers also compare a check of one sixteenth of the map every 40 seconds, and copy that part only if it differs.
-- **HaLow only.** The map never uses LoRa. It pauses in an emergency, and at 40% battery or less.
+- **The map travels over HaLow only,** never over LoRa. It pauses in an emergency, and at 40% battery or less.
 - **Limits:** 3,000 squares on a tower, or 500 on a board without extra memory. The oldest leave first. Each radio can send 240 requests a minute.
 - **Trust:** anyone with a key can add squares, true or not. A tower's owner can clear its map or switch it off.
 - **Sharing** is a switch in the app. What was recorded while it was off is never sent.

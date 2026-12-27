@@ -226,7 +226,7 @@ class PretendRadio extends Pipe {
   }
 
   /// The signal map of its tower, as core/src/tower.cpp answers.
-  final towerMap = <(int, int), Square>{};
+  final towerMap = <(int, int, bool), Square>{};
   int mapSays = 0, loses = 0; // what it answers, and how many frames get lost
   void _map(List<int> f) {
     if (f[0] == 1) {

@@ -68,6 +68,8 @@ LoRa-only companions don’t need a key, because they use MeshCore and not HaLow
 
 **A recovery code protects against a lost radio.** Only the owner can ask the tower for one. The app encrypts it with a password and saves it as a file. With the file and the password, a new radio can take the tower back. Each code works once.
 
+**An owner can back up a tower from their own radio.** One encrypted file keeps all its settings, and puts them back on the same tower or on a new one. It can't give the tower to anyone.
+
 ## Small networks join, then decide together
 
 Everyone can start their own small network. When towers come within HaLow reach of each other, both owners are told, and the networks join only if both agree. Either owner can end that link alone.
@@ -93,9 +95,9 @@ A network with more admins has more votes, up to 16 each, so people should only 
 
 ## The towers share a signal map
 
-**The app records how well LoRa works while you drive or walk, and the towers keep that map together.** Your radio gives it to a tower over HaLow, the towers copy it from each other, and everyone on the joined networks sees the same colours on their map.
+**The app records how well LoRa and HaLow work while you drive or walk, and the towers keep that map together.** Your radio gives it to a tower over HaLow, the towers copy it from each other, and everyone on the joined networks sees the same colours on their map.
 
-It works like MeshMapper, with the same squares and colours, so the two could be connected later. A square shows the signal and the day, but not who was there. Sharing can be switched off, and so can the map on a tower.
+It works like MeshMapper, with the same squares and colours, so the two could be connected later. LoRa and HaLow are kept apart, so you see the coverage of each. A square shows the signal and the day, but not who was there. Sharing can be switched off, and so can the map on a tower.
 
 ## Channel width trades range for speed
 
