@@ -10,7 +10,6 @@ import 'link.dart';
 import 'look.dart';
 import 'radio/frames.dart';
 import 'remote.dart';
-import 'screens.dart';
 import 'settings.dart';
 
 final _link = HopCellLink.instance;

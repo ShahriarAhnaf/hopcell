@@ -110,7 +110,7 @@ class MeshRadio extends ChangeNotifier {
   Timer? _again;
   int _failures = 0;
 
-  static Future<Pipe> _open(LastRadio r) => switch (r.way) {
+  static Future<Pipe> _pipeTo(LastRadio r) => switch (r.way) {
     'usb' => UsbPipe.open(r.address),
     'network' => NetworkPipe.open(r.address.substring(0, r.address.lastIndexOf(':')), int.parse(r.address.substring(r.address.lastIndexOf(':') + 1))),
     _ => BluetoothPipe.open(r.address),
@@ -128,7 +128,7 @@ class MeshRadio extends ChangeNotifier {
     notifyListeners();
     Pipe? pipe;
     try {
-      pipe = await _open(r).timeout(const Duration(seconds: 75));
+      pipe = await _pipeTo(r).timeout(const Duration(seconds: 75));
       if (me != _try) return await pipe.close();
       await start(pipe, r);
     } catch (e) {
