@@ -134,6 +134,6 @@ class TabTop extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(20, 10, 16, 14),
-    child: Row(children: [Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: bigTitle(context))), const SignalPill()]),
+    child: Row(children: [Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(title, maxLines: 1, style: bigTitle(context)))), const SignalPill()]),
   );
 }
