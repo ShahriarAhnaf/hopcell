@@ -202,7 +202,7 @@ void contactSheet(BuildContext context, Contact c) => unawaited(showModalBottomS
             if (unreadIn(person: c) > 0) item(Icons.done_all, 'Mark as read', () => readIn(person: c)),
             if (c.kind == Kind.room) item(Icons.login, 'Sign in', () => unawaited(signIn(context, c)), on: on),
             if (c.kind == Kind.room) item(Icons.tune, 'Settings and commands', () => goTo(context, RemoteScreen(c))),
-            item(c.favourite ? Icons.star : Icons.star_outline, c.favourite ? 'Not a favourite any more' : 'Make a favourite', () => unawaited(attempt(context, () => _radio.favourite(c, !c.favourite))), on: on),
+            if (c.kind == Kind.person || c.favourite) item(c.favourite ? Icons.star : Icons.star_outline, c.favourite ? 'Not a favourite any more' : 'Make a favourite', () => unawaited(attempt(context, () => _radio.favourite(c, !c.favourite))), on: on),
             item(Icons.qr_code_2, 'Share', () => goTo(context, CardScreen(title: c.name, link: c.link, about: 'Scan it with HopCell or another MeshCore app.'))),
             if (hops != null) item(Icons.alt_route, 'Find a new route', () => unawaited(attempt(context, () => _radio.forgetRoute(c), done: 'The next message looks for a new route.')), on: on),
             item(Icons.delete_outline, 'Delete', () async {

@@ -1094,6 +1094,7 @@ void main() {
       await tall(t, shell(2));
       showOnMap(ridge);
       await settle(t, 5);
+      expect(find.text('Favourite'), findsNothing); // only for people
       await t.tap(find.widgetWithText(FilledButton, 'Settings'));
       await settle(t, 5);
       expect(find.text('Repeating'), findsOneWidget);
