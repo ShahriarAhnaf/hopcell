@@ -355,6 +355,7 @@ void main() {
   });
   group('files', () {
     final link = HopCellLink.instance;
+    setUpAll(() => link.attach(radio)); // the last screen test's clock has stopped
     setUp(() {
       radio.status(tower: false);
       link.files.clear();
