@@ -12,8 +12,8 @@ A design that adds long-range WiFi (HaLow) and recorded voice messages to an exi
 
 | Within reach | Radio | What works |
 |---|---|---|
-| Same HaLow tower | HaLow | Text and voice messages |
-| Linked HaLow towers | HaLow | Text and voice messages |
+| Same HaLow tower | HaLow | Text, voice messages and small files |
+| Linked HaLow towers | HaLow | Text, voice messages and small files |
 | Across the region | LoRa, through MeshCore | Text |
 | No tower at all | LoRa, radio to radio | Text, if close enough |
 

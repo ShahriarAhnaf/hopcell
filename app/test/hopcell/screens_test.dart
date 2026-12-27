@@ -8,9 +8,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:meshcore_open/connector/meshcore_connector.dart';
 import 'package:meshcore_open/hopcell/chat.dart';
 import 'package:meshcore_open/hopcell/connect.dart';
+import 'package:meshcore_open/hopcell/data_dot.dart';
+import 'package:meshcore_open/hopcell/files.dart';
 import 'package:meshcore_open/hopcell/home.dart';
 import 'package:meshcore_open/hopcell/link.dart';
 import 'package:meshcore_open/hopcell/map.dart';
@@ -145,9 +148,38 @@ class PretendRadio extends MeshCoreConnector {
           }
         case 0xC7:
           _devices();
+        case 0xCC || 0xCD || 0xC9:
+          _files(data);
+          if (data[0] == 0xCD) return;
       }
       say([0xDF, data[0], 1]);
     });
+  }
+
+  // A file going to the radio, and one waiting there for the phone.
+  bool takesFiles = true;
+  List<int> _token = [];
+  int _size = 0;
+  final uploaded = <int>[];
+  Uint8List waiting = Uint8List(0);
+  int skip = 0; // parts to lose
+  void offer(int id, String name) => say([0xDD, ...List.filled(8, id), ...key(1), 255, 0, 0, 0, 0x60, waiting.length & 255, waiting.length >> 8 & 255, waiting.length >> 16, 0, ...utf8.encode(name)]);
+
+  void _files(Uint8List f) {
+    if (f[0] == 0xCC) {
+      _token = f.sublist(1, 9);
+      _size = f[42] | f[43] << 8 | f[44] << 16;
+      uploaded.clear();
+    } else if (f[0] == 0xCD) {
+      uploaded.addAll(f.sublist(5));
+      if (uploaded.length == _size) say([0xD7, ..._token, ...List.filled(8, takesFiles ? 0x77 : 0)]);
+    } else if (f.length == 14) {
+      var at = f[9] | f[10] << 8 | f[11] << 16;
+      for (var i = 0; i < f[13] && at < waiting.length; i++, at += 150) {
+        if (skip > 0 && --skip == 0) continue;
+        say([0xDE, ...f.sublist(1, 9), at & 255, at >> 8 & 255, at >> 16, 0, ...waiting.sublist(at, at + 150 > waiting.length ? waiting.length : at + 150)]);
+      }
+    }
   }
 
   void _devices() {
@@ -170,7 +202,7 @@ class PretendRadio extends MeshCoreConnector {
   }
 
   void status({required bool tower, bool connected = true}) {
-    say([0xD0, 1, (connected ? 1 : 0) | 2 | 4 | 8 | 16 | 64, tower ? 0xFF : 5, 87, 1, 0, 0, 0, 0xA0, 0x0F, 0, ...utf8.encode('Hilltop'), 0, ...utf8.encode('4 C, 61% humidity')]);
+    say([0xD0, 1, (connected ? 1 : 0) | 2 | 4 | 8 | 16 | 64, tower ? 0xFF : 5, 87, 2, 0, 0, 0, 0xA0, 0x0F, 0, ...utf8.encode('Hilltop'), 0, ...utf8.encode('4 C, 61% humidity')]);
   }
 }
 
@@ -265,6 +297,10 @@ void main() {
           ..add(Recording(id: '01', idBytes: Uint8List(8), from: key(1), place: 255, seconds: 8, emergency: false, mine: false, sent: ago(4), sound: Uint8List(3), have: 3))
           ..add(Recording(id: '02', idBytes: Uint8List(8), from: key(2), place: 9, seconds: 14, emergency: false, mine: false, sent: ago(6), sound: Uint8List(3), have: 3, state: 3));
         radio.say([0xD9, ...key(1), 1, 1]);
+        link.files
+          ..clear()
+          ..add(SmallFile(id: 'f1', idBytes: Uint8List(8), from: key(1), place: 255, name: 'Trail map.pdf', mine: false, sent: ago(36), content: Uint8List(83000), have: 83000, seen: true))
+          ..add(SmallFile(id: 'f2', idBytes: Uint8List(8), from: key(2), place: 9, name: 'Route.gpx', mine: false, sent: ago(7), content: Uint8List(21000), have: 21000, seen: true));
       });
       Future<void> show(WidgetTester t, Widget w, String name, {Future<void> Function()? then}) => open(t, w, '$name$kind', dark: dark, size: size, text: text, then: then);
       testWidgets('connect', (t) async {
@@ -316,6 +352,121 @@ void main() {
     expect(radio.texts, ['On my way']);
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 10));
+  });
+  group('files', () {
+    final link = HopCellLink.instance;
+    setUp(() {
+      radio.status(tower: false);
+      link.files.clear();
+      radio.sent.clear();
+      radio.takesFiles = true;
+    });
+    final content = Uint8List.fromList(List.generate(maxFile, (i) => i * 7 + i ~/ 251 & 255));
+    test('one is sent whole, and its progress is shown', () async {
+      expect(await link.sendFile(255, key(1), 'map.pdf', content), isNull);
+      expect(radio.uploaded, content);
+      expect(link.files.single.state, 5);
+      expect(link.sendingFile, isNull);
+      radio.say([0xD4, ...List.filled(8, 0x77), 2]);
+      expect(link.files.single.state, 2);
+    });
+    test('it says why one can not go', () async {
+      expect(await link.sendFile(255, key(1), '../map', content), isNotNull);
+      expect(await link.sendFile(255, key(1), 'map', Uint8List(maxFile + 1)), isNotNull);
+      radio.takesFiles = false;
+      expect(await link.sendFile(255, key(1), 'map', content), contains('Not sent'));
+      radio.status(tower: false, connected: false);
+      expect(await link.sendFile(255, key(1), 'map', content), contains('tower in range'));
+      expect(link.files, isEmpty);
+    });
+    test('one is received, even when a part is lost, and confirmed once saved', () async {
+      radio.waiting = content;
+      radio.skip = 40;
+      radio.offer(5, 'photo.jpg');
+      for (var i = 0; i < 200 && !radio.sent.any((f) => f[0] == 0xC9 && f.length == 9); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      final f = link.files.single;
+      expect(f.content, content);
+      expect(f.name, 'photo.jpg');
+      expect(link.unseenFiles(255, keyHex(key(1))), 1);
+      expect(radio.sent.where((f) => f[0] == 0xC9 && f.length == 9).length, 1);
+      expect(File('${folder.path}/hopcell_files/${'05' * 8}.file').existsSync(), isTrue);
+      radio.offer(5, 'photo.jpg'); // offered again: not fetched twice
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(link.files.length, 1);
+      expect(radio.sent.last.length, 9);
+    });
+    test('names are made safe', () {
+      expect(cleanFileName('/a/b/../c.txt'), 'c.txt');
+      expect(cleanFileName('..hidden'), 'hidden');
+      expect(cleanFileName('a\u202Egpj.exe'), 'agpj.exe');
+      expect(cleanFileName('a:b?.txt'), 'a_b_.txt');
+      expect(cleanFileName(''), 'file');
+      final long = cleanFileName('${'é' * 80}.jpeg');
+      expect(long, endsWith('.jpeg'));
+      expect(utf8.encode(long).length, lessThanOrEqualTo(maxFileName));
+      expect(goodFileName(long), isTrue);
+    });
+    test('a saved copy never replaces another', () async {
+      final d = folder.createTempSync();
+      final f = SmallFile(id: 'x', idBytes: Uint8List(8), from: key(1), place: 255, name: 'a.txt', mine: false, sent: now, content: Uint8List.fromList([1, 2]), have: 2);
+      expect(await saveCopy(f, into: d), 'a.txt');
+      expect(await saveCopy(f, into: d), 'a (2).txt');
+      expect(File('${d.path}/a (2).txt').readAsBytesSync(), [1, 2]);
+      expect(await saveCopy(f, into: Directory('${d.path}/none')), isNull);
+    });
+    test('a photo is made small, and loses its place', () {
+      final p = img.Image(width: 1600, height: 1200);
+      for (final x in p) {
+        x.setRgb(x.x * 13 ^ x.y * 7, x.x * x.y, x.y * 31);
+      }
+      p.exif.imageIfd['Software'] = 'secret place';
+      final big = img.encodeJpg(p, quality: 95);
+      expect(latin1.decode(big).contains('secret place'), isTrue);
+      final small = shrinkPhoto(big)!;
+      expect(small.length, lessThanOrEqualTo(maxFile));
+      expect(latin1.decode(small).contains('secret place'), isFalse);
+      expect(img.decodeJpg(small), isNotNull);
+      expect(shrinkPhoto(Uint8List.fromList([1, 2, 3])), isNull);
+    });
+    testWidgets('nothing happens to one until it is tapped', (t) async {
+      link.files.add(SmallFile(id: 'f1', idBytes: Uint8List(8), from: key(1), place: 255, name: 'Trail map.pdf', mine: false, sent: ago(1), content: Uint8List(83000), have: 83000));
+      await open(t, ConversationScreen(person: radio.people.first), 'file', then: () async {
+        await t.tap(find.text('Trail map.pdf'));
+        await t.pump(const Duration(seconds: 1));
+        await t.pump(const Duration(seconds: 1));
+        expect(find.text('Save to Downloads'), findsOneWidget);
+      });
+      expect(link.unseenFiles(255, keyHex(key(1))), 0);
+      link.files.clear();
+    });
+    testWidgets('Public has no file button', (t) async {
+      for (final (screen, n) in [(ConversationScreen(group: radio.groups[1]), 0), (ConversationScreen(group: radio.groups[0]), 0), (ConversationScreen(group: radio.groups[2]), 1), (ConversationScreen(person: radio.people.first), 1)]) {
+        await t.pumpWidget(MaterialApp(theme: MeshTheme.light(), home: screen));
+        await t.pump(const Duration(seconds: 1));
+        expect(find.byTooltip('Send a photo or file'), n == 0 ? findsNothing : findsOneWidget);
+        await t.pumpWidget(const SizedBox());
+      }
+      await t.pump(const Duration(seconds: 10));
+    });
+  });
+  testWidgets('the dot flashes once for each thing received, and not otherwise', (t) async {
+    final frames = StreamController<Uint8List>.broadcast(sync: true);
+    await t.pumpWidget(MaterialApp(theme: MeshTheme.light(), home: DataDot(frames: frames.stream)));
+    bool lit() => t.state<DataDotState>(find.byType(DataDot)).lit;
+    for (final quiet in [24, 0xD0, 0xDB, 0xDF, 0x82]) {
+      frames.add(Uint8List.fromList([quiet, 1]));
+      expect(lit(), isFalse);
+    }
+    frames.add(Uint8List.fromList([0x88, 1]));
+    expect(lit(), isTrue);
+    await t.pump(const Duration(milliseconds: 200));
+    expect(lit(), isFalse);
+    await t.pump(const Duration(seconds: 3));
+    expect(lit(), isFalse);
+    await t.pumpWidget(const SizedBox());
+    unawaited(frames.close());
   });
   testWidgets('recordings', (t) => open(t, const RecordingsScreen(), 'recordings'));
   testWidgets('ready-made messages', (t) => open(t, const ReadyScreen(), 'messages'));

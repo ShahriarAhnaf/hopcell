@@ -17,6 +17,7 @@ import '../screens/channel_chat_screen.dart';
 import '../screens/chat_screen.dart';
 import '../screens/map_screen.dart';
 import '../widgets/connect_sheet.dart';
+import 'files.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
@@ -33,12 +34,16 @@ class _Item {
   final Message? direct;
   final ChannelMessage? group;
   final Recording? voice;
-  _Item(this.at, this.mine, this.who, this.text, {this.direct, this.group, this.voice});
+  final SmallFile? file;
+  _Item(this.at, this.mine, this.who, this.text, {this.direct, this.group, this.voice, this.file});
 
-  bool get failed => direct?.status == MessageStatus.failed || group?.status == ChannelMessageStatus.failed || (voice != null && voice!.mine && voice!.state == 4);
+  bool get isText => voice == null && file == null;
+
+  bool get failed => direct?.status == MessageStatus.failed || group?.status == ChannelMessageStatus.failed || (voice != null && voice!.mine && voice!.state == 4) || (file != null && file!.mine && file!.state == 4);
 
   String get state {
     if (voice != null) return const ['Sent', 'Waiting to be delivered', 'Delivered', 'Played', 'Not delivered'][voice!.state.clamp(0, 4)];
+    if (file != null) return const ['Sent', 'Waiting to be delivered', 'Delivered', 'Delivered', 'Not delivered. Tap to send again', 'Sending'][file!.state.clamp(0, 5)];
     if (direct != null) {
       return switch (direct!.status) {
         MessageStatus.pending => 'Sending',
@@ -102,6 +107,15 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     }
   }
 
+  /// Files in an open conversation count as seen.
+  void _see() {
+    final place = widget.person != null ? 255 : widget.group!.index, who = widget.person?.publicKeyHex;
+    if (_link.unseenFiles(place, who) == 0 || WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _link.seeFiles(place, who);
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) _here(true);
@@ -140,6 +154,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       for (final r in _link.recordings)
         if (r.complete && (p != null ? r.place == 255 && keyHex(r.from) == p.publicKeyHex.toLowerCase() : r.place == g!.index && r.place >= winternetPublic))
           _Item(r.sent, r.mine, r.mine ? 'You' : _link.nameOf(r.from), '', voice: r),
+      if (p != null || g!.index >= winternetPublic)
+        for (final f in _link.filesIn(p != null ? 255 : g!.index, p?.publicKeyHex)) _Item(f.sent, f.mine, f.mine ? 'You' : _link.nameOf(f.from), '', file: f),
     ]..sort((a, b) => a.at.compareTo(b.at));
   }
 
@@ -174,8 +190,48 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     if (_scroll.hasClients) unawaited(_scroll.animateTo(0, duration: const Duration(milliseconds: 200), curve: Curves.easeOut));
   }
 
+  Future<void> _sendFile(String name, Uint8List content) async {
+    final to = _voice;
+    if (to == null) return say('Connect your HopCell radio first.');
+    final wrong = await _link.sendFile(to.place, to.key, name, content);
+    if (wrong != null) say(wrong);
+  }
+
+  void _attach() => unawaited(showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheet) {
+      Widget item(IconData icon, String t, String about, bool photo) => ListTile(
+        leading: Icon(icon),
+        title: Text(t),
+        subtitle: Text(about),
+        onTap: () async {
+          Navigator.pop(sheet);
+          final (file, wrong) = await pickFile(photo: photo);
+          if (wrong != null) say(wrong);
+          if (file != null && mounted) await _sendFile(file.$1, file.$2);
+        },
+      );
+      return SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            item(Icons.photo_outlined, 'Photo', 'Made smaller. Where it was taken is left out', true),
+            item(Icons.insert_drive_file_outlined, 'File', 'Up to 100 KB', false),
+          ],
+        ),
+      );
+    },
+  ));
+
   Future<void> _again(_Item i) async {
     if (!_radio.isConnected) return say('Connect your radio first.');
+    if (i.file != null) {
+      final f = i.file!;
+      final wrong = await _link.sendFile(f.place, f.place == 255 ? f.from : null, f.name, f.content);
+      if (wrong != null) return say(wrong);
+      return _link.deleteFile(f);
+    }
     if (i.direct != null) await _radio.resendMessage(_person!, i.direct!);
     if (i.group != null) await _radio.resendChannelMessage(_group!, i.group!);
   }
@@ -211,11 +267,13 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           mainAxisSize: MainAxisSize.min,
           children: [
             if (i.group != null && !i.mine) item(Icons.reply, 'Reply to ${i.who}', () => setState(() => _answering = i.group)),
-            if (i.voice == null) item(Icons.copy, 'Copy', () => unawaited(Clipboard.setData(ClipboardData(text: i.text)))),
-            if (i.voice == null && i.mine) item(Icons.refresh, 'Send again', () => unawaited(_again(i))),
-            if (i.voice == null) item(Icons.add_reaction_outlined, 'React, or see its route', _classic),
+            if (i.file != null) item(Icons.download_outlined, 'Save or share', () => fileSheet(context, i.file!, say)),
+            if (i.isText) item(Icons.copy, 'Copy', () => unawaited(Clipboard.setData(ClipboardData(text: i.text)))),
+            if (i.isText && i.mine) item(Icons.refresh, 'Send again', () => unawaited(_again(i))),
+            if (i.isText) item(Icons.add_reaction_outlined, 'React, or see its route', _classic),
             item(Icons.delete_outline, 'Delete from this phone', () {
               if (i.voice != null) unawaited(_link.deleteRecording(i.voice!));
+              if (i.file != null) unawaited(_link.deleteFile(i.file!));
               if (i.direct != null) unawaited(_radio.deleteMessage(i.direct!));
               if (i.group != null) unawaited(_radio.deleteChannelMessage(i.group!));
             }),
@@ -241,6 +299,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     listenable: Listenable.merge([_link, _radio]),
     builder: (context, _) {
       final l = Look.of(context);
+      _see();
       final items = _items().reversed.toList();
       return Scaffold(
         appBar: AppBar(
@@ -300,9 +359,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final day = before == null || !DateUtils.isSameDay(before.at, i.at);
     final ink = i.mine ? l.onPineBubble : l.ink;
     final back = i.mine ? l.pineBubble : l.card;
-    final place = i.voice == null ? parseMarkerText(i.text) : null;
+    final place = i.isText ? parseMarkerText(i.text) : null;
     final words = inWords(i.text);
-    final coded = i.voice == null && place == null && words != i.text.replaceAll('\n', ' ');
+    final coded = i.isText && place == null && words != i.text.replaceAll('\n', ' ');
 
     Widget inside;
     if (i.voice != null) {
@@ -318,6 +377,23 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           const SizedBox(width: 10),
           Flexible(child: Text('${i.voice!.emergency ? 'Emergency, ' : ''}${i.voice!.seconds} seconds', style: TextStyle(fontSize: 16.5, color: ink, fontWeight: FontWeight.w600))),
           const SizedBox(width: 6),
+        ],
+      );
+    } else if (i.file != null) {
+      inside = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.insert_drive_file_outlined, color: ink),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(i.file!.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16.5, color: ink, fontWeight: FontWeight.w600)),
+                Text(i.mine ? i.file!.size : '${i.file!.size}. Tap to save', style: TextStyle(fontSize: 14, color: ink.withValues(alpha: .85))),
+              ],
+            ),
+          ),
         ],
       );
     } else if (place != null || coded) {
@@ -343,7 +419,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               borderRadius: BorderRadius.only(topLeft: const Radius.circular(16), topRight: const Radius.circular(16), bottomLeft: Radius.circular(i.mine ? 16 : 4), bottomRight: Radius.circular(i.mine ? 4 : 16)),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
-                onTap: i.failed && i.voice == null ? () => unawaited(_again(i)) : null,
+                onTap: i.failed && i.voice == null
+                    ? () => unawaited(_again(i))
+                    : i.file != null
+                    ? () => fileSheet(context, i.file!, say)
+                    : null,
                 onLongPress: () => _menu(i),
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: i.voice != null ? 8 : 14, vertical: i.voice != null ? 6 : 10),
@@ -386,6 +466,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final empty = _text.text.trim().isEmpty;
     final voice = _voice;
     final talk = empty && voice != null || talking || sending;
+    final file = _link.sendingFile;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -395,6 +476,15 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             child: Row(children: [
               Expanded(child: Text('Replying to ${_answering!.senderName}: ${inWords(_answering!.text)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: softText(context))),
               IconButton(tooltip: 'Cancel the reply', icon: const Icon(Icons.close), onPressed: () => setState(() => _answering = null)),
+            ]),
+          ),
+        if (file != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+            child: Row(children: [
+              Text('Sending file, ${(file * 100).round()}%', style: softText(context)),
+              const SizedBox(width: 12),
+              Expanded(child: LinearProgressIndicator(value: file)),
             ]),
           ),
         if (empty && !talking && _link.ready.isNotEmpty && _link.isHopCell)
@@ -417,6 +507,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
+              if (voice != null && voice.place != winternetPublic && !talking && !sending)
+                SizedBox(width: 46, height: 54, child: IconButton(tooltip: 'Send a photo or file', icon: const Icon(Icons.attach_file), onPressed: file != null ? null : _attach)),
               Expanded(
                 child: talking || sending
                     ? Container(

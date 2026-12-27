@@ -20,6 +20,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 |---|---|
 | Software | One firmware for towers and radios, and the Android app |
 | Voice | Opus at 8 kbps, instead of Codec2. The radio can also have its own microphone and speaker |
+| Small files | Up to 100 KB, to a person or a private group, over HaLow only |
 | LoRa | A separate RAK4631 running MeshCore's modem firmware |
 | Towers | Each joins one other tower, so links form a tree. At most 20 HaLow connections each |
 | Low battery | HaLow turns off below 25% and comes back at 35% |
@@ -437,6 +438,19 @@ The client shows **Voice** or **Text only** before the user presses the button. 
 - The group creator distributes its key, encrypted to each member.
 - If part of a group is outside the cluster, the sender sees who can't be reached by voice.
 
+**Small files** travel the same way as voice messages, with these rules:
+
+- **HaLow only.** A file never goes over LoRa.
+- **Up to 100 KB** (102,400 bytes). By estimate, that is about 1 second per hop at 1 Mbps and 5 to 6 seconds on a weak link, plus the Bluetooth time at each end.
+- **To a person or a private group**, never Public. The name and content are both encrypted. Towers can't read either.
+- **Emergencies, text and voice go first.** A file can't be marked as an emergency.
+- **Nothing opens by itself.** The person sees the name and size, then chooses to save or share it. The app doesn't show previews.
+- **"Delivered" means the other phone has saved it**, not just that the radio has it. A radio keeps the last 3 files until its phone takes them.
+- For someone who is away, the tower holds a file for up to 24 hours while it stays switched on. Files may use half of the tower's space for messages, and are the first to go if it fills up. In a group, people who are away can miss a file when space is short.
+- A person can have 2 files on the way at once. Each tower accepts about 200 KB per person per minute.
+- A photo is made smaller first, and its location and other hidden details are removed. Other files are sent unchanged.
+- Towers and radios need firmware 2. An older tower never answers, so the app says the file wasn't sent.
+
 ### 6.3 Text messages over MeshCore
 
 - **Path:** HaLow to the tower when in range, otherwise the client's own LoRa radio if it has one, through a LoRa tower if one is in range. With no tower of either kind, it is direct only, client to client. The switch is automatic and the person's name, contacts and messages stay the same.
@@ -466,6 +480,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 3. One-to-one voice messages
 4. Private group voice messages
 5. Public voice messages
+6. Small files
 
 ### 6.6 The HopCell app
 

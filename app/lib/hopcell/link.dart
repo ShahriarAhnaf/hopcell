@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
 import '../connector/meshcore_connector.dart';
+import 'files.dart';
 import 'opus.dart';
 
 const int winternetPublic = 8;
@@ -138,6 +139,8 @@ class HopCellLink extends ChangeNotifier {
         ready = [];
         people.clear();
         _file = null;
+        sendingFile = null;
+        _pulling?.cancel();
         event('Radio disconnected');
         notifyListeners();
       } else if (!_wasConnected && c.isConnected) {
@@ -146,6 +149,7 @@ class HopCellLink extends ChangeNotifier {
       _wasConnected = c.isConnected;
     });
     unawaited(_load());
+    unawaited(_loadFiles());
   }
 
   // --- App events, for bug reports. Never names, keys, places or messages. ---
@@ -262,6 +266,9 @@ class HopCellLink extends ChangeNotifier {
           for (final r in recordings) {
             if (r.id == id && r.mine) { r.state = f[9]; unawaited(_save(r)); }
           }
+          for (final x in files) {
+            if (x.id == id && x.mine) { x.state = f[9]; unawaited(_saveFile(x)); }
+          }
           notifyListeners();
         case 0xD5:
           final n = f[12];
@@ -290,6 +297,10 @@ class HopCellLink extends ChangeNotifier {
           notifyListeners();
         case 0xDA:
           _hearing.add(Heard(f));
+        case 0xDD:
+          _fileOffered(f);
+        case 0xDE:
+          _filePart(f);
         case 0xCA:
           unawaited(_updateStep(f));
       }
@@ -429,10 +440,170 @@ class HopCellLink extends ChangeNotifier {
     return 'The radio did not get all of it. Try again.';
   }
 
+  // --- Small files ---
+  final List<SmallFile> files = [];
+  double? sendingFile; // how much of it the radio has
+  Timer? _pulling;
+  int _tries = 0;
+  static const _window = 16; // parts asked for at a time
+
+  /// The files of one conversation. [person] is a key in hex, or null for a group.
+  Iterable<SmallFile> filesIn(int place, String? person) => files.where((f) => f.complete && f.place == place && (person == null || keyHex(f.from) == person.toLowerCase()));
+  int unseenFiles(int place, String? person) => filesIn(place, person).where((f) => !f.mine && !f.seen).length;
+  void seeFiles(int place, String? person) {
+    var news = false;
+    for (final f in filesIn(place, person)) {
+      if (f.mine || f.seen) continue;
+      f.seen = news = true;
+      unawaited(_saveFile(f));
+    }
+    if (news) notifyListeners();
+  }
+
+  /// Returns an error to show, or null.
+  Future<String?> sendFile(int place, Uint8List? person, String name, Uint8List content) async {
+    if (!isHopCell) return 'Connect to a HopCell radio first.';
+    if ((status?.version ?? 0) < 2) return 'Your radio needs newer firmware for files. See Radio > Updates.';
+    if (status?.connected != true) return 'Files need a HopCell tower in range.';
+    if (sendingFile != null) return 'Another file is still going to your radio.';
+    if (content.isEmpty || content.length > maxFile || !goodFileName(name)) return 'That file can\'t be sent.';
+    sendingFile = 0;
+    notifyListeners();
+    try {
+      final token = _random(8), n = content.length;
+      if (!await _ask([0xCC, ...token, place, ...(person ?? Uint8List(32)), n & 255, n >> 8 & 255, n >> 16, ...utf8.encode(name)])) return 'The radio refused it.';
+      final answer = Completer<Uint8List>();
+      final sub = _uploaded.stream.listen((f) {
+        if (_same(f.sublist(1, 9), token) && !answer.isCompleted) answer.complete(f);
+      });
+      try {
+        for (var at = 0; at < n; at += 150) {
+          if (sendingFile == null) return 'The radio disconnected. The file was not sent.';
+          await _send([0xCD, at & 255, at >> 8 & 255, at >> 16 & 255, 0, ...content.sublist(at, min(n, at + 150))]);
+          sendingFile = at / n;
+          if (at % 6000 == 0) notifyListeners();
+        }
+        final f = await answer.future.timeout(const Duration(seconds: 20));
+        final id = f.sublist(9, 17);
+        if (id.every((b) => b == 0)) return 'Not sent. Two files are already on their way, or there is no tower.';
+        final x = SmallFile(id: _hex(id), idBytes: id, from: person ?? connector.selfPublicKey ?? Uint8List(32), place: place, name: name, mine: true, sent: DateTime.now(), content: content, have: n, seen: true);
+        files.add(x);
+        unawaited(_saveFile(x));
+        return null;
+      } finally {
+        unawaited(sub.cancel());
+      }
+    } catch (e) {
+      event('File not sent: ${e.runtimeType}');
+      return 'The radio did not get all of it. Try again.';
+    } finally {
+      sendingFile = null;
+      notifyListeners();
+    }
+  }
+
+  /// The radio has a file for this phone.
+  void _fileOffered(Uint8List f) {
+    if (f.length < 51) return;
+    final d = ByteData.sublistView(f);
+    final id = _hex(f.sublist(1, 9)), size = d.getUint32(46, Endian.little), name = utf8.decode(f.sublist(50), allowMalformed: true);
+    if (size == 0 || size > maxFile || !goodFileName(name)) return;
+    final known = files.where((x) => x.id == id && !x.mine).firstOrNull;
+    if (known != null && known.complete) {
+      unawaited(_keep(known));
+      return;
+    }
+    if (known == null) {
+      files.add(SmallFile(id: id, idBytes: f.sublist(1, 9), from: f.sublist(9, 41), place: f[41], name: cleanFileName(name), mine: false, sent: DateTime.fromMillisecondsSinceEpoch(d.getUint32(42, Endian.little) * 1000), content: Uint8List(size)));
+    }
+    if (_pulling?.isActive != true) _pull();
+  }
+
+  /// Asks for the next few parts, and again if they don't come. One file at a time.
+  void _pull({bool again = false}) {
+    _pulling?.cancel();
+    final x = files.where((f) => !f.mine && !f.complete).firstOrNull;
+    if (x == null || !isHopCell) return;
+    _tries = again ? _tries + 1 : 0;
+    if (_tries > 5) {
+      files.remove(x); // the radio offers it again the next time the app connects
+      event('File not received');
+      return _pull();
+    }
+    _pulling = Timer(const Duration(seconds: 4), () => _pull(again: true));
+    final at = x.have;
+    unawaited(_send([0xC9, ...x.idBytes, at & 255, at >> 8 & 255, at >> 16 & 255, 0, _window]).catchError((Object _) {}));
+  }
+
+  void _filePart(Uint8List f) {
+    if (f.length < 14) return;
+    final id = _hex(f.sublist(1, 9)), at = ByteData.sublistView(f).getUint32(9, Endian.little);
+    final x = files.where((x) => x.id == id && !x.mine && !x.complete).firstOrNull;
+    if (x == null || at != x.have || at + f.length - 13 > x.content.length) return;
+    x.content.setAll(at, f.sublist(13));
+    x.have += f.length - 13;
+    if (x.complete) {
+      _pulling?.cancel();
+      event('File received');
+      unawaited(_keep(x));
+      notifyListeners();
+      _pull();
+    } else if (x.have ~/ 150 % _window == 0) {
+      _pull();
+    }
+  }
+
+  /// The sender is told it was delivered only once it is saved here.
+  Future<void> _keep(SmallFile x) async {
+    if (!await _saveFile(x)) return;
+    try {
+      await _send([0xC9, ...x.idBytes]);
+    } catch (_) {} // the radio offers it again, and is answered then
+  }
+
+  Future<void> deleteFile(SmallFile x) async {
+    files.remove(x);
+    final f = File('${(await _folder('files')).path}/${x.id}.file');
+    if (await f.exists()) await f.delete();
+    notifyListeners();
+  }
+
+  Future<bool> _saveFile(SmallFile x) async {
+    try {
+      final head = utf8.encode(jsonEncode({'id': x.id, 'from': _hex(x.from), 'place': x.place, 'name': x.name, 'mine': x.mine, 'sent': x.sent.millisecondsSinceEpoch, 'state': x.state, 'seen': x.seen}));
+      await File('${(await _folder('files')).path}/${x.id}.file').writeAsBytes([head.length & 255, head.length >> 8, ...head, ...x.content], flush: true);
+      return true;
+    } catch (e) {
+      event('File not saved: ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  Future<void> _loadFiles() async {
+    try {
+      await for (final f in (await _folder('files')).list()) {
+        if (f is! File) continue;
+        try {
+          final b = await f.readAsBytes();
+          final n = b[0] | b[1] << 8;
+          final h = jsonDecode(utf8.decode(b.sublist(2, 2 + n))) as Map<String, dynamic>;
+          final id = h['id'] as String, content = b.sublist(2 + n);
+          if (files.any((x) => x.id == id)) continue;
+          files.add(SmallFile(id: id, idBytes: _unhex(id), from: _unhex(h['from'] as String), place: h['place'] as int, name: h['name'] as String, mine: h['mine'] as bool, sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), content: content, have: content.length, state: h['state'] as int, seen: h['seen'] as bool));
+        } catch (e) {
+          event('A saved file is damaged');
+        }
+      }
+      notifyListeners();
+    } catch (e) {
+      event('Files not loaded: ${e.runtimeType}');
+    }
+  }
+
   Future<void> sendLive(Uint8List talk, int number, Uint8List piece) => _send([0xC5, ...talk, number & 255, number >> 8, ...piece]);
 
-  Future<Directory> _folder() async {
-    final d = Directory('${(await getApplicationSupportDirectory()).path}/hopcell_recordings');
+  Future<Directory> _folder([String what = 'recordings']) async {
+    final d = Directory('${(await getApplicationSupportDirectory()).path}/hopcell_$what');
     return d.create(recursive: true);
   }
 

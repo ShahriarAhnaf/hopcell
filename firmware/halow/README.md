@@ -4,7 +4,7 @@
 
 One program does both jobs. A new board is a radio; `role tower` makes it a tower.
 
-It has text, recorded voice, live voice for admins in an emergency, groups, held messages, linked towers, battery rules, updates over the air, Bluetooth for the app, MeshCore over a LoRa board, a placement test, and parts you can wire to pins you choose.
+It has text, recorded voice, small files, live voice for admins in an emergency, groups, held messages, linked towers, battery rules, updates over the air, Bluetooth for the app, MeshCore over a LoRa board, a placement test, and parts you can wire to pins you choose.
 
 ## Hardware
 

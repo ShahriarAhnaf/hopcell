@@ -81,7 +81,7 @@ jobs:
           cache: true
       - run: flutter pub get
         working-directory: app
-      - run: dart analyze lib/hopcell test/hopcell lib/main.dart lib/theme/mesh_theme.dart lib/utils/main_navigation.dart lib/services/notification_navigator.dart lib/widgets/quick_switch_bar.dart lib/widgets/app_bar.dart lib/widgets/connect_sheet.dart lib/widgets/node_info_sheet.dart lib/screens/connect_screen.dart
+      - run: dart analyze lib/hopcell test/hopcell lib/main.dart lib/theme/mesh_theme.dart lib/utils/main_navigation.dart lib/services/notification_navigator.dart lib/widgets/quick_switch_bar.dart lib/widgets/app_bar.dart lib/widgets/radio_stats_entry.dart lib/widgets/connect_sheet.dart lib/widgets/node_info_sheet.dart lib/screens/connect_screen.dart
         working-directory: app
       # A crash here means a screen is broken. The pictures are for the wiki.
       - run: flutter test --no-pub --update-goldens test/hopcell

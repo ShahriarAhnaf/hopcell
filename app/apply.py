@@ -104,6 +104,15 @@ def between(text, start, end, new):
     return text[:a] + new + text[text.index(end, a):]
 
 
+# Their dot blinked for 2 seconds after any airtime, which on a busy network is always.
+path = app / "lib/widgets/radio_stats_entry.dart"
+text = path.read_text(encoding="utf-8")
+for old, new in (("AirActivityDot(\n              active: connector.radioStatsAirActivityPulse,\n            )", "DataDot(frames: connector.receivedFrames)"),
+                 ("import 'dart:async';\n\n", ""), ("import 'mesh_ui.dart';\n", "import '../hopcell/data_dot.dart';\n")):
+    assert text.count(old) == 1, old
+    text = text.replace(old, new)
+path.write_text(text[:text.index("class AirActivityDot extends")].rstrip() + "\n", encoding="utf-8", newline="\n")
+
 # Colours, lettering and corners, for every screen.
 path = app / "lib/theme/mesh_theme.dart"
 text = path.read_text(encoding="utf-8")

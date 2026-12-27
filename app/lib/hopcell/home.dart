@@ -20,6 +20,7 @@ import '../screens/settings_screen.dart';
 import '../widgets/connect_sheet.dart';
 import '../widgets/node_info_sheet.dart';
 import 'chat.dart';
+import 'files.dart';
 import 'link.dart';
 import 'look.dart';
 import 'map.dart';
@@ -124,7 +125,7 @@ class HopNav extends StatelessWidget {
           top: false,
           child: Row(
             children: [
-              item(0, Icons.chat_bubble_outline, Icons.chat_bubble, 'Chats', _radio.getTotalUnreadCount()),
+              item(0, Icons.chat_bubble_outline, Icons.chat_bubble, 'Chats', _radio.getTotalUnreadCount() + _link.files.where((f) => f.complete && !f.mine && !f.seen).length),
               item(1, Icons.mic_none, Icons.mic, 'Talk', heard),
               item(2, Icons.map_outlined, Icons.map, 'Map', 0),
               item(3, Icons.settings_input_antenna, Icons.settings_input_antenna, 'Radio', 0),
@@ -174,6 +175,9 @@ String inWords(String t) {
   return t.replaceAll('\n', ' ');
 }
 
+SmallFile? _newestFile(int place, String? person) => _link.filesIn(place, person).fold(null, (a, f) => a == null || f.sent.isAfter(a.sent) ? f : a);
+bool _after(DateTime a, DateTime? b) => b == null || a.isAfter(b);
+
 DateTime? _later(DateTime? a, DateTime? b) => a == null ? b : b == null || a.isAfter(b) ? a : b;
 
 class ChatsTab extends StatefulWidget {
@@ -200,7 +204,9 @@ class _ChatsTabState extends State<ChatsTab> {
         : m == null
         ? (c.isPublicChannel || c.index == winternetPublic ? 'Everyone can read this' : 'Nothing yet')
         : '${m.isOutgoing ? 'You' : m.senderName}: ${inWords(m.text)}';
-    return _Row(groupName(c), about, _later(m?.receivedAt, v?.sent), _radio.getUnreadCountForChannel(c), group: c);
+    final last = _later(m?.receivedAt, v?.sent), f = c.index >= winternetPublic ? _newestFile(c.index, null) : null;
+    final file = f != null && _after(f.sent, last);
+    return _Row(groupName(c), file ? '${f.mine ? 'You' : _link.nameOf(f.from)}: file, ${f.name}' : about, _later(last, f?.sent), _radio.getUnreadCountForChannel(c) + (f == null ? 0 : _link.unseenFiles(c.index, null)), group: c);
   }
 
   _Row _person(Contact c) {
@@ -222,7 +228,9 @@ class _ChatsTabState extends State<ChatsTab> {
         : m.status == MessageStatus.failed
         ? 'Not delivered: ${inWords(m.text)}'
         : 'You: ${inWords(m.text)}';
-    return _Row(c.name, about, _later(m?.receivedAt, v?.sent), _radio.getUnreadCountForContact(c), person: c);
+    final last = _later(m?.receivedAt, v?.sent), f = _newestFile(255, c.publicKeyHex);
+    final file = f != null && _after(f.sent, last);
+    return _Row(c.name, file ? '${f.mine ? 'You: file' : 'File'}, ${f.name}' : about, _later(last, f?.sent), _radio.getUnreadCountForContact(c) + _link.unseenFiles(255, c.publicKeyHex), person: c);
   }
 
   void _open(_Row r) {
