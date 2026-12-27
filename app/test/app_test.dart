@@ -1408,31 +1408,109 @@ void main() {
   });
 
   group('emergency', () {
-    for (final works in [true, false]) {
-      testWidgets(works ? 'says it went out' : 'never says it went out when it did not', (t) async {
-        t.view.physicalSize = const Size(1080, 2400);
-        t.view.devicePixelRatio = 2.6;
-        addTearDown(t.view.reset);
-        radio.helps = works;
+    Future<void> hold(WidgetTester t, Channel c) async {
+      t.view.physicalSize = const Size(1080, 2400);
+      t.view.devicePixelRatio = 2.6;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(app(ConversationScreen(key: ValueKey(c.id), group: c)));
+      await t.pump(const Duration(seconds: 1));
+      radio.texts.clear();
+      radio.sent.clear();
+      final g = await t.startGesture(t.getCenter(find.descendant(of: find.byType(EmergencyButton), matching: find.textContaining('hold 3')).last));
+      for (var i = 0; i < 40; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      await g.up();
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    // Where the phone says it is: at once, or after looking.
+    Map<String, double>? known, found;
+    setUp(() {
+      known = found = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('hopcell/place'), (c) async => c.method == 'known' ? known : found);
+    });
+    const spot = {'lat': 51.02, 'lon': -104.03, 'metres': 11.2};
+
+    List<int> numbers() => [for (final f in radio.sent) if (f[0] == 3) f[2]];
+    bool called() => radio.sent.any((f) => f[0] == 0xC1 && utf8.decode(f.sublist(1)).startsWith('emergency'));
+
+    testWidgets('the button is in every channel, and nowhere else', (t) async {
+      await connect(t);
+      radio.status(tower: false);
+      for (final (screen, n) in [(shell(1), 0), (shell(3), 0), (ConversationScreen(person: radio.people.first), 0), for (final c in radio.groups) (ConversationScreen(group: c), 1)]) {
+        await t.pumpWidget(app(screen));
+        await t.pump(const Duration(seconds: 1));
+        expect(find.byType(EmergencyButton), n == 0 ? findsNothing : findsOneWidget);
+        await t.pumpWidget(const SizedBox());
+      }
+      await leave(t);
+    });
+    for (final n in [0, 2]) {
+      testWidgets('in Public it goes over HaLow and LoRa, and to no other channel, from $n', (t) async {
+        radio.helps = true;
+        known = spot;
         await connect(t);
         radio.status(tower: false);
-        await t.pumpWidget(app(shell(3)));
-        await t.pump(const Duration(seconds: 1));
-        expect(find.byType(EmergencyButton).hitTestable(), findsNothing); // not in Settings
-        await t.pumpWidget(app(shell(1)));
-        await t.pump(const Duration(seconds: 1));
-        final g = await t.startGesture(t.getCenter(find.descendant(of: find.byType(EmergencyButton), matching: find.textContaining('mergency')).last));
-        for (var i = 0; i < 40; i++) {
-          await t.pump(const Duration(milliseconds: 100));
-        }
-        await g.up();
-        await t.pump(const Duration(seconds: 1));
-        expect(find.textContaining('Calling for help'), works ? findsOneWidget : findsNothing);
-        expect(find.textContaining('NOT SENT'), works ? findsNothing : findsOneWidget);
+        await hold(t, radio.groups[n]);
+        expect(called(), isTrue);
+        expect(numbers(), [0]);
+        expect(radio.texts.single, 'SOS. EMERGENCY. I need help. I am at 51.02000, -104.03000, within 12 m.');
+        expect(find.textContaining('Calling for help'), findsOneWidget);
+        expect(find.textContaining('over LoRa'), findsOneWidget);
         await leave(t);
-        radio.helps = true;
       });
     }
+    for (final n in [1, 3]) {
+      testWidgets('in ${n == 1 ? 'a # channel' : 'a group'} it stays there', (t) async {
+        radio.helps = true;
+        known = spot;
+        await connect(t);
+        radio.status(tower: false);
+        await hold(t, radio.groups[n]);
+        expect(called(), isFalse);
+        expect(numbers(), [radio.groups[n].number]);
+        expect(find.textContaining('SOS sent to ${radio.groups[n].name}'), findsOneWidget);
+        await leave(t);
+      });
+    }
+    testWidgets('works on a MeshCore radio, over LoRa, and the place follows', (t) async {
+      found = spot;
+      radio.hopcell = false;
+      addTearDown(() => radio.hopcell = true);
+      await connect(t);
+      await hold(t, radio.groups[0]);
+      expect(called(), isFalse);
+      expect(numbers(), [0, 0]);
+      expect(radio.texts, ['SOS. EMERGENCY. I need help.', 'SOS. I am at 51.02000, -104.03000, within 12 m.']);
+      expect(find.textContaining('SOS sent to Public over LoRa'), findsOneWidget);
+      expect(find.textContaining('Your place was sent too'), findsOneWidget);
+      await leave(t);
+    });
+    testWidgets('without GPS it sends the saved place, and says so', (t) async {
+      radio.hopcell = false;
+      addTearDown(() => radio.hopcell = true);
+      await connect(t);
+      await hold(t, radio.groups[0]);
+      expect(radio.texts.last, startsWith('SOS. I may be at 51.01000, -104.00000.'));
+      expect(find.textContaining('could not find you'), findsOneWidget);
+      await leave(t);
+    });
+    testWidgets('never says it went out when it did not', (t) async {
+      radio.helps = false;
+      addTearDown(() {
+        radio.helps = true;
+        radio.refused.clear();
+      });
+      await connect(t);
+      radio.status(tower: false);
+      radio.refused.add(3);
+      await hold(t, radio.groups[2]);
+      expect(find.textContaining('Calling for help'), findsNothing);
+      expect(find.textContaining('SOS sent'), findsNothing);
+      expect(find.textContaining('NOT SENT'), findsOneWidget);
+      await leave(t);
+    });
   });
 
   group('the microphone in a conversation', () {

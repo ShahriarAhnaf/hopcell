@@ -49,7 +49,6 @@ class ChannelsTab extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 96),
             children: [
               const TabTop('Channels'),
-              const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 16), child: EmergencyButton()),
               if (_link.isHopCell && _link.emergencyOpen && _link.emergencyFrom != null)
                 Panel(
                   margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),

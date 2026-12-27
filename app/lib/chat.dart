@@ -20,6 +20,7 @@ import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'radio/reactions.dart';
 import 'radio/saved.dart';
+import 'screens.dart' show EmergencyButton;
 import 'settings.dart' show attempt;
 import 'voice.dart';
 
@@ -513,6 +514,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           top: false,
           child: Column(
             children: [
+              if (_group != null)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .3),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                    child: EmergencyButton(_group!, key: ValueKey(_group!.id)),
+                  ),
+                ),
               Expanded(
                 child: items.isEmpty
                     ? Center(child: Padding(padding: const EdgeInsets.all(32), child: Text(_person != null ? 'Say hello to $_name.' : 'Nothing here yet.', textAlign: TextAlign.center, style: softText(context, 16))))

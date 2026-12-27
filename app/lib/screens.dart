@@ -8,10 +8,13 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'channels.dart';
 import 'connect.dart';
 import 'data_dot.dart';
 import 'link.dart';
 import 'look.dart';
+import 'place.dart';
+import 'radio/frames.dart';
 import 'update.dart';
 
 final _link = HopCellLink.instance;
@@ -69,17 +72,15 @@ Future<void> runAndShow(BuildContext context, String line) async {
 }
 
 /// Three seconds, so it can't happen by accident.
+/// It stays in the channel it is pressed in. In Public it goes out over HaLow and LoRa at once.
 class EmergencyButton extends StatefulWidget {
-  const EmergencyButton({super.key});
+  final Channel channel;
+  const EmergencyButton(this.channel, {super.key});
   @override
   State<EmergencyButton> createState() => _EmergencyButtonState();
 }
 
-class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProviderStateMixin, AutomaticKeepAliveClientMixin {
-  /// Scrolling it out of sight must not stop a recording.
-  @override
-  bool get wantKeepAlive => true;
-
+class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProviderStateMixin {
   late final AnimationController _hold = AnimationController(vsync: this, duration: const Duration(seconds: 3))
     ..addStatusListener((s) {
       if (s == AnimationStatus.completed) unawaited(_call());
@@ -93,34 +94,83 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
   void dispose() {
     _hold.dispose();
     _end?.cancel();
-    if (_recording) unawaited(_recorder.stop());
+    if (_recording) unawaited(_finish()); // leaving the channel sends what was said so far
     super.dispose();
   }
 
-  Future<void> _call() async {
-    unawaited(HapticFeedback.heavyImpact());
-    final place = _place();
+  Channel get _to => widget.channel;
+  bool get _public => openToAll(_to);
+
+  /// Voice needs HaLow, so a HopCell radio, and Public or one of HopCell's own channels.
+  bool get _voice => _link.isHopCell && (_public || ofHopCell(_to));
+
+  /// Over HaLow, by the radio itself. What it answered, and whether it went.
+  Future<(bool, String)> _overHaLow(String? here) async {
+    final place = here ?? _saved;
     List<String> said;
     try {
       said = await _link.ask('emergency${place.isEmpty ? '' : ' $place'}');
     } catch (_) {
       said = const [];
     }
-    final went = said.any((l) => l.startsWith('Calling for help'));
+    return (said.any((l) => l.startsWith('Calling for help')), said.isEmpty ? 'The radio did not answer.' : said.join('\n'));
+  }
+
+  Channel? get _loraPublic => _radio.channels.where((c) => c.isPublic).firstOrNull;
+
+  Future<(bool, String)> _asText(Channel? c, String text) async {
+    if (c == null) return (false, 'Your radio does not have MeshCore\'s Public channel.');
+    final way = ofHopCell(c) ? 'HaLow' : 'LoRa';
+    try {
+      await _radio.writeTo(c, text);
+      return (true, 'SOS sent to ${channelName(c)} over $way.');
+    } catch (_) {
+      return (false, 'No SOS went out over $way.');
+    }
+  }
+
+  Future<void> _call() async {
+    unawaited(HapticFeedback.heavyImpact());
+    final here = await knownPlace(); // at most a second: the SOS never waits for GPS
+    final both = await Future.wait([
+      if (_public && _link.isHopCell) _overHaLow(here),
+      _asText(_public ? _loraPublic : _to, 'SOS. EMERGENCY. I need help.${here == null ? '' : ' I am at $here.'}'),
+    ]);
+    final went = both.any((x) => x.$1), words = [for (final x in both) x.$2].join('\n');
     _link.event('Emergency used, ${went ? 'taken by the radio' : 'NOT taken by the radio'}');
-    if (!mounted) return;
-    setState(() => _said = went ? said.join('\n') : 'NOT SENT. ${said.isEmpty ? 'The radio did not answer.' : said.join('\n')} Find help another way.');
+    if (mounted) setState(() => _said = went ? '$words${here == null ? '' : '\nIt says where you are.'}' : 'NOT SENT. $words Find help another way.');
+    if (_voice && mounted) await _speak();
+    if (went && here == null) await _sendPlace();
+  }
+
+  Future<void> _speak() async {
     if (!await _recorder.start(full: () => unawaited(_finish()))) {
       if (mounted) _say(context, 'The microphone is not allowed, so there is no voice message.');
       return;
     }
-    if (!mounted) return;
+    if (!mounted) return unawaited(_recorder.stop());
     setState(() => _recording = true);
     _end = Timer(const Duration(seconds: 30), _finish);
   }
 
+  /// The coordinates, in a second message, as soon as the phone has them.
+  Future<void> _sendPlace() async {
+    final first = _said;
+    if (mounted) setState(() => _said = '$first\nFinding where you are...');
+    final here = await findPlace();
+    final text = here != null ? 'SOS. I am at $here.' : _saved.isNotEmpty ? 'SOS. I may be at $_saved. That place was saved in my radio earlier.' : null;
+    var went = false;
+    if (text != null) {
+      for (final c in _public ? _radio.channels.where(openToAll).toList() : [_to]) {
+        if ((await _asText(c, text)).$1) went = true;
+      }
+    }
+    if (!mounted) return;
+    setState(() => _said = '$first\n${!went ? 'Your place was NOT sent. Write below where you are.' : here != null ? 'Your place was sent too.' : 'Your phone could not find you, so the place saved in your radio was sent. Write below where you are.'}');
+  }
+
   /// Where the phone's owner set their position in the app, if they did.
-  String _place() {
+  String get _saved {
     final s = _radio.self;
     return s == null || !_radio.hasPlace ? '' : '${s.lat.toStringAsFixed(5)}, ${s.lon.toStringAsFixed(5)}';
   }
@@ -128,12 +178,11 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
   Future<void> _finish() async {
     if (!_recording) return;
     _end?.cancel();
-    setState(() {
-      _recording = false;
-      _sending = true;
-    });
+    _recording = false;
+    _sending = true;
+    if (mounted) setState(() {});
     final sound = await _recorder.stop();
-    final wrong = await _link.sendRecording(winternetPublic, null, 2, true, _recorder.seconds.clamp(1, 30), sound);
+    final wrong = await _link.sendRecording(_public ? winternetPublic : _to.number, null, _public ? 2 : 0, _public, _recorder.seconds.clamp(1, 30), sound);
     if (!mounted) return;
     setState(() => _sending = false);
     _say(context, wrong == null ? 'Your voice message is on its way.' : 'Voice message not sent. $wrong');
@@ -143,8 +192,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
-    super.build(context);
-    final on = _link.isHopCell && _radio.isOn && _link.status?.isTower == false;
+    final on = _radio.isOn && _link.status?.isTower != true;
     final red = Theme.of(context).colorScheme.error;
     if (_recording) {
       return Column(children: [
@@ -182,7 +230,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
                   ),
                 )),
                 const SizedBox(height: 6),
-                Text(on ? 'Tells every admin and Public. This does not call 911.' : 'Needs a HopCell radio. This does not call 911.', textAlign: TextAlign.center, style: softText(context, 14)),
+                Text('${!on ? 'Connect your own radio first.' : _public ? 'Goes to Public${_link.isHopCell ? ' and the admins' : ''}, with where you are.' : 'Goes to ${channelName(_to)} only, with where you are.'} This does not call 911.', textAlign: TextAlign.center, style: softText(context, 14)),
               ],
             ),
         ),

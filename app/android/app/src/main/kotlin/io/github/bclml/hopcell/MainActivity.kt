@@ -22,6 +22,7 @@ class MainActivity : FlutterActivity() {
         notices = Notices(this, messenger)
         Old(applicationContext, messenger)
         UpdateInstaller(this, messenger)
+        Place(this, messenger)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
