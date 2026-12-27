@@ -91,6 +91,12 @@ A vote ends at once when 80% say yes or 80% say no. Otherwise it ends after 5 da
 
 A network with more admins has more votes, up to 16 each, so people should only join networks they trust.
 
+## The towers share a signal map
+
+**The app records how well LoRa works while you drive or walk, and the towers keep that map together.** Your radio gives it to a tower over HaLow, the towers copy it from each other, and everyone on the joined networks sees the same colours on their map.
+
+It works like MeshMapper, with the same squares and colours, so the two could be connected later. A square shows the signal and the day, but not who was there. Sharing can be switched off, and so can the map on a tower.
+
 ## Channel width trades range for speed
 
 Where towers are close, a cluster uses one 8 MHz HaLow channel. Spread-out clusters use 1 MHz, which reaches furthest. On an 8 MHz channel, far towers and people drop to a narrower signal and stay connected.

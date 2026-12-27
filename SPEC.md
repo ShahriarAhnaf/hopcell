@@ -568,6 +568,22 @@ The same firmware does both jobs, and its owner chooses which. Before it changes
 
 It lists what is missing. Without a needed part it changes nothing, unless its owner says to do it anyway.
 
+### 5.14 The signal map
+
+The app records how well LoRa works while its user moves, and the towers keep that map together. It follows MeshMapper's published squares, result kinds and colours, so that the two could be connected later. It doesn't use MeshMapper's code or servers.
+
+- **Squares** are 0.0009 by 0.00128 degrees, about 100 m. Three by three of them make one of MeshMapper's 300 m squares.
+- **A square holds** what happened there (two ways, answered, sent, heard, no route, nothing), the best signal, the first bytes of that repeater's key, and the day. It never says who recorded it or at what time.
+- **Ways to test:** a short message on its own channel and who passes it on, a question to the repeaters near, one repeater there and back, or only listening. At most one test every 30 seconds, and only after moving 25 m. A square that worked both ways in the last 14 days gets no new message.
+- **A tower merges** what it gets, so the order doesn't matter: in one 90-day season it keeps every kind of result and the best signal. A newer season replaces an older one, and a square is dropped after a year.
+- **Between towers** a new square goes out at once. Linked towers also compare a check of one sixteenth of the map every 40 seconds, and copy that part only if it differs.
+- **HaLow only.** The map never uses LoRa. It pauses in an emergency, and at 40% battery or less.
+- **Limits:** 3,000 squares on a tower, or 500 on a board without extra memory. The oldest leave first. Each radio can send 240 requests a minute.
+- **Trust:** anyone with a key can add squares, true or not. A tower's owner can clear its map or switch it off.
+- **Sharing** is a switch in the app. What was recorded while it was off is never sent.
+
+"Sent" and "no route" are in the format but nothing records them yet: a tower would have to report that it heard the test.
+
 ## 6. Voice and text
 
 ### 6.1 What you can do from where
@@ -585,7 +601,7 @@ The client shows **Voice** or **Text only** before the user presses the button. 
 ### 6.2 Voice messages
 
 1. The user holds the talk button, in the app or on the pocket radio, and speaks for **up to 30 seconds**. The phone beeps 5 seconds before the end.
-2. On release, the client sends the recording to its tower. The user can choose to listen first.
+2. In the app, letting go only stops the recording. The user replays it, erases it or sends it. The pocket radio has no screen, so its own talk button sends on release.
 3. The tower checks the pass, level and limits, then passes it along over HaLow.
 4. The receiving app plays it, or keeps it to play later. In a one-to-one chat the sender sees "Delivered" and then "Played".
 
@@ -676,7 +692,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 - **Map layers:** HopCell towers, links between them, and places where you have had HaLow signal.
 - **Access:** request access, show your code, and see your level. Admins approve, decline and remove people here.
 - **My repeaters:** the towers that are locked to this radio, with their relays, sensors, people, settings and log (5.10).
-- **Tools:** nearby repeaters, path trace, packet log, background noise, range test, coverage recorder, LoRa settings scan, duplicate IDs, bulletin board, HaLow link test, quietest HaLow channel, and a week of each tower's battery, sun and signal.
+- **Tools:** nearby repeaters, path trace, packet log, background noise, range test, signal map (5.14), LoRa settings scan, duplicate IDs, bulletin board, HaLow link test, quietest HaLow channel, and a week of each tower's battery, sun and signal.
 - **Emergency** screen (section 7). Admins also see the alert log, the emergency channel list, and Revoke and Restore.
 
 **Rules**

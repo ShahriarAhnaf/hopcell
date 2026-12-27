@@ -3082,6 +3082,12 @@ void main() {
   });
 
   group('the microphone in a conversation', () {
+    Future<void> tap(WidgetTester t, Finder f) async {
+      await t.tap(f);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+
     Future<void> show(WidgetTester t, Widget w) async {
       t.view.physicalSize = const Size(1080, 2400);
       t.view.devicePixelRatio = 2.6;
