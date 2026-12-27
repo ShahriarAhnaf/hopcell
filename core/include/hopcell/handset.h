@@ -112,6 +112,7 @@ class Handset : public DeviceSettings {
   const std::vector<ReadyMessage>& ready() const { return ready_; }
 
  private:
+  bool packets_ = false;  // print MeshCore packets for a hub
   struct Expected { uint32_t ack; MessageId id; uint32_t since; };
   struct Repeat { Bytes key; uint32_t ack; };
   struct Upload { MessageId token{}; Id to{}; uint8_t codec = 1, seconds = 0, range = 0; bool emergency = false; uint32_t size = 0; Bytes sound; };
@@ -179,6 +180,8 @@ class Handset : public DeviceSettings {
   uint32_t voice_since_ = 0;
   std::vector<Credential> admins_;                     // kept, so an emergency works with no tower
   std::vector<Call> calls_;
+  void announce();
+  uint32_t announce_at_ = 0;  // 0: not chosen yet
   uint32_t last_call_ = 0;
   bool app_ = false, hopcell_app_ = false, from_app_ = false;
   uint8_t app_version_ = 0;

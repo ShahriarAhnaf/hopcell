@@ -176,6 +176,7 @@ The MeshCore channel belongs to everyone using it. HopCell clients and towers:
 - behave as standard nodes. Clients don't repeat, and **towers don't repeat other people's traffic unless they replace a repeater**. A hundred extra repeaters would crowd the channel
 - send only what a person writes, emergency messages, MeshCore's normal announcements and rare signed notices (5.9)
 - never send voice, location updates or status automatically
+- say who they are once, 10 to 70 seconds after a radio first has a connection, and every 12 hours: the name only, never the place. That is how people show up in each other's contacts
 
 ### 3.4 Voice format
 
@@ -223,6 +224,7 @@ MeshCore already has a bridge feature that passes whole packets, unchanged, betw
 - **Inside a cluster**, a private message is tried over HaLow first and uses no LoRa airtime if it is confirmed. Channel messages also go out over LoRa, so ordinary MeshCore users see them.
 - If the tower's LoRa side fails, the client is told, and switches to its own LoRa radio if it has one. A HaLow-only client can then reach only its cluster.
 - Towers can't read private messages.
+- **For a hub on a radio's USB cable:** `packets on` prints each MeshCore packet from the tower as `packet <hex>`, and `packet <hex>` hands one to the tower. Private messages stay locked. A tower takes at most 20 packets a minute from one radio.
 
 **Three ways to build a tower**
 

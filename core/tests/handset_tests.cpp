@@ -526,6 +526,44 @@ static void help_over_lora() {
   CHECK(air.empty());  // answered, so it stops
 }
 
+// What a hub on the USB cable uses, and how people show up in each other's contacts.
+static void packets_and_names() {
+  Town t({"Ana", "Ben"});
+  App a(t, "Ana"), b(t, "Ben");
+  uint32_t clock = 1000;
+  auto wait = [&](uint32_t s) { for (uint32_t i = 0; i < s; i++) { clock++; a.h->tick(clock); if (i % 60 == 0) t.w.air.run(1); } t.w.air.run(5); };
+  auto said = [&](App& x, const std::string& s) { return std::count(x.lines.begin(), x.lines.end(), s); };
+  auto packets = [&] { std::vector<Bytes> v; for (const auto& l : b.lines) if (l.rfind("packet ", 0) == 0) v.push_back(*from_hex(l.substr(7))); return v; };
+  t.w.air.run(5);
+  b.h->command("packets");
+  CHECK(said(b, "Use: packets on, or packets off.") == 1);
+  b.h->command("packets on");
+  CHECK(said(b, "Packets are on.") == 1);
+  a.ask(Bytes{14, 0x40, 0x31, 0xED, 0x02, 0xC0, 0x20, 0xA8, 0xF8});  // the app knows where she is
+  wait(80);
+  CHECK(packets().size() == 1);  // once, and without her place
+  if (packets().size() == 1) CHECK(packets()[0].size() == a.h->mesh.advert("Ana", true).size());
+  const auto& c = b.h->mesh.contacts();
+  CHECK(std::count_if(c.begin(), c.end(), [](const MeshContact& m) { return m.name == "Ana" && !m.lat && !m.lon; }) == 1);
+  wait(11 * 3600);
+  CHECK(packets().size() == 1);
+  wait(2 * 3600);
+  CHECK(packets().size() == 2);
+  const std::string p = to_hex(a.h->mesh.advert("Ana", false));
+  a.h->command("packet " + p);
+  CHECK(said(a, "Packet sent.") == 1);
+  t.w.air.run(5);
+  CHECK(said(b, "packet " + p) == 1);
+  for (const char* bad : {"packet", "packet zz", "packet 1"}) a.h->command(bad);
+  a.h->command("packet " + to_hex(Bytes(256)));
+  CHECK(said(a, "Not a packet.") == 4);
+  b.h->command("packets off");
+  const size_t before = packets().size();
+  a.h->command("packet " + p);
+  t.w.air.run(5);
+  CHECK(said(b, "Packets are off.") == 1 && packets().size() == before);
+}
+
 static void group_names() {
   Town t({"Ana"});
   auto& ana = *t.people["Ana"].radio;
@@ -732,7 +770,7 @@ int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
-      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
     const int before = failures;

@@ -285,7 +285,10 @@ void Handset::start() {
     print_("Delivered over MeshCore.");
     frame(b);
   };
-  node_.on_mesh = [this](const Bytes& b) { mesh.receive(b); };
+  node_.on_mesh = [this](const Bytes& b) {
+    if (packets_) print_("packet " + to_hex(b));
+    mesh.receive(b);
+  };
   node_.on_app_update = [this](const Bytes& b) {
     Bytes f{0xCA};
     f.insert(f.end(), b.begin(), b.end());
@@ -339,6 +342,8 @@ void Handset::start() {
   };
 }
 
+static constexpr uint32_t announce_every = 12 * 3600;
+
 void Handset::tick(uint32_t seconds) {
   seconds_ = seconds;
   mesh.tick(seconds);
@@ -346,6 +351,20 @@ void Handset::tick(uint32_t seconds) {
   if (hopcell_app_ && seconds_ - last_status_ >= 5) status_for_app();
   next_voice();
   call_again_over_lora();
+  announce();
+}
+
+// Tells MeshCore this radio's name, never its place, so that it shows up in people's contacts.
+void Handset::announce() {
+  if (node_.name().empty() || (!node_.connected() && !lora_ready())) return;
+  if (!announce_at_) {  // not all at once when a tower comes back
+    uint8_t wait;
+    random_bytes(&wait, 1);
+    announce_at_ = seconds_ + 10 + wait % 60;
+  }
+  if (seconds_ < announce_at_) return;
+  mesh.advert_now(node_.name());
+  announce_at_ = seconds_ + announce_every;
 }
 
 // --- Ready-made messages and buttons ---
@@ -502,7 +521,10 @@ void Handset::call_again_over_lora() {
   }
   // Their radio can only read it if it knows who we are. The place isn't in this: anyone can read it.
   const bool first = c == calls_.begin();
-  if (first && (c->tries == 0 || c->tries == 2)) mesh.advert_now(node_.name());
+  if (first && (c->tries == 0 || c->tries == 2)) {
+    mesh.advert_now(node_.name());
+    announce_at_ = seconds_ + announce_every;
+  }
   // The way there may have changed: from the third try on, it goes every way.
   if (c->tries >= 2)
     if (MeshContact* m = mesh.find(c->admin.key.data(), 32)) { m->path_len = MeshContact::no_path; m->path.clear(); }
@@ -553,6 +575,14 @@ void Handset::command(const std::string& line) {
       storage_.put("talk", w.out);
     }
     print_("The talk button sends to " + printable(talk_.name) + ".");
+  } else if (word == "packets") {  // for a hub on the USB cable: whole MeshCore packets, still locked
+    if (rest != "on" && rest != "off") { print_("Use: packets on, or packets off."); return; }
+    packets_ = rest == "on";
+    print_("Packets are " + rest + ".");
+  } else if (word == "packet") {
+    const auto p = from_hex(rest);
+    if (!p || p->empty() || p->size() > 255) print_("Not a packet.");
+    else print_(node_.send_mesh(*p) ? "Packet sent." : "Packet not sent.");
   } else {
     node_.command(line);
   }
