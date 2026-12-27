@@ -1,6 +1,6 @@
 # HopCell white paper
 
-December 26, 2026
+December 27, 2026
 
 ## Summary
 
@@ -10,7 +10,7 @@ HopCell adds long-range WiFi (HaLow) to an existing MeshCore text network. **Tex
 
 It needs no internet, cellular service or central server. Ordinary MeshCore users change nothing and can text Winternet users as usual.
 
-This is a design on paper. Ranges, capacity and solar sizes are estimates until the radio and power tests are done.
+The first firmware and Android app are out, tested in simulation but not yet on real radios. Ranges, capacity and solar sizes are estimates until the radio and power tests are done.
 
 ## The network has four levels
 
@@ -28,6 +28,7 @@ The further a message travels, the slower the link and the fewer the options.
 | Public text | Yes | Yes | Yes | Yes |
 | Voice message, up to 30 s | Yes | Yes | No | No |
 | Public voice message | Yes | Next tower; further by permission | No | No |
+| Small file, up to 100 KB, to a person or private group | Yes | Yes | No | No |
 | Emergency text | Yes | Yes | Yes | If a responder is close enough |
 | Emergency voice message | Yes | Yes | No | No |
 | Live voice for admins in an emergency | Yes | Yes, best within 3 tower links | No | No |
@@ -59,6 +60,33 @@ Everyone can text each other, whichever companion they have. A HaLow-only compan
 
 LoRa-only companions don’t need a key, because they use MeshCore and not HaLow. For the same reason, a ban can’t stop someone from using MeshCore.
 
+## Whoever pays for a tower owns it
+
+**A tower can be locked to its owner’s radio, over USB only.** From then on, only that owner can change its settings or use its relays and sensors. The network’s admins can’t. The owner can take the tower out of the joined networks at any time, without a vote.
+
+**The tower stores no secret that could be stolen from it.** It keeps only the owner’s public key. The matching private key never leaves the owner’s radio, and every order is signed, sealed and tied to a code that works once. There has been no outside security review yet.
+
+**A recovery code protects against a lost radio.** Only the owner can ask the tower for one. The app encrypts it with a password and saves it as a file. With the file and the password, a new radio can take the tower back. Each code works once.
+
+## Small networks join, then decide together
+
+Everyone can start their own small network. When towers come within HaLow reach of each other, both owners are told, and the networks join only if both agree. Either owner can end that link alone.
+
+**Once three or more networks are joined, every admin has one equal vote.** Joining another network then takes a vote on each side that has three or more, counted separately. Admins also vote on removing a tower, banning a person everywhere, letting either back in, the HaLow channel, usage limits and the voting rules.
+
+A vote ends at once when 80% say yes or 80% say no. Otherwise it ends after 5 days and passes if 80% of the answers are yes. At least half of the admins must have voted.
+
+**There are two kinds of ban:**
+
+| Ban | Who decides | Where it counts |
+| --- | --- | --- |
+| From our own towers | The owner or any admin of that network, at once | Only that network’s towers |
+| From the whole network | A vote of all admins | Every joined tower |
+
+**Never voted on:** someone’s own tower settings, relays and sensors, private messages, and turning off SOS.
+
+A network with more admins has more votes, up to 16 each, so people should only join networks they trust.
+
 ## Channel width trades range for speed
 
 Where towers are close, a cluster uses one 8 MHz HaLow channel. Spread-out clusters use 1 MHz, which reaches furthest. On an 8 MHz channel, far towers and people drop to a narrower signal and stay connected.
@@ -86,7 +114,7 @@ With no HaLow tower in range, a companion with LoRa uses its own LoRa radio. If 
 
 **One press reaches everyone needed.** Holding the emergency button for 3 seconds sends a text at once, then records a voice message of up to 30 seconds. Both go to the admins, the responders the person chose, and every emergency channel that the admins have set up. Voice stays inside the cluster and needs the phone. The text carries on across the region by LoRa.
 
-**Admins are alerted every time,** with who, when, and where if known. If someone abuses it, an admin can revoke their emergency voice and channel messages, for a set time or until restored. They can still send a private emergency text to the admins and their responders. For serious abuse, an admin can ban the radio from the network.
+**Admins are alerted every time,** with who, when, and where if known. If someone abuses it, an admin can revoke their emergency voice and channel messages, for a set time or until restored. They can still send a private emergency text to the admins and their responders. For serious abuse, an admin can ban the radio from their own network’s towers at once. A ban from all joined networks takes a vote.
 
 Towers enforce who may talk live, so modified firmware can’t get around it. An emergency closes after 1 hour unless an admin extends it.
 
@@ -146,7 +174,7 @@ The sizes assume 1.1 hours of full sun a day, 60% panel efficiency, double the m
 
 ## What still has to be proven
 
-The first code, for network keys and bans, is written and tested on a PC. No radios have been built or tested yet. In a simulation without real terrain, HaLow reached 67-80% of clients at best, so a companion with both radios is recommended.
+The firmware and the Android app are written and pass their tests with simulated radios and phones. No real radios have been tested yet. In a simulation without real terrain, HaLow reached 67-80% of clients at best, so a companion with both radios is recommended.
 
 **Voice starts out local.** In the same simulation, only 2-6% of random pairs of clients could reach each other by voice with 100 towers, and a typical user could reach 3 to 5 people. That grows as more towers link up. Text reaches wherever MeshCore does.
 
@@ -166,7 +194,7 @@ The first code, for network keys and bans, is written and tested on a PC. No rad
 
 ## Sources
 
-- [HopCell specification](SPEC.md), version 0.19, including its simulations and power estimates
+- [HopCell specification](SPEC.md), version 0.23, including its simulations and power estimates
 - [ISED RSS-247 Issue 4](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/en/devices-and-equipment/radio-equipment-standards/radio-standards-specifications-rss/rss-247-digital-transmission-systems-dtss-frequency-hopping-systems-fhss-and-licence-exempt-local), the rules for 902-928 MHz
 - [MeshCore bridge commands](https://raw.githubusercontent.com/meshcore-dev/MeshCore/main/docs/cli_commands.md) and [OpenMANET voice](https://openmanet.github.io/docs/comms/how-it-works)
 - [LR2021 support in MeshCore](https://mesh101.com/news/post-33-lora-plus-family-complete/)
