@@ -14,9 +14,10 @@ namespace hopcell {
 
 struct Storage;
 
-enum class Paper : uint8_t { ask = 1, join = 2, end = 3, proposal_7 = 4, vote = 5, tower = 6, admins = 7, proposal = 8, size = 9 };
+enum class Paper : uint8_t { ask = 1, join = 2, end = 3, proposal_7 = 4, vote = 5, tower = 6, admins = 7, proposal = 8, size = 9, advert = 10 };
 // proposal_7: of firmware 7, where only owners voted. It is read from memory, and never taken from others.
 // size: how big a tower's joined networks are, for one that comes to visit. Nobody signs it.
+// advert: see advert.h. The tower signs it.
 
 // The first part of a network's ID, and of the ID of an admin's radio.
 using Short = Arr<8>;

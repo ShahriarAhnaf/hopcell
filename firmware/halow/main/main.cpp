@@ -21,6 +21,7 @@
 #include "freertos/queue.h"
 #include "halow_link.h"
 #include "hopcell/handset.h"
+#include "hopcell/advert.h"
 #include "hopcell/scout.h"
 #include "mbedtls/sha256.h"
 #include "nvs.h"
@@ -130,8 +131,9 @@ static void post(Event::Type type, const uint8_t* from, bool flag, const uint8_t
 }
 static void on_frame(bool via_uplink, const uint8_t from[6], const uint8_t* data, size_t size) { post(Event::halow, from, via_uplink, data, size); }
 static void on_found(const halow_network* n) {
-  const uint8_t d[] = {uint8_t(int8_t(n->rssi)), uint8_t(int8_t(n->noise)), n->width_mhz, uint8_t(n->khz), uint8_t(n->khz >> 8), uint8_t(n->khz >> 16)};
-  post(Event::found, n->mac, n->ours, d, sizeof(d));
+  Bytes d{uint8_t(int8_t(n->rssi)), uint8_t(int8_t(n->noise)), n->width_mhz, uint8_t(n->khz), uint8_t(n->khz >> 8), uint8_t(n->khz >> 16)};
+  if (n->ours) { const Bytes a = from_elements(n->elements, n->elements_size); d.insert(d.end(), a.begin(), a.end()); }
+  post(Event::found, n->mac, n->ours, d.data(), d.size());
 }
 static void on_app_write(const uint8_t* data, size_t size) { post(Event::app, nullptr, false, data, size); }
 static void on_app_link(bool connected) { post(Event::app_link, nullptr, connected, nullptr, 0); }
@@ -448,6 +450,7 @@ extern "C" void app_main() {
   settings->on_survey = [&] { return ready && node->may_transmit() && halow_scan(&halow, on_found, true); };
 
   std::string line;
+  Bytes shouted;
   bool too_long = false, checked = false;
   uint32_t last = UINT32_MAX, next_try = 0;
   for (;;) {
@@ -465,7 +468,8 @@ extern "C" void app_main() {
         case Event::found: break;
         case Event::live: if (radio && live) radio->send_live(to_everyone, talk, live_number++, Codec::opus, data); break;
       }
-      if (e->type == Event::found && data.size() == 6) {
+      if (e->type == Event::found && data.size() >= 6) {
+        if (tower && data.size() > 6) tower->heard(Bytes(data.begin() + 6, data.end()));
         const int rssi = int8_t(data[0]), noise = int8_t(data[1]);
         settings->saw_network(to_hex(e->from, 6), int(data[3] | data[4] << 8 | data[5] << 16), data[2], rssi);
         if (e->flag && scout) {
@@ -514,6 +518,14 @@ extern "C" void app_main() {
       if (const int r = bluetooth ? bluetooth_rssi() : 0) settings->saw(Method::bluetooth, "phone", "This phone", r, 127, now);
     }
     if (now % 60 == 5) settings->set_readings(board_readings());
+    if (tower && tower->shout() != shouted) {
+      shouted = tower->shout();
+      const auto parts = to_elements(shouted);
+      const uint8_t* at[advert_parts] = {};
+      uint8_t sizes[advert_parts] = {};
+      for (size_t i = 0; i < parts.size(); i++) { at[i] = parts[i].data(); sizes[i] = uint8_t(parts[i].size()); }
+      halow_shout(at, sizes, parts.size());
+    }
 
     const bool want = ready && node->may_transmit() && (!tower || tower->wants_radio());
     if (halow_scanning()) {

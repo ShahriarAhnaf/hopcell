@@ -214,6 +214,7 @@ void TowerNode::connect(const Peer& from, const Session& s, bool ours) {
   print_("joined: " + std::string(who.role == Role::tower ? "tower " : "") + printable(who.name));
   papers_at_ = std::min(papers_at_, seconds_ + 1);
   if (who.role == Role::client) send_near(links_.find(from));
+  if (who.role == Role::client && !mesh_shout_.empty()) send_own_card(links_.find(from));
 }
 
 void TowerNode::receive(const Peer& from, const Bytes& p) {
@@ -322,6 +323,7 @@ void TowerNode::tick(uint32_t seconds) {
   for (auto& p : people_)
     if (p.second.hops && seconds_ - p.second.route_seen > 3 * routes_every + 5) p.second.hops = 0;
   if (!wants_radio() || !may_transmit()) return;
+  announce();
 
   if (!uplink_.empty() && seconds_ >= up_next_ && std::none_of(links_.begin(), links_.end(), [](const auto& l) { return l.second.ours; })) {
     up_next_ = seconds_ + 10;
@@ -1128,6 +1130,25 @@ bool TowerNode::run(const std::string& word, const std::string& given) {
   } else if (word == "alone") {
     if (rest == "on" || rest == "off") alone(rest == "on");
     print_(std::string("This tower ") + (pact_.alone() ? "is out of the joined networks, and serves only its own network" : "is in the joined networks, if its network joined any") + ". Use: alone on, or alone off");
+  } else if (word == "place") {
+    std::string more = rest;
+    const auto degrees = [&](double least) -> std::optional<int32_t> {
+      const std::string s = first_word(more);
+      char* end = nullptr;
+      const double v = std::strtod(s.c_str(), &end);
+      if (s.empty() || *end || !(v >= -least && v <= least)) return std::nullopt;
+      return int32_t(std::lround(v * 1e6));
+    };
+    if (rest == "off") {
+      put_at(0, 0);
+    } else if (!rest.empty()) {
+      const auto lat = degrees(90), lon = degrees(180);
+      if (!lat || !lon || !more.empty() || (!*lat && !*lon)) { print_("Use: place <latitude> <longitude>, or place off"); return true; }
+      put_at(*lat, *lon);
+    }
+    char s[64];
+    std::snprintf(s, sizeof(s), "place|%.6f|%.6f", lat_ / 1e6, lon_ / 1e6);
+    print_(lat_ || lon_ ? s : "place|off");
   } else if (word == "near") {
     for (const Near& n : near_) print_("near|" + to_hex(network_id(n.owner).data(), 16) + "|" + printable(n.name) + "|" + std::to_string(n.seen) + "|" + (pact_.knows(network_id(n.owner)) ? "1" : "0"));
     print_(std::to_string(near_.size()) + " other networks met");

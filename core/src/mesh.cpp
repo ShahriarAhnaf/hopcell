@@ -131,6 +131,7 @@ std::optional<Bytes> unlock(const Arr<32>& secret, const uint8_t* p, size_t n) {
 
 using namespace mesh_crypto;
 
+constexpr uint8_t tower_mark[] = {0x48, 0x43};
 enum : uint8_t { T_REQ = 0, T_RESPONSE = 1, T_TEXT = 2, T_ACK = 3, T_ADVERT = 4, T_CHANNEL = 5, T_ASK = 7, T_PATH = 8, T_TRACE = 9, T_MULTI = 10, T_CONTROL = 11 };
 static constexpr size_t max_body = 184, max_path = 64;
 
@@ -306,12 +307,24 @@ Bytes Mesh::advert(const std::string& name, bool flood, int32_t lat, int32_t lon
   Bytes app{uint8_t(1 | 0x80 | (lat || lon ? 0x10 : 0))};
   if (lat || lon) { le32(app, uint32_t(lat)); le32(app, uint32_t(lon)); }
   app.insert(app.end(), name.begin(), name.begin() + long(std::min<size_t>(name.size(), 32 - app.size())));
-  Bytes body(key_.pub.begin(), key_.pub.end());
-  le32(body, now_());
+  return signed_advert(key_, now_(), app, flood);
+}
+
+Bytes Mesh::tower_advert(const SigningKey& key, const std::string& name, Time at, int32_t lat, int32_t lon) {
+  Bytes app{uint8_t(2 | 0x80 | 0x20 | (lat || lon ? 0x10 : 0))};
+  if (lat || lon) { le32(app, uint32_t(lat)); le32(app, uint32_t(lon)); }
+  app.insert(app.end(), tower_mark, tower_mark + 2);  // a field that MeshCore leaves free
+  app.insert(app.end(), name.begin(), name.begin() + long(std::min<size_t>(name.size(), 32 - app.size())));
+  return signed_advert(key, at, app, true);
+}
+
+Bytes Mesh::signed_advert(const SigningKey& key, Time at, const Bytes& app, bool flood) {
+  Bytes body(key.pub.begin(), key.pub.end());
+  le32(body, at);
   Bytes signing = body;
   signing.insert(signing.end(), app.begin(), app.end());
   uint8_t sig[64];
-  crypto_sign_detached(sig, nullptr, signing.data(), signing.size(), key_.secret.data());
+  crypto_sign_detached(sig, nullptr, signing.data(), signing.size(), key.secret.data());
   body.insert(body.end(), sig, sig + 64);
   body.insert(body.end(), app.begin(), app.end());
   return build(T_ADVERT, flood, 0, {}, body);
@@ -441,7 +454,11 @@ void Mesh::on_advert(const Bytes& body) {
     c.lon = int32_t(le32(body.data() + at + 4));
     at += 8;
   }
-  if (flags & 0x20) at += 2;
+  c.flags &= uint8_t(~MeshContact::halow);
+  if (flags & 0x20) {
+    if ((flags & 15) == 2 && body.size() >= at + 2 && std::equal(tower_mark, tower_mark + 2, body.begin() + long(at))) c.flags |= MeshContact::halow;
+    at += 2;
+  }
   if (flags & 0x40) at += 2;
   if (!(flags & 0x80) || at >= body.size()) return;  // no name
   c.name = std::string(body.begin() + long(at), body.begin() + long(std::min<size_t>(body.size(), 132)));

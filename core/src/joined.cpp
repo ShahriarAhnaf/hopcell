@@ -1,5 +1,7 @@
 // How towers and radios use the papers in pact.h: passing them on, meeting other networks, and the
 // commands of a network's owner.
+#include "hopcell/advert.h"
+#include "hopcell/mesh.h"
 #include "node_util.h"
 
 namespace hopcell {
@@ -164,9 +166,109 @@ Bytes TowerNode::meet_packet(bool answer, const PublicKey* to) const {
   auto papers = to ? pact_.between(*to) : std::vector<Bytes>{};
   const auto most = [](size_t n) { return uint8_t(std::min<size_t>(n, 255)); };
   papers.push_back({uint8_t(Paper::size), most(pact_.networks().size()), most(std::max<size_t>(pact_.towers().size(), 1)), most(people_.size())});
+  if (const Bytes mine = make_shout(); !mine.empty()) {
+    papers.push_back({uint8_t(Paper::advert)});
+    papers.back().insert(papers.back().end(), mine.begin(), mine.end());
+  }
   w.u8(uint8_t(papers.size()));
   for (const Bytes& p : papers) w.blob(p);
   return w.out;
+}
+
+// --- Towers: telling others that they are here ---
+
+Bytes TowerNode::make_shout() const {
+  if (!started_ || !tower_ || !now() || pact_.alone() || !allowed(tower_->credential)) return {};
+  const auto most = [](size_t n) { return uint8_t(std::min<size_t>(n, 255)); };
+  TowerAdvert a;
+  a.owner = *owner_;
+  a.card = tower_->credential;
+  a.at = now();
+  a.lat = lat_;
+  a.lon = lon_;
+  a.networks = most(pact_.networks().size());
+  a.towers = most(std::max<size_t>(pact_.towers().size(), 1));
+  a.people = most(people_.size());
+  return a.encode(key_);
+}
+
+bool TowerNode::put_at(int32_t lat, int32_t lon) {
+  if (std::abs(int64_t(lat)) > 90000000 || std::abs(int64_t(lon)) > 180000000) return false;
+  Writer w;
+  w.u32(uint32_t(lat));
+  w.u32(uint32_t(lon));
+  if (!save("place", w.out)) return false;
+  lat_ = lat;
+  lon_ = lon;
+  shout_at_ = seconds_;
+  mesh_shout_.clear();
+  return true;
+}
+
+void TowerNode::announce() {
+  if (seconds_ >= shout_at_) { shout_at_ = seconds_ + 3600; shout_ = make_shout(); }
+  if (mesh_shout_.empty()) {
+    mesh_shout_ = Mesh::tower_advert(key_, name(), now(), lat_, lon_);
+    for (auto l = links_.begin(); l != links_.end(); ++l) if (!is_tower(*l)) send_own_card(l);
+  }
+  if (aired_ > now()) aired_ = now();  // the clock was wrong. Rather too late than twice
+  // A new tower waits a little, so that its owner can say where it is first.
+  if (!on_mesh_out || pact_.alone() || battery_ <= 40 || emergency_open() || seconds_ < (lat_ || lon_ ? 600u : 86400u) || now() < aired_ + 86400 || seconds_ < air_next_ || !allowed(tower_->credential)) return;
+  aired_ = now();
+  air_next_ = seconds_ + 86400;
+  Writer w;
+  w.u32(aired_);
+  save("aired", w.out);
+  mesh_shout_ = Mesh::tower_advert(key_, name(), now(), lat_, lon_);
+  on_mesh_out(mesh_shout_);
+}
+
+// So that people on this tower have it on their map, too.
+void TowerNode::send_own_card(Links::iterator to) {
+  Bytes b{uint8_t(Inside::mesh)};
+  b.insert(b.end(), mesh_shout_.begin(), mesh_shout_.end());
+  send_inside(to, b);
+}
+
+void TowerNode::heard(const Bytes& raw) {
+  if (!started_ || !tower_ || !now() || pact_.alone()) return;
+  const auto a = TowerAdvert::read(raw, now());
+  if (!a || a->owner == *owner_ || pact_.barred(a->card.pass.key)) return;
+  const Pass& p = a->card.pass;
+  spots_.erase(std::remove_if(spots_.begin(), spots_.end(), [&](const Spot& s) { return s.at + spot_lasts < now(); }), spots_.end());
+  auto s = std::find_if(spots_.begin(), spots_.end(), [&](const Spot& x) { return x.key == p.key; });
+  if (s != spots_.end() && s->at >= a->at) return;
+  if (s == spots_.end()) {
+    if (spots_.size() >= max_spots) spots_.erase(std::min_element(spots_.begin(), spots_.end(), [](const Spot& x, const Spot& y) { return x.at < y.at; }));
+    spots_.push_back({});
+    s = spots_.end() - 1;
+  }
+  *s = {p.key, p.network, p.name, a->lat, a->lon, a->at};
+  save_spots();
+  met(a->owner, p).size = {a->networks, a->towers, a->people};
+  save_near();
+  for (auto l = links_.begin(); l != links_.end(); ++l) send_near(l);
+}
+
+void TowerNode::save_spots() {
+  Writer w;
+  for (const Spot& s : spots_) { w.arr(s.key); w.arr(s.network); w.text(s.name); w.u32(uint32_t(s.lat)); w.u32(uint32_t(s.lon)); w.u32(s.at); }
+  save("spots", w.out);
+}
+
+// Another network's tower was heard, or came to visit.
+TowerNode::Near& TowerNode::met(const PublicKey& owner, const Pass& tower) {
+  auto n = std::find_if(near_.begin(), near_.end(), [&](const Near& x) { return x.owner == owner; });
+  if (n == near_.end()) {
+    if (near_.size() >= max_near) near_.erase(std::min_element(near_.begin(), near_.end(), [](const Near& a, const Near& b) { return a.seen < b.seen; }));
+    near_.push_back({owner, {}, "", 0, {}, {}});
+    n = near_.end() - 1;
+    if (!pact_.knows(network_id(owner)) && on_news) on_news("A tower of another network is in reach: " + printable(tower.name) + ". You can ask its owner to join your networks.");
+  }
+  n->tower = tower.id();
+  n->name = tower.name;
+  n->seen = now();
+  return *n;
 }
 
 Pact::Name TowerNode::given_to(const PublicKey& other) const {
@@ -194,16 +296,8 @@ void TowerNode::on_meet(const Peer& from, const Bytes& body) {
   }
   if (pact_.alone() || check_credential(owner, *card, now()) != Result::ok) return;
 
-  auto n = std::find_if(near_.begin(), near_.end(), [&](const Near& x) { return x.owner == owner; });
-  if (n == near_.end()) {
-    if (near_.size() >= max_near) near_.erase(std::min_element(near_.begin(), near_.end(), [](const Near& a, const Near& b) { return a.seen < b.seen; }));
-    near_.push_back({owner, {}, "", 0, {}, {}});
-    n = near_.end() - 1;
-    if (!pact_.knows(network) && on_news) on_news("A tower of another network is in reach: " + printable(card->pass.name) + ". You can ask its owner to join your networks.");
-  }
-  n->tower = card->pass.id();
-  n->name = card->pass.name;
-  n->seen = now();
+  for (const Bytes& p : papers) if (!p.empty() && p[0] == uint8_t(Paper::advert)) heard(Bytes(p.begin() + 1, p.end()));
+  Near* const n = &met(owner, card->pass);
   for (const Bytes& p : papers) {
     if (p.size() == 4 && p[0] == uint8_t(Paper::size)) n->size = {p[1], p[2], p[3]};
     else if (take_paper(p)) spread_paper(p, from);
@@ -252,6 +346,25 @@ void TowerNode::load_near() {
       if (r.ok()) near_.push_back(n);
     }
   }
+  if (const auto raw = storage_.get("spots")) {
+    Reader r(*raw);
+    while (r.ok() && !r.done() && spots_.size() < max_spots) {
+      Spot s;
+      s.key = r.arr<32>();
+      s.network = r.arr<16>();
+      s.name = r.text(Pass::max_name);
+      s.lat = int32_t(r.u32());
+      s.lon = int32_t(r.u32());
+      s.at = r.u32();
+      if (r.ok()) spots_.push_back(s);
+    }
+  }
+  if (const auto raw = exactly<8>(storage_.get("place"))) {
+    Reader r(bytes_of(*raw));
+    lat_ = int32_t(r.u32());
+    lon_ = int32_t(r.u32());
+  }
+  if (const auto raw = exactly<4>(storage_.get("aired"))) { Reader r(bytes_of(*raw)); aired_ = r.u32(); }
   if (const auto raw = storage_.get("warned")) {
     Reader r(*raw);
     while (r.ok() && !r.done()) { const auto n = r.arr<8>(); if (r.ok()) warned_.push_back(n); }
@@ -266,6 +379,7 @@ void TowerNode::load_near() {
 void TowerNode::alone(bool yes) {
   if (yes == pact_.alone() || !save("alone", {uint8_t(yes)})) return;
   pact_.alone(yes);
+  shout_at_ = seconds_;
   if (yes) visiting_ = false;
   pact_tick();
 }
@@ -283,6 +397,18 @@ void TowerNode::send_near(Links::iterator to) {
     send_inside(to, w.out);
     // On its own, because older radios expect nothing after the date.
     send_inside(to, {uint8_t(Inside::pact), uint8_t(PactStep::near_size), n.size.networks, n.size.towers, n.size.people});
+  }
+  for (const Spot& s : spots_) {
+    Writer w;
+    w.u8(uint8_t(Inside::pact));
+    w.u8(uint8_t(PactStep::spot));
+    w.arr(s.key);
+    w.arr(s.network);
+    w.text(s.name);
+    w.u32(uint32_t(s.lat));
+    w.u32(uint32_t(s.lon));
+    w.u32(s.at);
+    send_inside(to, w.out);
   }
 }
 
@@ -423,6 +549,7 @@ void RadioNode::set_owner(const PublicKey& o) {
     radio_.credential.reset();
     people_.clear();
     near_.clear();
+    spots_.clear();
     storage_.put("pact", {});
   }
   owner_ = o;
@@ -592,6 +719,18 @@ void RadioNode::on_pact(Reader& r) {
     s.towers = r.u8();
     s.people = r.u8();
     if (r.done() && !near_.empty() && pact_.home(link_->session().peer.pass)) near_.back().size = s;
+  } else if (step == PactStep::spot) {
+    TowerNode::Spot s;
+    s.key = r.arr<32>();
+    s.network = r.arr<16>();
+    s.name = r.text(Pass::max_name);
+    s.lat = int32_t(r.u32());
+    s.lon = int32_t(r.u32());
+    s.at = r.u32();
+    if (!r.done() || !pact_.home(link_->session().peer.pass)) return;
+    spots_.erase(std::remove_if(spots_.begin(), spots_.end(), [&](const TowerNode::Spot& x) { return x.key == s.key || x.at + TowerNode::spot_lasts < now(); }), spots_.end());
+    if (spots_.size() >= TowerNode::max_spots) spots_.erase(spots_.begin());
+    spots_.push_back(s);
   } else if (step == PactStep::waiting) {
     AccessRequest q;
     q.key = r.arr<32>();
@@ -798,6 +937,7 @@ void RadioNode::show_networks() {
   line("me|" + hex_of(own) + "|" + field(net_name_) + "|" + (issuer_ ? "1" : "0") + "|" + std::to_string(pact_.networks().size()) + "|" + std::to_string(int(level())) + "|" + std::to_string(now()) + "|" + (pact_.needs_vote() ? "1" : "0"));
   for (const auto& n : pact_.networks()) if (n.first != own) line("with|" + hex_of(n.first) + "|" + field(network_name(n.first)) + "|" + (pact_.agreement(n.second) ? "1" : "0"));
   for (const auto& n : near_) line("near|" + hex_of(network_id(n.owner)) + "|" + field(n.tower) + "|" + std::to_string(n.seen) + "|" + (pact_.knows(network_id(n.owner)) ? "1" : "0") + "|" + size_words(n.size.networks, n.size.towers, n.size.people));
+  for (const auto& s : spots_) line("spot|" + hex_of(s.network) + "|" + field(s.name) + "|" + to_hex(s.key.data(), s.key.size()) + "|" + std::to_string(s.lat) + "|" + std::to_string(s.lon) + "|" + std::to_string(s.at));
   if (signer())
     for (const auto& a : pact_.asks()) {
       const bool out = a.asker == *owner_;
@@ -805,7 +945,7 @@ void RadioNode::show_networks() {
       line("ask|" + hex_of(other) + "|" + field(out ? "" : a.asker_name) + "|" + (out ? "out" : "in") + "|" + std::to_string(a.at));
     }
   for (const auto& a : asking_) line("wait|" + request_code(a.request.key) + "|" + field(a.request.name) + "|" + field(a.request.note));
-  for (const auto& t : pact_.towers()) line("tower|" + hex_of(t.second.pass.id()) + "|" + field(t.second.pass.name) + "|" + hex_of(t.second.pass.network) + "|" + (pact_.barred(t.first) ? "1" : "0"));
+  for (const auto& t : pact_.towers()) line("tower|" + hex_of(t.second.pass.id()) + "|" + field(t.second.pass.name) + "|" + hex_of(t.second.pass.network) + "|" + (pact_.barred(t.first) ? "1" : "0") + "|" + to_hex(t.second.pass.key.data(), t.second.pass.key.size()));
   for (const auto& p : people_) line("person|" + hex_of(p.first) + "|" + field(p.second.pass.name) + "|" + hex_of(p.second.pass.network) + "|" + request_code(p.second.pass.key));
   for (const auto& x : pact_.cases()) {
     const auto& c = x.second;

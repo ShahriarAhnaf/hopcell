@@ -438,7 +438,7 @@ static void hostile_member() {
   std::vector<Bytes> back;
   RadioJoin j(r);
   auto put = [&](Packet type, const Bytes& body) { Bytes b{uint8_t(type)}; b.insert(b.end(), body.begin(), body.end()); w.tower->receive("eve", b); };
-  auto take = [&] { Bytes b; for (auto& i : w.air.queue) if (i.to == "eve") b = Bytes(i.data.begin() + 1, i.data.end()); w.air.queue.clear(); return b; };
+  auto take = [&] { Bytes b; for (auto& i : w.air.queue) if (i.to == "eve") { b = Bytes(i.data.begin() + 1, i.data.end()); break; } w.air.queue.clear(); return b; };
   put(Packet::hello, j.hello());
   Bytes proof;
   CHECK(j.on_reply(take(), w.time(), proof) == Result::ok);

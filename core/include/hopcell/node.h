@@ -117,7 +117,7 @@ class Node {
   // Passing papers on. Each side tells which it has, and the other sends what is missing.
   static constexpr uint32_t papers_every = 60, papers_again = 5;
   static constexpr size_t papers_at_once = 12;
-  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3, waiting = 4, allow = 5, decline = 6, near_size = 7 };
+  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3, waiting = 4, allow = 5, decline = 6, near_size = 7, spot = 8 };
   bool start_pact();
   std::map<Pact::Name, Bytes> papers_for(const Id& network) const;
   std::vector<Bytes> paper_lists(const Id& network) const;
@@ -200,6 +200,16 @@ class TowerNode : public Node {
   struct Size { uint8_t networks = 0, towers = 0, people = 0; };  // 0: it didn't say. 255: that many or more
   struct Near { PublicKey owner{}; Id tower{}; std::string name; Time seen = 0; Pact::Name given{}; Size size; };
   static constexpr size_t max_near = 16;
+  // A tower of another network that this one hears, and where it is. 0, 0: its owner didn't say.
+  struct Spot { PublicKey key{}; Id network{}; std::string name; int32_t lat = 0, lon = 0; Time at = 0; };
+  static constexpr size_t max_spots = 24;
+  static constexpr Time spot_lasts = 7 * 86400;
+  // What this tower tells everyone in HaLow reach. The firmware gives it with the answer to each
+  // scan, and hands over what a scan finds. Empty: nothing to tell.
+  const Bytes& shout() const { return shout_; }
+  void heard(const Bytes& advert);
+  const std::vector<Spot>& spots() const { return spots_; }
+  bool put_at(int32_t lat, int32_t lon);       // 0, 0: nowhere
   static constexpr uint32_t visit_lasts = 20;
   bool may_visit() const;                      // false in an emergency, on a low battery, or before setup
   void visit(const Peer& everyone);
@@ -289,6 +299,11 @@ class TowerNode : public Node {
   void save_near();
   void load_near();
   void send_near(Links::iterator to);
+  Near& met(const PublicKey& owner, const Pass& tower);
+  void announce();                             // over HaLow at any time, over LoRa once a day at most
+  Bytes make_shout() const;
+  void send_own_card(Links::iterator to);
+  void save_spots();
   void send_requests(Links::iterator to);
   void spread_paper(const Bytes& paper, const Peer& except);
   void on_pact(const Peer& from, Reader& r);
@@ -360,6 +375,11 @@ class TowerNode : public Node {
   size_t next_notice_ = 0;
 
   std::vector<Near> near_;
+  std::vector<Spot> spots_;
+  Bytes shout_, mesh_shout_;
+  int32_t lat_ = 0, lon_ = 0;
+  uint32_t shout_at_ = 0, air_next_ = 0;
+  Time aired_ = 0;                            // when it last went over LoRa
   std::deque<Pact::Name> warned_;             // so a restart doesn't warn about the same bans again
   bool visiting_ = false, follows_ = true, out_ = false;
   uint32_t visit_since_ = 0, meet_minute_ = 0, pact_changes_ = 0;
@@ -466,6 +486,7 @@ class RadioNode : public Node {
   struct NearNetwork { PublicKey owner{}; std::string tower; Time seen = 0; TowerNode::Size size; };
   bool is_owner() const { return issuer_.has_value(); }  // it holds the key of its network
   const std::vector<NearNetwork>& near() const { return near_; }
+  const std::vector<TowerNode::Spot>& spots() const { return spots_; }
   std::function<void(const BoardNote&)> on_note;
   std::function<void(BoardAnswer)> on_board;  // after the last note
 
@@ -532,6 +553,7 @@ class RadioNode : public Node {
   uint32_t merged_at_ = 0;
   uint32_t pact_changes_ = 0;
   std::vector<NearNetwork> near_;
+  std::vector<TowerNode::Spot> spots_;
   struct Asking { AccessRequest request; uint32_t seen; };
   std::vector<Asking> asking_;               // for access, on the tower this radio is on
   void answer_request(bool yes, std::string rest);

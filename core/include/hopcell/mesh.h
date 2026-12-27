@@ -11,6 +11,7 @@ struct MeshContact {
   static constexpr uint8_t no_path = 0xFF;
   PublicKey key{};
   std::string name;
+  static constexpr uint8_t halow = 0x80;  // in the flags: a HopCell tower, not a repeater that can be set or traced
   uint8_t type = 1, flags = 0;    // 1 person, 2 repeater, 3 room, 4 sensor
   uint8_t path_len = no_path;
   Bytes path;
@@ -42,6 +43,8 @@ class Mesh {
   bool send_channel(size_t index, const std::string& name, const std::string& text, uint32_t stamp);
   void advert_now(const std::string& name) { send_(advert(name, true)); }  // so others know this radio
   Bytes advert(const std::string& name, bool flood, int32_t lat = 0, int32_t lon = 0) const;
+  // A HopCell tower's. Repeaters pass it on, and MeshCore apps show it as a repeater.
+  static Bytes tower_advert(const SigningKey& key, const std::string& name, Time at, int32_t lat, int32_t lon);
 
   // Questions for the app's tools. Each gives how it went out, for working out how long to wait.
   struct Asked { uint32_t tag = 0; bool flood = false; size_t size = 0, hops = 0; };
@@ -72,6 +75,7 @@ class Mesh {
  private:
   struct Packet { uint8_t type = 0; bool flood = false; uint8_t path_len = 0; Bytes path, body; };
   static std::optional<Packet> parse(const Bytes& b);
+  static Bytes signed_advert(const SigningKey& key, Time at, const Bytes& app, bool flood);
   static Bytes build(uint8_t type, bool flood, uint8_t path_len, const Bytes& path, const Bytes& body);
   std::optional<Arr<32>> secret_with(const PublicKey& other) const;
   void route(const MeshContact& c, uint8_t type, const Bytes& body);

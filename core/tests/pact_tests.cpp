@@ -2,6 +2,8 @@
 // made only with the commands that the app uses.
 #include <random>
 #include "pretend.h"
+#include "hopcell/advert.h"
+#include "hopcell/mesh.h"
 #include "hopcell/scout.h"
 
 struct Owners {
@@ -1121,12 +1123,147 @@ static void strangers() {
   CHECK(!n.all["Anatower"].tower->may_visit());
 }
 
+// A tower tells everyone in reach that it is there, and where, without anybody connecting to it.
+static void adverts() {
+  Net n;
+  n.owner("Ana");
+  n.owner("Bob");
+  n.person("Ana", "Cat");
+  n.air.run(20);
+  TowerNode& a = *n.all["Anatower"].tower;
+  TowerNode& b = *n.all["Bobtower"].tower;
+  CHECK(n.say("Bobtower", "place") == "place|off");
+  for (const char* wrong : {"place 91 0", "place 49", "place x y", "place 0 0", "place 49 -123 7", "place nan 5"}) CHECK(n.say("Bobtower", wrong, "Use: ") != "");
+  CHECK(n.say("Bobtower", "place 49.25 -123.5") == "place|49.250000|-123.500000");
+  n.air.run(3);
+  const Bytes shout = b.shout();
+  CHECK(!shout.empty());
+
+  // Through the elements of a WiFi answer, among those of others.
+  const auto parts = to_elements(shout);
+  CHECK(!parts.empty() && parts.size() <= advert_parts);
+  Bytes all{0, 2, 1, 1, 221, 3, 1, 2, 3};
+  for (const Bytes& p : parts) { CHECK(p.size() <= 255); all.push_back(221); all.push_back(uint8_t(p.size())); all.insert(all.end(), p.begin(), p.end()); }
+  CHECK(from_elements(all.data(), all.size()) == shout);
+  for (size_t i = 0; i < all.size(); i++) CHECK(from_elements(all.data(), i) != shout);
+  CHECK(from_elements(nullptr, 0).empty() && to_elements(Bytes(600)).empty());
+  for (int i = 0; i < 2000; i++) { Bytes junk(size_t(i % 300)); random_bytes(junk.data(), junk.size()); from_elements(junk.data(), junk.size()); a.heard(junk); }
+  // The longest one: a key that an admin signed.
+  {
+    Issuer admin{SigningKey::generate(), *n.all["Bob"].radio->owner(), {}};
+    Pass boss;
+    boss.name = std::string(24, 'x');
+    TowerAdvert big;
+    big.card.pass.name = boss.name;
+    big.card.issuer = boss;
+    CHECK(to_elements(big.encode(admin.key)).size() == 2);
+  }
+
+  // Changed on the way: it counts for nothing.
+  for (size_t i = 0; i < shout.size(); i += 7) { Bytes x = shout; x[i] ^= 1; a.heard(x); }
+  CHECK(a.spots().empty() && a.near().empty());
+  // Nobody connects or visits, and the owner sees it, with its place.
+  const size_t news = n.all["Anatower"].news.size();
+  a.heard(shout);
+  n.air.run(3);
+  CHECK(a.spots().size() == 1 && a.near().size() == 1 && n.all["Anatower"].news.size() == news + 1);
+  const std::string key = to_hex(b.key().data(), 32);
+  CHECK(n.shows("Ana", "net|spot|" + n.network("Bob") + "|Bobtower|" + key + "|49250000|-123500000|"));
+  CHECK(n.shows("Ana", "net|near|" + n.network("Bob") + "|Bobtower|"));
+  CHECK(!n.shows("Cat", "net|spot|"));                       // only for those who can ask
+  CHECK(n.say("Ana", "net ask " + n.network("Bob"), "Asked") != "");
+  n.air.run(2);
+  CHECK(a.wants_to_meet(network_id(*n.all["Bob"].radio->owner())) == 2);
+  // An old one can't bring back an old place, and the same one is not news again.
+  n.air.run(10);
+  n.say("Bobtower", "place 50 -120");
+  n.air.run(3);
+  a.heard(b.shout());
+  a.heard(shout);
+  CHECK(a.spots().size() == 1 && a.spots()[0].lat == 50000000 && n.all["Anatower"].news.size() == news + 1);
+  // A visit tells the place too, both ways.
+  n.say("Anatower", "place 48 -121");
+  n.meet("Anatower", "Bobtower");
+  CHECK(b.spots().size() == 1 && b.spots()[0].lat == 48000000);
+  // Its own, and its own network's, are no strangers.
+  a.heard(a.shout());
+  CHECK(a.spots().size() == 1);
+  // Two days old: too late. A week unseen: forgotten.
+  const Bytes old = b.shout();
+  n.air.seconds += 3 * 86400;
+  n.air.run(100);
+  CHECK(!TowerAdvert::read(old, n.time()));
+  // A tower that was taken out says nothing, and doesn't listen.
+  n.say("Bobtower", "alone on");
+  n.air.run(3);
+  CHECK(b.shout().empty());
+  n.say("Bobtower", "alone off");
+  n.air.run(3);
+  CHECK(!b.shout().empty());
+  // It is all still there after a restart.
+  n.boot("Anatower", true);
+  CHECK(n.say("Anatower", "place") == "place|48.000000|-121.000000" && n.all["Anatower"].tower->spots().size() == 1);
+}
+
+// Over LoRa once a day at most, however often it restarts or moves.
+static void adverts_over_lora() {
+  Net n;
+  n.owner("Ana");
+  n.person("Ana", "Cat");
+  std::vector<std::pair<uint32_t, Bytes>> aired;
+  const auto listen = [&] { n.all["Anatower"].tower->on_mesh_out = [&](const Bytes& p) { aired.push_back({n.air.seconds, p}); }; };
+  std::vector<Bytes> given;
+  n.all["Cat"].radio->on_mesh = [&](const Bytes& p) { given.push_back(p); };
+  listen();
+  n.air.run(700);
+  CHECK(aired.empty());                                      // it has no place yet, so it waits a day
+  n.say("Anatower", "place 49.25 -123.5");
+  n.air.run(5);
+  CHECK(aired.size() == 1 && !given.empty());
+  for (int i = 0; i < 20; i++) {
+    n.say("Anatower", "place 49." + std::to_string(30 + i) + " -123.5");
+    if (i % 5 == 4) { n.boot("Anatower", true); listen(); n.air.run(1); n.say("Anatower", "time " + std::to_string(n.time())); }
+    n.air.run(700);
+  }
+  CHECK(aired.size() == 1);
+  n.days(6);
+  CHECK(aired.size() >= 5 && aired.size() <= 7);
+  for (size_t i = 1; i < aired.size(); i++) CHECK(aired[i].first - aired[i - 1].first >= 86400);
+  // A clock that is put forward doesn't make it more often.
+  const size_t so_far = aired.size();
+  n.air.run(5);
+  n.say("Anatower", "time " + std::to_string(n.time() + 5 * 86400));
+  n.air.run(1000);
+  CHECK(aired.size() <= so_far + 1 && aired.back().first - aired[aired.size() - 2].first >= 86400);
+  n.say("Anatower", "time " + std::to_string(n.time()));
+  // What it says, as a radio with LoRa hears it.
+  Flash f;
+  const SigningKey me = SigningKey::generate();
+  Mesh m(f, me, [](const Bytes&) {}, [&] { return n.time(); });
+  m.load();
+  m.receive(aired.back().second);
+  CHECK(m.contacts().size() == 1);
+  const MeshContact& c = m.contacts()[0];
+  CHECK(c.key == n.node("Anatower").key() && c.name == "Anatower" && c.type == 2 && (c.flags & MeshContact::halow) && c.lat == 49490000 && c.lon == -123500000);
+  const auto s = Mesh::sender_of(aired.back().second);
+  CHECK(s && s->name == "Anatower" && s->tower);
+  // Not on a low battery, and not when it was taken out.
+  const size_t before = aired.size();
+  n.say("Anatower", "battery 40");
+  n.days(3);
+  CHECK(aired.size() == before);
+  n.say("Anatower", "battery 90");
+  n.say("Anatower", "alone on");
+  n.days(3);
+  CHECK(aired.size() == before);
+}
+
 int main(int argc, char** argv) {
   if (!crypto_init()) return 1;
   const std::pair<const char*, void (*)()> tests[] = {
       {"both owners must agree", both_must_agree}, {"joined through others", through_others}, {"counting votes", counting}, {"voting", voting},
       {"votes and cheats", votes_and_cheats}, {"every admin votes", every_admin_votes}, {"merging", merging}, {"groups join", groups_join}, {"from firmware 7", from_firmware_7}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
-      {"the owner's key", owner_key}, {"strangers", strangers}, {"letting people in", letting_people_in}, {"scouting", scouting}, {"junk", junk}};
+      {"the owner's key", owner_key}, {"strangers", strangers}, {"letting people in", letting_people_in}, {"scouting", scouting}, {"junk", junk}, {"adverts over HaLow", adverts}, {"adverts over LoRa", adverts_over_lora}};
   for (const auto& t : tests) {
     if (argc > 1 && std::string(t.first).find(argv[1]) == std::string::npos) continue;
     const int before = failures;

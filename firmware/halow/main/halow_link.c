@@ -115,7 +115,7 @@ static void scan_result(const struct mmwlan_scan_result* r, void* arg) {
   (void)arg;
   const bool ours = r->ssid_len == sizeof(ssid) - 1 && !memcmp(r->ssid, ssid, r->ssid_len);
   if (!ours && !scan_all) return;
-  const struct halow_network n = {r->bssid, r->rssi, r->noise_dbm, r->channel_freq_hz / 1000, r->op_bw_mhz ? r->op_bw_mhz : r->bw_mhz, ours};
+  const struct halow_network n = {r->bssid, r->rssi, r->noise_dbm, r->channel_freq_hz / 1000, r->op_bw_mhz ? r->op_bw_mhz : r->bw_mhz, ours, r->ies, r->ies_len};
   on_found(&n);
 }
 static void scan_complete(enum mmwlan_scan_state state, void* arg) {
@@ -158,6 +158,24 @@ int halow_rssi(void) {
   return r < -127 || r > 0 ? 0 : (int)r;
 }
 
+// Only with the answer to a scan. In every beacon it would fill a tenth of the slowest channel.
+static uint8_t shout[2][255], shout_sizes[2];
+static void apply_shout(void) {
+  mmwlan_clear_vendor_ies(MMWLAN_VENDOR_IE_MGMT_ALL);
+  for (int i = 0; i < 2; i++) {
+    if (!shout_sizes[i]) continue;
+    const struct mmwlan_vendor_ie e = {.data = shout[i], .data_len = shout_sizes[i], .mgmt_type_mask = MMWLAN_VENDOR_IE_MGMT_PROBE_RESP};
+    ok(mmwlan_add_vendor_ie(&e), "Announcing this tower");
+  }
+}
+void halow_shout(const uint8_t* const* parts, const uint8_t* sizes, size_t count) {
+  for (size_t i = 0; i < 2; i++) {
+    shout_sizes[i] = i < count ? sizes[i] : 0;
+    if (shout_sizes[i]) memcpy(shout[i], parts[i], sizes[i]);
+  }
+  if (running && is_tower) apply_shout();
+}
+
 bool halow_start(const struct halow_settings* s) {
   if (running) return true;
   if (halow_scanning() || !prepare(s)) return false;
@@ -174,6 +192,7 @@ bool halow_start(const struct halow_settings* s) {
     ap.s1g_chan_num = s->tower_channel;
     ap.max_stas = MMWLAN_AP_MAX_STAS_LIMIT;
     if (!ok(mmwlan_ap_enable(&ap), "Tower") || !ok(mmwlan_get_vif_mac_addr(MMWLAN_VIF_AP, ap_mac), "Address")) return false;
+    apply_shout();
     // Both towers must be on the same channel. If the other one is missing, this one still works.
     if (has_uplink && !join(s->uplink)) has_uplink = false;
 #else
