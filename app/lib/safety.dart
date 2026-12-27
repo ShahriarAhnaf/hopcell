@@ -96,6 +96,8 @@ class SosFollow extends ChangeNotifier {
     final ids = to;
     var all = true;
     for (final id in ids) {
+      // A channel that was left, or a contact that was removed, can't be told any more. It must not keep the SOS on.
+      if (_radio.isOn && _radio.contact(id) == null && !_radio.channels.any((c) => c.id == id)) continue;
       if (!await _write(id, sosOver)) all = false;
     }
     if (all) _end();
@@ -163,11 +165,16 @@ class CheckIns extends ChangeNotifier {
   void start() => _clock ??= Timer.periodic(const Duration(seconds: 30), (_) => look(DateTime.now()));
 
   /// Everyone who still has to, me too.
-  List<CheckIn> open() {
+  /// [only]: one conversation.
+  List<CheckIn> open({String? only, DateTime? at}) {
     final out = <CheckIn>[];
+    // By time, not by number: in a busy channel hundreds of messages can come after it. It counts for at most
+    // 24 hours and another 24 after that, and a message can be two days old when it arrives.
+    final since = (at ?? DateTime.now()).subtract(const Duration(hours: 96));
     for (final e in _radio.saved.conversations.entries) {
+      if (only != null && e.key != only) continue;
       final done = <String>{};
-      for (final m in e.value.messages.reversed.take(300)) {
+      for (final m in e.value.messages.reversed.takeWhile((m) => m.at.isAfter(since))) {
         final who = m.mine ? '' : m.who;
         if (m.command || done.contains('${m.mine}$who')) continue;
         final time = readCheckIn(m.text);
@@ -178,11 +185,11 @@ class CheckIns extends ChangeNotifier {
     return out;
   }
 
-  CheckIn? mine(String id) => open().where((c) => c.id == id && c.said.mine && c.said.state != Sent.failed && DateTime.now().difference(c.by) < const Duration(hours: 24)).firstOrNull;
+  CheckIn? mine(String id) => open(only: id).where((c) => c.said.mine && c.said.state != Sent.failed && DateTime.now().difference(c.by) < const Duration(hours: 24)).firstOrNull;
 
   void look(DateTime now) {
     final told = [for (final x in _radio.saved.app['checkIns'] as List? ?? const []) '$x'], before = told.length;
-    for (final c in open()) {
+    for (final c in open(at: now)) {
       if (c.said.mine && c.said.state == Sent.failed) continue;
       if (now.difference(c.by) > const Duration(hours: 24)) continue; // the app was off all day
       final key = '${c.id} ${c.said.stamp} ${c.said.who}';

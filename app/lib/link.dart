@@ -114,6 +114,14 @@ class Recording {
   bool get unseen => complete && !mine && !seen && state != 3;
 }
 
+/// A typed line that the radio hasn't finished answering.
+class _Typed {
+  final bool secret; // the answer holds a key
+  final said = <String>[];
+  final done = Completer<void>();
+  _Typed({this.secret = false});
+}
+
 /// Everything a HopCell radio can do beyond MeshCore's protocol. It only talks to
 /// radios that say they are HopCell, so MeshCore radios never notice it.
 class HopCellLink extends ChangeNotifier {
@@ -161,6 +169,8 @@ class HopCellLink extends ChangeNotifier {
       voiceMost = 30;
       fileMost = maxFile;
       people.clear();
+      _typed.clear();
+      _part.clear();
       _file = null;
       updateProgress = null;
       sendingFile = null;
@@ -190,20 +200,36 @@ class HopCellLink extends ChangeNotifier {
     return (await answer).$2;
   }
 
-  /// Setup lines are longer than one Bluetooth message.
-  Future<void> _line(String line) async {
-    var b = utf8.encode(line);
-    while (b.length > 160) {
-      await _send([0xCB, ...b.sublist(0, 160)]);
-      b = b.sublist(160);
-    }
-    await _send([0xC1, ...b]);
+  /// The lines the radio is still busy with, oldest first. It does them one by one, and says after each that it
+  /// is done (0xDF). So whatever it says belongs to the first one here, also if two pages ask at the same time.
+  final _typed = <_Typed>[];
+  int _heardLines = 0; // to see whether it is still talking
+  Future<void> _typing = Future.value();
+
+  /// Setup lines are longer than one Bluetooth message. Their parts must not mix with those of another line.
+  Future<void> _line(String line, _Typed t) {
+    final sent = _typing.then((_) async {
+      var b = utf8.encode(line);
+      while (b.length > 160) {
+        await _send([0xCB, ...b.sublist(0, 160)]);
+        b = b.sublist(160);
+      }
+      _typed.add(t);
+      try {
+        await _send([0xC1, ...b]);
+      } catch (_) {
+        _typed.remove(t);
+        rethrow;
+      }
+    });
+    _typing = sent.catchError((Object _) {});
+    return sent;
   }
 
   Future<void> command(String line) async {
     if (!isHopCell) return;
     try {
-      await _line(line);
+      await _line(line, _Typed());
     } catch (e) {
       event('Command not sent: ${e.runtimeType}');
     }
@@ -213,21 +239,18 @@ class HopCellLink extends ChangeNotifier {
   /// The answer to a [secret] one holds a key: it doesn't stay in the command line's list.
   Future<List<String>> ask(String line, {bool secret = false}) async {
     if (!isHopCell) return [];
-    final hidden = secret ? _hidden = <String>[] : null;
-    final before = _lineCount;
-    final answer = _done.stream.firstWhere((d) => d.$1 == 0xC1).timeout(const Duration(seconds: 8), onTimeout: () => (0xC1, false));
-    try {
-      await _line(line);
-      await answer;
-    } finally {
-      if (secret) _hidden = null;
+    final t = _Typed(secret: secret);
+    await _line(line, t);
+    // A network with many people is a long answer: wait for as long as something still comes.
+    for (var had = -1; !t.done.isCompleted && had != _heardLines;) {
+      had = _heardLines;
+      await t.done.future.timeout(const Duration(seconds: 8), onTimeout: () {});
     }
-    if (hidden != null) return hidden;
-    return lines.sublist(max(0, lines.length - (_lineCount - before)));
+    // Silence: what was asked before this one gets no answer either.
+    final at = _typed.indexOf(t);
+    if (at >= 0) _typed.removeRange(0, at + 1);
+    return t.said;
   }
-
-  int _lineCount = 0;
-  List<String>? _hidden;
 
   /// What the joined networks agreed on (networks.dart).
   int voiceMost = 30, fileMost = maxFile;
@@ -287,12 +310,18 @@ class HopCellLink extends ChangeNotifier {
           _part.add(f.sublist(1));
           final said = utf8.decode(_part.takeBytes(), allowMalformed: true);
           if (said.startsWith('news|')) return onNews?.call(said.substring(5));
-          if (_hidden != null) return _hidden!.add(said);
+          _heardLines++;
+          final asked = _typed.firstOrNull;
+          asked?.said.add(said);
+          if (asked != null && asked.secret) return;
           lines.add(said);
-          _lineCount++;
           if (lines.length > 400) lines.removeAt(0);
           notifyListeners();
         case 0xDF:
+          if (f.length > 2 && f[1] == 0xC1 && _typed.isNotEmpty) {
+            _heardLines++;
+            _typed.removeAt(0).done.complete();
+          }
           if (f.length > 2) _done.add((f[1], f[2] != 0));
         case 0xD2:
           _recordingStart(f);
@@ -410,7 +439,9 @@ class HopCellLink extends ChangeNotifier {
         hops: _hopsOf(id),
       ),
     );
-    if (recordings.length > 200) recordings.removeAt(0);
+    // Only the ones that never came completely: the others stay until the person erases them.
+    final half = recordings.where((r) => !r.complete).toList();
+    if (half.length > 20) recordings.remove(half.first);
   }
 
   void _recordingPart(Uint8List f) {
@@ -716,7 +747,7 @@ class HopCellLink extends ChangeNotifier {
           recordings.add(Recording(
             id: h['id'] as String, idBytes: unhex(h['id'] as String), from: unhex(h['from'] as String), place: h['place'] as int,
             seconds: h['seconds'] as int, emergency: h['emergency'] as bool, mine: h['mine'] as bool,
-            sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), sound: sound, have: sound.length, state: h['state'] as int, seen: h['seen'] == true,
+            sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), sound: sound, have: sound.length, state: h['state'] as int, seen: h['seen'] == true, hops: h['hops'] as int?,
           ));
         } catch (e) {
           event('A saved recording is damaged');
@@ -791,6 +822,7 @@ class HopCellLink extends ChangeNotifier {
   }
 
   void stopUpdate() {
+    if (_file != null) unawaited(radio.hurry(false));
     _file = null;
     updateProgress = null;
     notifyListeners();

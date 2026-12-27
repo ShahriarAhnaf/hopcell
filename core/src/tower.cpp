@@ -425,6 +425,9 @@ bool TowerNode::take_notice(const Notice& n, Result& result) {
     return true;
   }
   result = tower_->notices.apply(n, now());
+  // This tower's clock may be behind, after a power cut. The others repeat every ban, so it must count as new
+  // when it comes again, or it would be missed until the next restart.
+  if (result == Result::not_yet_valid || result == Result::no_clock) { recent_notices_.pop_back(); return true; }
   // A full store may still have taken half of a ban, so save and act on it either way.
   if (result != Result::ok && result != Result::store_full) return true;
   newest_notice_ = std::max(newest_notice_, n.issued);

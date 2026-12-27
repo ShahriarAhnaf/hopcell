@@ -1149,6 +1149,21 @@ static void held_texts_survive_a_power_cut() {
   CHECK(t.w.tower->connected() == 2);
 }
 
+// Other towers repeat a ban every few seconds. One that comes while this tower's clock is still behind must count
+// as soon as the clock is right.
+static void a_ban_waits_for_the_clock() {
+  World w;
+  w.joined();
+  CHECK(w.tower->connected() == 1);
+  const auto n = make_notice(w.owner, Action::ban, permanent_id(w.radio->key()), w.tag(), "test", 1, w.time() + 5000);
+  const std::string line = "notice " + to_hex(n->encode());
+  w.tower->command(line);
+  CHECK(w.tower->connected() == 1 && w.tower_says.has("not valid yet"));
+  w.tower->command("time " + std::to_string(w.time() + 5000));
+  w.tower->command(line);
+  CHECK(w.tower->connected() == 0);
+}
+
 static void one_person_cant_fill_the_tower() {
   Town t({"Ana", "Ben", "Eve"});
   t.w.tower->set_memory(60 * 1024);
@@ -1342,6 +1357,7 @@ int main(int argc, char** argv) {
       {"an emergency crosses towers", emergency_crosses_towers},
       {"battery steps", battery_steps},
       {"held texts survive a power cut", held_texts_survive_a_power_cut},
+      {"a ban waits for the clock", a_ban_waits_for_the_clock},
       {"one person can't fill the tower", one_person_cant_fill_the_tower},
       {"updates spread", updates_spread},
       {"MeshCore packets pass through unchanged", mesh_packets_pass_through},

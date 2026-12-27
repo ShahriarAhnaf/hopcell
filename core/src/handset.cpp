@@ -75,11 +75,22 @@ void DeviceSettings::load_settings() {
   if (pin_code < 100000 || pin_code > 999999) {
     uint32_t r = 0;
     random_bytes(reinterpret_cast<uint8_t*>(&r), 4);
-    pin_code = 100000 + r % 900000;
-    Bytes b;
-    le32(b, pin_code);
-    settings_storage_.put("pin", b);
+    save_pin(100000 + r % 900000);
   }
+}
+
+void DeviceSettings::save_pin(uint32_t code) {
+  pin_code = code;
+  Bytes b;
+  le32(b, code);
+  settings_storage_.put("pin", b);
+}
+
+void DeviceSettings::guessed(uint32_t new_code) {
+  save_pin(new_code);
+  const std::string said = "Somebody tried 3 wrong Bluetooth pairing codes, so it has a new code. Phones that were paired still work.";
+  settings_print_(said);  // without the code: on a tower, anybody's phone may read this
+  box.tell_owners(said);
 }
 
 bool DeviceSettings::settings_command(const std::string& word, std::string rest) {
@@ -114,10 +125,7 @@ bool DeviceSettings::settings_command(const std::string& word, std::string rest)
   } else if (word == "pin") {
     const auto p = number(rest);
     if (p && *p >= 100000 && *p <= 999999) {
-      pin_code = *p;
-      Bytes b;
-      le32(b, pin_code);
-      settings_storage_.put("pin", b);
+      save_pin(*p);
       settings_print_("Saved. Restart to use it.");
     } else {
       // Typed in the app this would be pointless; over USB it is how people find it.
@@ -649,7 +657,13 @@ void Handset::remember_admin(const Credential& c) {
   if (old == admins_.end() ? !admin : admin && old->encode() == c.encode()) return;
   if (old != admins_.end()) admins_.erase(old);
   if (admin) {
-    if (admins_.size() >= max_admins) admins_.erase(admins_.begin());
+    if (admins_.size() >= max_admins) {
+      // Only somebody who is no longer on the list of people makes room. If each new admin did, a network with
+      // more of them would write to the flash all day and wear it out.
+      const auto gone = std::find_if(admins_.begin(), admins_.end(), [&](const Credential& x) { return !node_.people().count(x.pass.id()); });
+      if (gone == admins_.end()) return;
+      admins_.erase(gone);
+    }
     admins_.push_back(c);
   }
   Writer w;

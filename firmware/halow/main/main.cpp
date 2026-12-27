@@ -260,7 +260,7 @@ extern "C" void app_main() {
     radio->allow_files(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0);
   }
 
-  if (!heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) node->set_pact_room(40 * 1024);  // about 300 votes in all, not 3,000
+  if (!heap_caps_get_total_size(MALLOC_CAP_SPIRAM)) node->set_pact_room(40 * 1024);  // a tenth of what it is with extra memory
 
   inbox = xQueueCreate(48, sizeof(Event*));
   ESP_ERROR_CHECK(inbox ? ESP_OK : ESP_ERR_NO_MEM);
@@ -538,6 +538,7 @@ extern "C" void app_main() {
     }
     while (!to_phone.empty() && bluetooth_send(to_phone.front().data(), to_phone.front().size())) to_phone.pop_front();
     board_poll();
+    if (const uint32_t c = bluetooth_new_code()) settings->guessed(c);
     const uint32_t ms = uint32_t(esp_timer_get_time() / 1000);
     settings->box.poll(ms);
     node->poll(ms);

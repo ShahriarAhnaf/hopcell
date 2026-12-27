@@ -112,7 +112,13 @@ static Connection connections[Box::max_ports];
 
 void board_port(int pin, size_t i, Use use, bool low) {
   Connection& c = connections[i];
-  if (c.pin != GPIO_NUM_NC) gpio_reset_pin(c.pin);
+  // Not gpio_reset_pin: it pulls the pin up a little, and that is enough to switch some relay boards on.
+  gpio_config_t g = {};
+  if (c.pin != GPIO_NUM_NC) {
+    g.pin_bit_mask = 1ull << c.pin;
+    g.mode = GPIO_MODE_INPUT;
+    ESP_ERROR_CHECK_WITHOUT_ABORT(gpio_config(&g));
+  }
   c = {};
   if (!pin || use == Use::off) return;
   c.pin = gpio_num_t(pin);
@@ -121,9 +127,11 @@ void board_port(int pin, size_t i, Use use, bool low) {
   c.since = now_ms();
   if (use == Use::sensor) { input(c.button, pin); return; }
   // The level comes first, so the relay doesn't click on when the pin becomes an output.
+  // gpio_config also takes pins 39 to 42 away from the debugger, which has them after a start.
   gpio_set_level(c.pin, low);
-  gpio_set_direction(c.pin, GPIO_MODE_OUTPUT);
-  gpio_set_level(c.pin, low);
+  g.pin_bit_mask = 1ull << pin;
+  g.mode = GPIO_MODE_OUTPUT;
+  ESP_ERROR_CHECK_WITHOUT_ABORT(gpio_config(&g));
 }
 void board_relay(size_t i, bool on) {
   const Connection& c = connections[i];

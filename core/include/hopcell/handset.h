@@ -47,6 +47,7 @@ class DeviceSettings {
   void saw_network(const std::string& id, int khz, int width_mhz, int rssi) { if (networks_.size() < 60 || networks_.count(id)) networks_[id] = {khz, width_mhz, rssi}; }
   LoraSettings lora;
   uint32_t pin_code = 0;                               // Bluetooth pairing code
+  void guessed(uint32_t new_code);                     // somebody was guessing the code, so it has a new one
   std::function<void()> on_devices;                    // the pins were changed
   std::function<void(const LoraSettings&)> on_lora;
   std::function<std::string()> lora_board;  // how its own program is
@@ -80,6 +81,7 @@ class DeviceSettings {
 
  private:
   void listen(uint32_t now);
+  void save_pin(uint32_t code);
   struct Network { int khz, width_mhz, rssi; };
   std::map<std::string, Network> networks_;
   bool surveyed_ = false;

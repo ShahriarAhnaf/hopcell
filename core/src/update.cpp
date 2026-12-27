@@ -8,6 +8,10 @@
 
 namespace hopcell {
 
+// Where the version that waits for its owner is saved. Not "held": a tower keeps its messages there, and in
+// firmware 8 the two wrote over each other. Every name in the flash is shared by the whole program.
+static constexpr const char* held_name = "newprogram";
+
 static Bytes signed_part(const Release& r) {
   Writer w;
   w.u8(1);  // format
@@ -55,7 +59,7 @@ void Updater::start(Storage& storage, Programs& programs, uint32_t version, Send
     const auto r = Release::decode(*saved);
     if (r && r->version == version) mine_ = r;  // checked when it arrived
   }
-  if (const auto saved = storage.get("held")) {
+  if (const auto saved = storage.get(held_name)) {
     const auto r = Release::decode(*saved);
     if (r && (r->version > version || r->unsigned_copy()) && programs.hash_written(r->size) == r->hash) held_ = r;
   }
@@ -133,7 +137,7 @@ void Updater::fetch(const Release& r, const Peer& from) {
     source_ = from;  // carry on where the other one stopped
   } else {
     if (!programs_->begin(r.size)) { print_("An update is too big for this board."); bad_until_ = seconds_ + 3600; return; }
-    if (held_) { held_.reset(); storage_->put("held", {}); }  // its place is needed
+    if (held_) { held_.reset(); storage_->put(held_name, {}); }  // its place is needed
     coming_ = r;
     source_ = from;
     got_ = 0;
@@ -187,7 +191,7 @@ void Updater::receive(const PublicKey& owner, const Peer& from, Step step, const
   if (good && asks_owner && (asks_owner() || (coming_->unsigned_copy() && owned && owned()))) {
     held_ = coming_;
     coming_.reset();
-    storage_->put("held", held_->encode());
+    storage_->put(held_name, held_->encode());
     print_("Update " + std::to_string(held_->version) + " is here. It waits for this tower's owner.");
     if (!held_->unsigned_copy()) for (const Peer& p : met_) if (p != source_) send_(p, Step::offer, held_->encode());
     return;
@@ -212,7 +216,7 @@ bool Updater::approve(const std::string& hash) {
   // Read again: it may have waited for weeks.
   const bool good = programs_->hash_written(r.size) == r.hash && install(r);
   held_.reset();
-  storage_->put("held", {});
+  storage_->put(held_name, {});
   if (!good) print_("The update was damaged and was thrown away. It comes again by itself.");
   return good;
 }

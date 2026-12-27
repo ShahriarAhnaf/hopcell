@@ -108,10 +108,10 @@ class Backup {
   }
 
   static bool _right(String k, Object? v) => switch (k) {
-    'alerts' => v is Map && v.values.every((x) => x is bool || x is int || x is String),
-    'quietSos' || 'confirmed' || 'hidden' => v is List || v is Map,
+    'alerts' => v is Map && v.values.every((x) => x is String),
+    'quietSos' || 'confirmed' || 'hidden' => v is List && v.every((x) => x is String),
     'pins' || 'lines' || 'areas' => v is List,
-    'placeMetres' || 'sosMetres' => v is num,
+    'placeMetres' || 'sosMetres' => v is int,
     _ => v is bool,
   };
 

@@ -21,7 +21,8 @@ final _link = HopCellLink.instance;
 final _radio = _link.radio;
 final _nets = Networks.instance;
 
-const netFirmware = 8;
+// Firmware 8 has the same pages, but its votes can be faked, and firmware 9 no longer counts them.
+const netFirmware = 9;
 const halowChannels = {44: '44, 8 MHz wide', 37: '37, 1 MHz wide', 39: '39, 1 MHz wide', 41: '41, 1 MHz wide', 43: '43, 1 MHz wide', 45: '45, 1 MHz wide', 47: '47, 1 MHz wide', 49: '49, 1 MHz wide'};
 
 class NetMember {

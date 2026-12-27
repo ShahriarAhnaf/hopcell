@@ -21,8 +21,8 @@ int order_of(const Bytes& p) {
   switch (Paper(p[0])) {
     case Paper::end: return 0;
     case Paper::join: return 1;
-    case Paper::admins: case Paper::admins_long: return 2;
-    case Paper::proposal: case Paper::proposal_long: return 3;
+    case Paper::admins: return 2;
+    case Paper::proposal: return 3;
     case Paper::vote: return 4;
     case Paper::ask: return 5;
     default: return 6;
@@ -49,11 +49,13 @@ bool Node::start_pact() {
 void Node::save_pact() {
   if (!pact_.unsaved()) return;
   pact_saved_ = seconds_;
+  if (pact_.save(storage_)) return;
+  spare_room();
   if (!pact_.save(storage_)) print_("NOT SAVED: the joined networks. The memory may be full or damaged.");
 }
 
 std::vector<Bytes> Node::paper_packets(const Bytes& paper) {
-  if (paper.size() <= Proposal::max_size) {
+  if (paper.size() <= Pact::one_message) {
     Bytes b{uint8_t(Inside::pact), uint8_t(PactStep::paper)};
     b.insert(b.end(), paper.begin(), paper.end());
     return {b};
@@ -86,12 +88,17 @@ std::optional<Bytes> Node::take_part(Reader& r, const Id& from) {
   const size_t i = r.u8(), count = r.u8();
   const Bytes data = r.rest();
   // Every part but the last is full. More than this device can hold is not worth starting on.
-  if (!r.ok() || count < 2 || i >= count || count * part_size > std::min(Pact::max_paper + part_size, pact_.room()) || data.empty() || data.size() > part_size || (i + 1 < count && data.size() != part_size)) return std::nullopt;
+  const size_t most = std::min(Pact::max_paper + part_size, pact_.room() / 2);
+  if (!r.ok() || count < 2 || i >= count || count * part_size > most || data.empty() || data.size() > part_size || (i + 1 < count && data.size() != part_size)) return std::nullopt;
   auto u = std::find_if(unfinished_.begin(), unfinished_.end(), [&](const Unfinished& x) { return x.from == from && x.name == name && x.parts.size() == count; });
   if (u == unfinished_.end()) {
-    const auto all = pact_.papers(false);
-    if (all.count(name)) return std::nullopt;  // it came another way meanwhile
-    if (unfinished_.size() >= max_unfinished) unfinished_.erase(std::min_element(unfinished_.begin(), unfinished_.end(), [](const Unfinished& a, const Unfinished& b) { return a.seen < b.seen; }));
+    if (pact_.names(false).count(name)) return std::nullopt;  // it came another way meanwhile
+    // Room for it. Whoever has two already loses their own older one first, so that nobody can push out the others.
+    const auto older = [](const Unfinished& a, const Unfinished& b) { return a.seen < b.seen; };
+    const auto theirs = [&](const Unfinished& x) { return x.from == from; };
+    if (std::count_if(unfinished_.begin(), unfinished_.end(), theirs) > 1) unfinished_.erase(std::find_if(unfinished_.begin(), unfinished_.end(), theirs));
+    const auto size = [&] { size_t n = count; for (const auto& x : unfinished_) n += x.parts.size(); return n * part_size; };
+    while (!unfinished_.empty() && (unfinished_.size() >= max_unfinished || size() > most)) unfinished_.erase(std::min_element(unfinished_.begin(), unfinished_.end(), older));
     unfinished_.push_back({from, name, std::vector<Bytes>(count), seconds_});
     u = unfinished_.end() - 1;
   }
@@ -107,18 +114,18 @@ std::optional<Bytes> Node::take_part(Reader& r, const Id& from) {
   return Pact::name_of(paper) == name ? std::optional<Bytes>(paper) : std::nullopt;
 }
 
-std::map<Pact::Name, Bytes> Node::papers_for(const Id& network) const {
-  if (!owner_) return {};
-  if (network == network_id(*owner_)) return pact_.papers(true);
-  auto all = pact_.papers(false);
-  if (const auto other = pact_.owner_of(network)) for (const Bytes& p : pact_.between(*other)) all.emplace(Pact::name_of(p), p);
-  return all;
+// The other side went away, or changed what it had.
+void Node::drop_unfinished() {
+  unfinished_.erase(std::remove_if(unfinished_.begin(), unfinished_.end(), [&](const Unfinished& u) { return seconds_ - u.seen > 10 * papers_every; }), unfinished_.end());
 }
 
 // Each list says which stretch of names it covers, so the other side can tell what is missing in it.
 std::vector<Bytes> Node::paper_lists(const Id& network) const {
   constexpr size_t each = 120;
-  const auto all = papers_for(network);
+  if (!owner_) return {};
+  const bool ours = network == network_id(*owner_);
+  auto all = pact_.names(ours);
+  if (const auto other = pact_.owner_of(network); other && !ours) for (const Bytes& p : pact_.between(*other)) all.insert(Pact::name_of(p));
   std::vector<Bytes> out;
   Pact::Name from{}, last;
   last.fill(0xff);
@@ -126,7 +133,7 @@ std::vector<Bytes> Node::paper_lists(const Id& network) const {
   do {
     Bytes names;
     Pact::Name to = last;
-    for (size_t n = 0; n < each && p != all.end(); n++, ++p) { names.insert(names.end(), p->first.begin(), p->first.end()); to = p->first; }
+    for (size_t n = 0; n < each && p != all.end(); n++, ++p) { names.insert(names.end(), p->begin(), p->end()); to = *p; }
     if (p == all.end()) to = last;
     Writer w;
     w.u8(uint8_t(Inside::pact));
@@ -140,16 +147,22 @@ std::vector<Bytes> Node::paper_lists(const Id& network) const {
   return out;
 }
 
-std::vector<Bytes> Node::missing(Reader& r, const Id& network) const {
+std::vector<Bytes> Node::missing(Reader& r, const Id& network) {
   const auto from = r.arr<8>(), to = r.arr<8>();
   std::set<Pact::Name> theirs;
   while (r.ok() && !r.done()) theirs.insert(r.arr<8>());
   std::vector<Bytes> out;
-  if (!r.ok()) return out;
-  for (const auto& p : papers_for(network)) if (p.first > from && p.first <= to && !theirs.count(p.first)) out.push_back(p.second);
+  // Not too many at once: what doesn't fit in the other side's queue is lost. It asks again soon.
+  if (given_at_ != seconds_) { given_at_ = seconds_; given_ = 0; }
+  if (!r.ok() || !owner_ || given_ >= papers_a_second) return out;
+  const bool ours = network == network_id(*owner_);
+  auto all = pact_.papers(ours, &theirs, &from, &to);
+  if (const auto other = pact_.owner_of(network); other && !ours)
+    for (const Bytes& p : pact_.between(*other)) if (const auto n = Pact::name_of(p); n > from && n <= to && !theirs.count(n)) all.emplace(n, p);
+  for (auto& p : all) out.push_back(std::move(p.second));
   std::stable_sort(out.begin(), out.end(), [](const Bytes& a, const Bytes& b) { return order_of(a) < order_of(b); });
   // One long paper at a time, and any of them, so that one which the other side won't take holds up nobody.
-  const auto is_long = [](const Bytes& p) { return p.size() > Proposal::max_size; };
+  const auto is_long = [](const Bytes& p) { return p.size() > Pact::one_message; };
   if (const auto n = std::count_if(out.begin(), out.end(), is_long); n > 1) {
     uint16_t k;
     random_bytes(reinterpret_cast<uint8_t*>(&k), 2);
@@ -163,6 +176,7 @@ std::vector<Bytes> Node::missing(Reader& r, const Id& network) const {
     std::swap(out[i], out[i + n % (out.size() - i)]);
   }
   if (out.size() > papers_at_once) out.resize(papers_at_once);
+  for (const Bytes& p : out) given_ += is_long(p) ? parts_at_once : 1;
   return out;
 }
 
@@ -342,7 +356,7 @@ void TowerNode::on_meet(const Peer& from, const Bytes& body) {
   const auto owner = r.arr<32>();
   const auto card = Credential::decode(r.blob(Credential::max_size));
   std::vector<Bytes> papers;
-  for (int n = r.u8(); n > 0 && r.ok(); n--) papers.push_back(r.blob(Proposal::max_size));
+  for (int n = r.u8(); n > 0 && r.ok(); n--) papers.push_back(r.blob(Pact::one_message));
   if (!r.done() || !card || card->pass.role != Role::tower || card->pass.key == key_.pub) return;
   if (answer && !visiting()) return;
   const Id network = network_id(owner);
@@ -527,6 +541,7 @@ void TowerNode::on_pact(const Peer& from, Reader& r) {
 
 void TowerNode::pact_tick() {
   pact_.tick(now());
+  drop_unfinished();
   if (pact_.changes() != pact_changes_) {
     pact_changes_ = pact_.changes();
     const bool out = pact_.barred(key_.pub);
@@ -534,7 +549,7 @@ void TowerNode::pact_tick() {
     out_ = out;
     drop_disallowed();
   }
-  if (pact_.unsaved() && seconds_ - pact_saved_ >= 5) save_pact();
+  if (pact_.unsaved() && seconds_ - pact_saved_ >= pact_saves_every()) save_pact();
   if (visiting_) {
     if (!visiting()) visiting_ = false;
     else if ((seconds_ - visit_since_) % 3 == 2) {
@@ -653,25 +668,44 @@ void RadioNode::list_admins(const PublicKey* gone) {
   const Admins* before = pact_.admins(*owner_);
   auto all = before ? before->all : std::vector<Entry>{};
   bool changed = false;
-  const auto active = [&](const Seat& s) { return std::find_if(all.begin(), all.end(), [&](const Entry& e) { return e.seat == s && !e.until; }); };
-  const auto ends = [&](const Seat& s) { const auto e = active(s); if (e != all.end()) { e->until = std::max(now(), e->since + 1); changed = true; } };
+  // Where each is on the list. This runs every few seconds, and there can be a thousand of them.
+  struct Place { size_t now = SIZE_MAX; bool spare = false; Time ended = 0; };
+  std::map<Seat, Place> places;
+  for (size_t i = 0; i < all.size(); i++) {
+    Place& p = places[all[i].seat];
+    if (all[i].since == all[i].until) p.spare = true;
+    else if (!all[i].until) p.now = i;
+    p.ended = std::max(p.ended, all[i].until);
+  }
+  const auto ends = [&](const Seat& s) {
+    const auto p = places.find(s);
+    if (p == places.end() || p->second.now == SIZE_MAX) return;
+    Entry& e = all[p->second.now];
+    p->second.ended = e.until = std::max(now(), e.since + 1);
+    p->second.now = SIZE_MAX;
+    changed = true;
+  };
   // This radio has the owner's vote, and no second one. The same goes for a spare radio with the owner's key.
-  const auto spare = [&](const Seat& s) { return std::any_of(all.begin(), all.end(), [&](const Entry& e) { return e.seat == s && e.since == e.until; }); };
   const Seat own = seat_of(key_.pub);
-  if (!spare(own)) { ends(own); all.push_back({own, now(), now()}); changed = true; }
+  if (!places[own].spare) { ends(own); all.push_back({own, now(), now()}); places[own].spare = changed = true; }
   if (gone) ends(seat_of(*gone));
   for (const auto& p : people_) {
     const Pass& x = p.second.pass;
     if (!pact_.home(x)) continue;
     const Seat s = seat_of(x.key);
-    if (x.level != Level::admin || !trusted(p.second)) { ends(s); continue; }
-    if (spare(s) || active(s) != all.end()) continue;
+    // The key itself was checked when it came. Checking all of them again each time would take seconds.
+    if (x.level != Level::admin || now() >= x.expires || pact_.barred(x.key)) { ends(s); continue; }
+    Place& at = places[s];
     // A key from before they were removed doesn't bring them back.
-    if (std::any_of(all.begin(), all.end(), [&](const Entry& e) { return e.seat == s && e.until >= x.issued; })) continue;
+    if (at.spare || at.now != SIZE_MAX || at.ended >= x.issued) continue;
+    at.now = all.size();
     all.push_back({s, now(), 0});
     changed = true;
   }
-  if (changed) issue_paper(pact_.list_admins(issuer_->key, all, now()));
+  if (!changed) return;
+  const bool good = issue_paper(pact_.list_admins(issuer_->key, all, now()));
+  if (!good && !list_full_) say_news("This radio's memory can't hold more admins. The last ones have no vote yet.");
+  list_full_ = !good;
 }
 
 bool RadioNode::start_vote(const Proposal& p) {
@@ -738,6 +772,7 @@ void RadioNode::pact_tick() {
   if (!owner_ || !now()) return;
   renew_own_key();
   pact_.tick(now());
+  drop_unfinished();
   if (pact_.changes() != pact_changes_) {
     pact_changes_ = pact_.changes();
     for (auto p = people_.begin(); p != people_.end();) {
@@ -749,7 +784,7 @@ void RadioNode::pact_tick() {
   }
   asking_.erase(std::remove_if(asking_.begin(), asking_.end(), [&](const Asking& a) { return seconds_ - a.seen > 3 * papers_every; }), asking_.end());
   if (link_) { if (seconds_ % 5 == 0) list_admins(); do_merges(); }
-  if (pact_.unsaved() && seconds_ - pact_saved_ >= 5) save_pact();
+  if (pact_.unsaved() && seconds_ - pact_saved_ >= pact_saves_every()) save_pact();
   if (!link_ || seconds_ < papers_at_) return;
   papers_at_ = seconds_ + papers_every;
   for (const Bytes& b : paper_lists(link_->session().peer.pass.network)) if (link_) send_inside(b);
@@ -1006,13 +1041,13 @@ void RadioNode::show_networks() {
   for (const auto& x : pact_.cases()) {
     const auto& c = x.second;
     const auto& p = c.proposal;
-    const auto yes = std::count_if(c.votes.begin(), c.votes.end(), [](const Vote& v) { return v.yes; });
+    const auto t = c.tally();
     const SigningKey* k = voter();
-    std::string mine = k && pact_.votes_for(p, k->pub) ? "can" : "none";
+    std::string mine = k && !c.result_only && pact_.votes_for(p, k->pub) ? "can" : "none";
     for (const Vote& v : c.votes) if (k && v.by == k->pub) mine = v.yes ? "yes" : "no";
     line("vote|" + hex_of(x.first) + "|" + std::to_string(int(p.matter)) + "|" + field(describe(p)) + "|" + field(p.reason) + "|" + field(home_name(p.home)) + "|" +
-         std::to_string(p.at) + "|" + std::to_string(p.ends()) + "|" + std::to_string(yes) + "|" + std::to_string(c.votes.size() - size_t(yes)) + "|" + std::to_string(p.voters()) + "|" +
-         std::to_string(p.least()) + "|" + std::to_string(int(c.outcome)) + "|" + mine + "|" + (p.subject ? hex_of(p.subject->pass.id()) : ""));
+         std::to_string(p.at) + "|" + std::to_string(p.ends()) + "|" + std::to_string(t.yes) + "|" + std::to_string(t.no) + "|" + std::to_string(t.may) + "|" +
+         std::to_string(t.least) + "|" + std::to_string(int(c.outcome)) + "|" + mine + "|" + (p.subject ? hex_of(p.subject->pass.id()) : ""));
   }
   const auto& r = pact_.rules();
   const auto& m = pact_.limits();

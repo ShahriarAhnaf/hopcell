@@ -14,16 +14,16 @@ namespace hopcell {
 
 struct Storage;
 
-enum class Paper : uint8_t { ask = 1, join = 2, end = 3, proposal_7 = 4, vote = 5, tower = 6, admins = 7, proposal = 8, size = 9, advert = 10, admins_long = 11, proposal_long = 12 };
-// proposal_7: of firmware 7, where only owners voted. It is read from memory, and never taken from others.
+enum class Paper : uint8_t { ask = 1, join = 2, end = 3, proposal_7 = 4, vote = 5, tower = 6, admins_8 = 7, proposal_8 = 8, size = 9, advert = 10, admins = 11, proposal = 12 };
+// proposal_7: of firmware 7, where only owners voted. admins_8, proposal_8: of firmware 8, which named an admin by
+// only 4 bytes. Somebody could make a key with the same 4 bytes and vote with it. These three are only read from
+// memory, to keep what was decided, and never taken from others.
 // size: how big a tower's joined networks are, for one that comes to visit. Nobody signs it.
 // advert: see advert.h. The tower signs it.
-// admins_long, proposal_long: the same papers, for more admins than fit in the short form. Firmware 8 knows only the
-// short one, so that is used whenever it fits. The form follows from what is in it, so a paper has only one.
 
 // The first part of a network's ID, and of the ID of an admin's radio.
 using Short = Arr<8>;
-using Seat = Arr<4>;
+using Seat = Arr<12>;                   // so long that nobody can find another key with the same one
 Short short_of(const Id& network);
 Seat seat_of(const PublicKey& admin);
 
@@ -50,16 +50,14 @@ struct Ending {
 // Who the admins of a network are, signed by its owner. Those of before stay on it, so that a vote of
 // back then can still be checked.
 struct Admins {
-  // How many fit in the short form. There is no limit on how many admins a network has.
-  static constexpr size_t short_entries = 24, short_active = 16;
-  static constexpr size_t former = 24;  // how many of those who no longer are one stay in a long list
+  // There is no limit on how many admins a network has. This is how many of those who no longer are one stay on it.
+  static constexpr size_t former = 100;
   struct Entry { Seat seat{}; Time since = 0, until = 0; };  // until 0: still is. since == until: the owner's own radio
   PublicKey owner{};
   Time at = 0;
   std::vector<Entry> all;
   Signature sig{};
   size_t active() const;
-  bool is_long() const { return all.size() > short_entries || active() > short_active; }
   Bytes body() const;
   Bytes encode() const;
 };
@@ -75,7 +73,6 @@ struct Limits { uint8_t voice_seconds = 30, file_kb = 100, hours = 24; };
 
 struct Proposal {
   static constexpr size_t max_reason = 60, max_members = 32, max_name = 48;
-  static constexpr size_t max_size = 1200;  // of the short form: it has to fit in one HaLow message
   Matter matter = Matter::rules;
   PublicKey by{};                     // an admin's radio, or an owner's key
   Short home{};                       // the network they are of
@@ -89,9 +86,7 @@ struct Proposal {
   // Every network that was joined when it started, in order, and its admins. The owner is one more.
   struct Member { Short network{}; std::vector<Seat> admins; };
   std::vector<Member> members;
-  Bytes of_7;                         // the paper itself, if it is one of firmware 7
   Signature sig{};
-  bool is_long() const;
   Bytes body() const;
   Bytes encode() const;
   Id id() const;
@@ -99,12 +94,10 @@ struct Proposal {
   const Member* member(const Short& network) const;
   // The owner of the tower is told, and counts for the half, but has no vote. Nor has the person it
   // is about.
+  // Somebody who is an admin of two networks counts once, because they can only vote once.
   size_t everyone() const;
   size_t voters() const;
   size_t least() const { return (everyone() * rules.least + 99) / 100; }
-
- private:
-  Bytes write(bool wide) const;       // wide: the number of admins takes two bytes, not one
 };
 struct Vote {
   PublicKey by{};
@@ -126,17 +119,34 @@ Verdict count_votes(const Proposal& p, const std::vector<Vote>& votes, Time now,
 class Pact {
  public:
   static constexpr size_t max_networks = Proposal::max_members;
-  static constexpr size_t max_agreements = 80, max_endings = 60, max_asks = 10, max_proposals = 32, max_towers = 96;
+  static constexpr size_t max_agreements = 80, max_endings = 60, max_asks = 10, max_proposals = 64, max_towers = 96;
   static constexpr size_t big = 3;                     // from this many networks on, joining others needs a vote
   static constexpr size_t open_each = 3;               // proposals the admins of one network may have open
   static constexpr Time slack = 600, ask_lasts = 30 * 86400, settle = 3600, late = 86400;
-  // No paper is bigger, so that its size fits in two bytes. That is room for about 14,000 admins.
-  static constexpr size_t max_paper = 60000;
-  // What may be saved. Boards keep 256 KB for everything, bans included, and need room for the old and the new copy.
-  static constexpr size_t max_saved = 64 * 1024;
+  // A paper up to this size goes over HaLow in one message, a bigger one in parts. See Node::paper_packets.
+  static constexpr size_t one_message = 1200;
+  // No paper is bigger, so that its size fits in two bytes.
+  static constexpr size_t max_paper = 48 * 1024;
+  // What may be saved. Boards keep 256 KB for everything, bans, messages and the signal map included, and need room
+  // for the old and the new copy. The lists of admins and the vote papers must fit in it, and votes as far as they do.
+  static constexpr size_t max_saved = 48 * 1024;
   static constexpr Time arriving = 7 * 86400;          // how long a group that joined has to tell who else is in it
 
-  struct Case { Proposal proposal; std::vector<Vote> votes; Time learned = 0, closed = 0; Verdict outcome = Verdict::counting; };
+  using Name = Arr<8>;
+  struct Tally { size_t yes = 0, no = 0, may = 0, least = 0; };  // may: how many have a vote
+  // `result_only`: when memory runs short, an old decision keeps only what was decided, and `kept` says how the votes
+  // were. It can't be proved to others any more, so a device that comes later has to get it from another one.
+  struct Case {
+    Proposal proposal;
+    std::vector<Vote> votes;
+    Time learned = 0, closed = 0;
+    Verdict outcome = Verdict::counting;
+    Name name{};                      // of the proposal's paper
+    bool result_only = false;
+    Tally kept;
+    std::vector<Name> dropped;        // votes that aren't kept, so that nobody sends them again and again
+    Tally tally() const;
+  };
 
   // `mine` is this device's own key.
   void start(const PublicKey& owner, const PublicKey& mine);
@@ -154,9 +164,10 @@ class Pact {
   bool take(const Bytes& paper, Time now);
   void tick(Time now);                                 // settles votes and throws away what is old
 
-  // For passing on. An ask only concerns the two networks in it.
-  using Name = Arr<8>;
-  std::map<Name, Bytes> papers(bool with_asks) const;
+  // For passing on. An ask only concerns the two networks in it. `papers` can leave out those that somebody has, and
+  // those outside of a stretch of names, because a copy of everything may be hundreds of kilobytes.
+  std::set<Name> names(bool with_asks) const;
+  std::map<Name, Bytes> papers(bool with_asks, const std::set<Name>* theirs = nullptr, const Name* after = nullptr, const Name* to = nullptr) const;
   std::vector<Bytes> between(const PublicKey& other) const;  // what a tower of `other` should have
   static Name name_of(const Bytes& paper);
   static std::optional<Agreement> agreement_of(const Bytes& paper);  // an ask or a join
@@ -228,6 +239,10 @@ class Pact {
   bool right_voters(const Proposal& p) const;
   std::optional<PublicKey> ever(const Short& network) const;  // whoever was joined at any time
   bool take_tower(Reader& r, Time now);
+  template <class F> void each(bool with_asks, F f) const;
+  size_t fixed() const;                                // the size of all lists and proposals, which are always saved
+  bool over(const Case& c) const;                      // nothing about it can change any more
+  bool make_room(const Bytes& paper, size_t votes);
   bool in_force(const Case& c) const;
   Rules rules_at(Time t) const;
   void settle_case(Case& c, Time now);

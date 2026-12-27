@@ -862,6 +862,21 @@ void main() {
       mesh.onMessage = null;
       await leave(t);
     });
+    testWidgets('a message that comes before the channels are read is not lost', (t) async {
+      final told = <String>[], here = radio.groups[3];
+      mesh.onMessage = (_, who, text) => told.add('$who: $text');
+      addTearDown(() => mesh.onMessage = null);
+      await mesh.disconnect();
+      mesh.channels = []; // a radio that this phone never saw
+      radio.open();
+      link.listen();
+      radio.held.add([17, 0, 0, 0, here.number, 0, 0, ...le32(seconds(now)), ...utf8.encode('Sam Field: Early')]);
+      await mesh.start(radio, const LastRadio('network', 'pretend:5000', 'HopCell Jordan'));
+      radio.say([0x83]);
+      await t.pump(const Duration(seconds: 6));
+      expect(told, ['Sam Field: Early']);
+      await leave(t);
+    });
     testWidgets('hops are under every message that came in', (t) async {
       await connect(t);
       t.view.physicalSize = const Size(1080, 2400);
@@ -2755,6 +2770,16 @@ void main() {
       expect(sos.isOn, isFalse);
       await leave(t);
     });
+    testWidgets('an SOS ends even if one of its channels was left', (t) async {
+      final sos = SosFollow.instance;
+      await connect(t);
+      radio.texts.clear();
+      await sos.begin(['c${'9f' * 16}', radio.groups[3].id]);
+      expect(await sos.cancel(), isTrue);
+      expect(sos.isOn, isFalse);
+      expect(radio.texts, ['SOS cancelled. I am safe.']);
+      await leave(t);
+    });
     testWidgets('an SOS that cannot be cancelled yet stays on', (t) async {
       final sos = SosFollow.instance;
       await connect(t);
@@ -2786,7 +2811,14 @@ void main() {
       look(140);
       expect(told, ['true Robin did not check in', 'false Time to check in']);
       say('Robin', 'I\'m OK. Long walk', 150);
-      expect([for (final c in checks.open()) c.said.who], ['Jordan']);
+      expect([for (final c in checks.open(at: start.add(const Duration(minutes: 150)))) c.said.who], ['Jordan']);
+      say('Max', checkInText(const Duration(minutes: 60)), 151);
+      for (var i = 0; i < 900; i++) {
+        say('Sam Field', 'Busy here $i', 152);
+      }
+      look(230);
+      expect(told.last, 'true Max did not check in');
+      told.removeLast();
       say('Alex', checkInText(const Duration(minutes: 60)), 160);
       look(160 + 60 + 24 * 60 + 5); // the phone was off all day
       expect(told.length, 2);
@@ -4047,7 +4079,7 @@ void main() {
     bool? you = true;
     setUp(() {
       net = PretendNet()..on = true;
-      radio.version = 8;
+      radio.version = 9;
       you = true;
       asked.clear();
       mesh.saved.app
@@ -4120,6 +4152,19 @@ void main() {
 
     testWidgets('one vote', (t) => open(t, VoteScreen(PretendNet.id('c1')), 'net-vote', ready: ready, then: () => wait(t)));
 
+    testWidgets('a network with hundreds of admins, and two questions at once', (t) async {
+      net.more.addAll([for (var i = 0; i < 900; i++) 'net|person|${i.toRadixString(16).padLeft(32, '0')}|Admin $i|${PretendNet.id(PretendNet.lakes)}|CCCC-DDDD']);
+      await connect(t);
+      radio.status(tower: false);
+      final all = Networks.instance.read(), secret = link.ask('network backup', secret: true), id = link.ask('id');
+      await t.pump(const Duration(seconds: 1));
+      expect(await all, isTrue);
+      expect(Networks.instance.now!.members.where((m) => !m.tower).length, 902);
+      expect(await secret, [PretendNet.backup]);
+      expect(await id, contains('request code K7QF-2M9X'));
+      expect(link.lines.join().contains('ab' * 64), isFalse);
+      await leave(t);
+    });
     testWidgets('someone asks to come in, and another network to join', (t) => open(t, const NetworksScreen(), 'net-asks', ready: ready, then: () async {
       await wait(t);
       await tap(t, find.text('Sam'));

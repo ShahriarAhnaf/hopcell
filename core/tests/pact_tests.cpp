@@ -216,7 +216,7 @@ static void votes_and_cheats() {
   const auto with = [&](std::function<void(Proposal&)> change) {
     Proposal p = *Pact::proposal_of(cheat.propose(o.k[0], about(Matter::remove_tower, tower), t));
     change(p);
-    p.sig = sign(o.k[0], "HopCell proposal v2", p.body());
+    p.sig = sign(o.k[0], "HopCell proposal v3", p.body());
     return p.encode();
   };
   Pact copy = honest;
@@ -240,7 +240,7 @@ static void votes_and_cheats() {
   CHECK(cheat.propose(o.k[0], about(Matter::remove_tower, o.card(3, Role::client, "Bob", today)), t).empty());
   // Signed by somebody who isn't an owner.
   Proposal p = *Pact::proposal_of(cheat.propose(o.k[0], about(Matter::remove_tower, tower), t));
-  p.sig = sign(o.k[1], "HopCell proposal v2", p.body());
+  p.sig = sign(o.k[1], "HopCell proposal v3", p.body());
   CHECK(!honest.take(p.encode(), t));
   // Three open votes for each owner.
   int kept = 0;
@@ -288,7 +288,7 @@ static void every_admin_votes() {
   // Only a network's owner says who its admins are.
   Admins forged = *Pact::admins_of(list);
   forged.at++;
-  forged.sig = sign(o.k[1], "HopCell admins v1", forged.body());
+  forged.sig = sign(o.k[1], "HopCell admins v2", forged.body());
   CHECK(everyone(forged.encode(), today + 9) == 0);
   Owners stranger(1);
   Pact alone;
@@ -333,7 +333,7 @@ static void every_admin_votes() {
   const auto with = [&](std::function<void(Proposal&)> change) {
     Proposal q = *Pact::proposal_of(seen[0].propose(o.k[0], numbers(Matter::limits, 20, 10, 10), t));
     change(q);
-    q.sig = sign(o.k[0], "HopCell proposal v2", q.body());
+    q.sig = sign(o.k[0], "HopCell proposal v3", q.body());
     return q.encode();
   };
   const auto of = [&](Proposal& q, size_t n) -> std::vector<Seat>& { for (auto& m : q.members) if (m.network == short_of(o.id(n))) return m.admins; return q.members[0].admins; };
@@ -362,7 +362,7 @@ static void every_admin_votes() {
   CHECK(honest.save(f) && r.load(f) && r.papers(false) == honest.papers(false) && r.networks() == honest.networks());
 }
 
-// There is no limit on how many admins a network has. Sixteen still use the short papers, which firmware 8 knows.
+// There is no limit on how many admins a network has.
 static void any_number_of_admins() {
   for (const size_t n : {size_t(16), size_t(17), size_t(300), size_t(1000)}) {
     Owners o(3);
@@ -371,17 +371,12 @@ static void any_number_of_admins() {
     const auto everyone = [&](const Bytes& b, Time t) { int k = 0; for (auto& p : seen) k += p.take(b, t); return k; };
     Crew a(n, today);
     const Bytes list = seen[0].list_admins(o.k[0], a.all, today);
-    CHECK(everyone(list, today) == 3 && list[0] == uint8_t(n > 16 ? Paper::admins_long : Paper::admins));
-    CHECK(seen[1].admins(o.k[0].pub)->active() == n);
+    CHECK(everyone(list, today) == 3 && seen[1].admins(o.k[0].pub)->active() == n);
     Time t = today + 2 * day;
     const Bytes paper = seen[1].propose(o.k[1], numbers(Matter::limits, 12, 10, 10), t);
-    CHECK(everyone(paper, t) == 3 && paper[0] == uint8_t(n > 16 ? Paper::proposal_long : Paper::proposal) && (n > 16 || paper.size() <= Proposal::max_size));
+    CHECK(everyone(paper, t) == 3);
     const auto p = Pact::proposal_of(paper);
     CHECK(p->voters() == n + 3 && p->encode() == paper);
-    // A paper has one form only. The same words in the other one are not a second vote.
-    Bytes other = paper;
-    other[0] = uint8_t(n > 16 ? Paper::proposal : Paper::proposal_long);
-    CHECK(!Pact::proposal_of(other));
     // Each of them has a vote, up to the very last one that it takes.
     const size_t enough = (p->voters() * 80 + 99) / 100;
     Pact& one = seen[2];
@@ -398,14 +393,17 @@ static void any_number_of_admins() {
     CHECK(one.save(f) && f.data["pact"].size() < Pact::max_saved + 2000 && r.load(f) && r.limits().voice_seconds == 12 && r.admins(o.k[0].pub)->active() == n);
     r.tick(t + 60);
     r.tick(t + 10 * day);
-    CHECK(r.limits().voice_seconds == 12 && (n > 300 || r.papers(false) == one.papers(false)));
-    if (n > 300) {  // the votes come back from others
+    CHECK(r.limits().voice_seconds == 12 && (n > 100 || r.papers(false) == one.papers(false)));
+    // The votes come back from others. Later they aren't taken any more, but nobody goes on sending them either.
+    for (const Time later : {Time(0), Time(day)}) {
       Pact q;
       q.start(o.k[2].pub, o.k[2].pub);
       CHECK(q.load(f));
       q.tick(t + 9 * day);
-      for (const auto& x : one.papers(false)) q.take(x.second, t + 9 * day);
-      CHECK(q.papers(false) == one.papers(false) && state(q, p->id()) == Verdict::passed);
+      if (later) for (Time x = t + 9 * day; x <= t + 10 * day; x += 300) q.tick(x);
+      for (const auto& x : one.papers(false)) q.take(x.second, t + 9 * day + later);
+      CHECK(q.names(false) == one.names(false) && state(q, p->id()) == Verdict::passed && q.limits().voice_seconds == 12);
+      CHECK(later || q.papers(false) == one.papers(false));
     }
     // A device that hasn't the memory for everybody's votes doesn't begin on it, and loses nothing it had.
     if (n != 300) continue;
@@ -414,6 +412,65 @@ static void any_number_of_admins() {
     CHECK(tight.take(list, today) && !tight.take(paper, t) && tight.cases().empty() && tight.joined());
     Crew few(3, today + 10);
     CHECK(tight.take(seen[0].list_admins(o.k[0], few.all, today + 10), today + 10) && tight.admins(o.k[0].pub)->active() == 3);
+  }
+}
+
+// One vote after the other, in a memory that only holds a few. It must never be the last one that can be held.
+static void votes_go_on() {
+  for (const size_t room : {size_t(40 * 1024), size_t(400 * 1024)}) {
+    const size_t n = room > 100000 ? 1000 : 100;
+    Owners o(2);
+    Pact p = o.all(0, today);
+    p.set_room(room);
+    Crew a(n, today);
+    CHECK(p.take(p.list_admins(o.k[0], a.all, today), today));
+    Time t = today + 2 * day;
+    std::vector<PublicKey> banned;
+    for (int i = 0; i < 12; i++) {
+      for (Time x = t; x <= t + 7 * day; x += 550) p.tick(x);
+      t += 7 * day;
+      const Credential c = o.card(1, Role::client, "Bob" + std::to_string(i), t - 10);
+      const Bytes paper = p.propose(o.k[0], about(Matter::ban_person, c), t);
+      CHECK(p.take(paper, t));
+      const Id id = Pact::proposal_of(paper)->id();
+      for (size_t k = 0; k < n && state(p, id) == Verdict::counting; k++) p.take(p.vote(a.k[k], id, true, t), t);
+      CHECK(state(p, id) == Verdict::passed && p.used() <= room);
+      banned.push_back(c.pass.key);
+      for (const auto& k : banned) CHECK(p.barred(k));
+      Flash f;
+      Pact r;
+      r.start(o.k[0].pub, o.k[0].pub);
+      CHECK(p.save(f) && f.data["pact"].size() < Pact::max_saved + 4000 && r.load(f));
+      for (const auto& k : banned) CHECK(r.barred(k));
+    }
+    // Of the first one only the result is left, with how the votes were.
+    const auto old = std::find_if(p.cases().begin(), p.cases().end(), [&](const auto& c) { return c.second.proposal.subject->pass.key == banned[0]; });
+    CHECK(old->second.result_only && old->second.votes.empty() && old->second.tally().may == n + 2 && old->second.tally().yes * 100 >= (n + 2) * 80);
+    CHECK(p.names(false).count(old->second.name) && !p.papers(false).count(old->second.name));
+  }
+}
+
+// An admin is named by enough of their key that nobody can make another one that fits.
+static void one_admin_one_vote() {
+  static_assert(sizeof(Seat) >= 12);
+  Owners o(3);
+  std::vector<Pact> seen;
+  for (size_t i = 0; i < 3; i++) seen.push_back(o.all(i, today));
+  const auto everyone = [&](const Bytes& b, Time t) { int k = 0; for (auto& p : seen) k += p.take(b, t); return k; };
+  // The same person is an admin of two networks: one vote, and counted once.
+  Crew a(2, today), b(1, today);
+  b.all.push_back(a.all[0]);
+  CHECK(everyone(seen[0].list_admins(o.k[0], a.all, today), today) == 3 && everyone(seen[1].list_admins(o.k[1], b.all, today), today) == 3);
+  const Time t = today + 2 * day;
+  const Bytes paper = seen[0].propose(o.k[0], numbers(Matter::limits, 12, 10, 10), t);
+  const auto p = Pact::proposal_of(paper);
+  CHECK(everyone(paper, t) == 3 && p->everyone() == 6 && p->voters() == 6);
+  CHECK(everyone(seen[0].vote(a.k[0], p->id(), true, t), t) == 3 && seen[1].vote(a.k[0], p->id(), true, t).empty());
+  // The papers of firmware 8 could be cheated, so they aren't taken.
+  for (const Bytes& x : {paper, seen[0].admins(o.k[0].pub)->encode()}) {
+    Bytes old = x;
+    old[0] = uint8_t(x[0] == uint8_t(Paper::proposal) ? Paper::proposal_8 : Paper::admins_8);
+    CHECK(everyone(old, t) == 0);
   }
 }
 
@@ -963,7 +1020,7 @@ static void from_firmware_7() {
   f.put("pact", w.out);
   Pact p;
   p.start(o.k[0].pub, o.k[0].pub);
-  CHECK(p.load(f) && p.joined() && p.barred(bob.pass.key) && p.cases().begin()->first == v.proposal && p.cases().begin()->second.votes.size() == 1);
+  CHECK(p.load(f) && p.joined() && p.barred(bob.pass.key) && p.cases().begin()->first == v.proposal && p.cases().begin()->second.tally().yes == 1);
   // Saved again by this firmware, and never taken from anybody else.
   CHECK(p.take(p.list_admins(o.k[0], {}, t), t) && p.save(f));
   Pact q;
@@ -971,6 +1028,70 @@ static void from_firmware_7() {
   CHECK(q.load(f) && q.barred(bob.pass.key) && q.papers(false) == p.papers(false));
   Pact fresh = o.all(0, today);
   CHECK(!fresh.take(paper.out, t) && !fresh.barred(bob.pass.key));
+}
+
+// Firmware 8 named admins by 4 bytes. What was decided stays. A vote that was still open has to start again.
+static void from_firmware_8() {
+  Owners o(2);
+  const Credential bob = o.card(1, Role::client, "Bob", today), cat = o.card(1, Role::client, "Cat", today);
+  const Time t = today + 2 * hour;
+  Writer list;
+  list.u8(7);
+  list.arr(o.k[0].pub);
+  list.u32(today);
+  list.u8(1);
+  list.arr(Arr<4>{1, 2, 3, 4});
+  list.u32(today);
+  list.u32(0);
+  list.arr(Signature{});
+  Writer w;
+  w.u8(2);
+  w.u16(2);
+  w.blob(o.join(0, 1, today));
+  w.blob(list.out);
+  w.u16(2);
+  for (const auto& c : {bob, cat}) {
+    Writer body;
+    body.u8(uint8_t(Matter::ban_person));
+    body.arr(o.k[0].pub);
+    body.arr(short_of(o.id(0)));
+    body.u32(t);
+    for (uint8_t v : {0, 0, 0, 5, 80, 50}) body.u8(v);
+    body.text("spam");
+    body.blob(c.encode());
+    body.u8(2);
+    for (const Id& m : {std::min(o.id(0), o.id(1)), std::max(o.id(0), o.id(1))}) { body.arr(short_of(m)); body.u8(m == o.id(0)); if (m == o.id(0)) body.arr(Arr<4>{1, 2, 3, 4}); }
+    Writer paper;
+    paper.u8(8);
+    paper.raw(body.out);
+    paper.arr(sign(o.k[0], "HopCell proposal v2", body.out));
+    const auto h = hash("HopCell proposal id", body.out);
+    Vote v{o.k[0].pub, {}, true, t, {}, {}, {}};
+    std::copy(h.begin(), h.begin() + 16, v.proposal.begin());
+    v.sig = sign(o.k[0], "HopCell vote v1", v.body());
+    w.blob(paper.out);
+    w.u32(t);
+    w.u32(c.pass.name == "Bob" ? t : 0);
+    w.u8(c.pass.name == "Bob" ? 1 : 0);
+    w.u8(1);
+    w.blob(v.encode());
+  }
+  w.u8(0);
+  w.u8(1);
+  w.arr(o.id(1));
+  w.u32(today);
+  Flash f;
+  f.put("pact", w.out);
+  Pact p;
+  p.start(o.k[0].pub, o.k[0].pub);
+  CHECK(p.load(f) && p.joined() && p.barred(bob.pass.key) && !p.barred(cat.pass.key) && p.cases().size() == 1 && !p.admins(o.k[0].pub));
+  for (Time x = t; x < t + 9 * day; x += 550) p.tick(x);
+  CHECK(p.barred(bob.pass.key) && p.papers(false).size() == 1);
+  Crew a(1, t);
+  CHECK(p.take(p.list_admins(o.k[0], a.all, t + 9 * day), t + 9 * day) && p.save(f));
+  Pact q;
+  q.start(o.k[0].pub, o.k[0].pub);
+  CHECK(q.load(f) && q.barred(bob.pass.key) && q.admins(o.k[0].pub)->active() == 1 && q.names(false) == p.names(false));
 }
 
 static void owner_key() {
@@ -1337,7 +1458,7 @@ static void many_admins_on_the_air() {
   const Crew more(500, n.time());
   all.insert(all.end(), more.all.begin(), more.all.end());
   const Bytes list = p.list_admins(owner, all, n.time());
-  CHECK(list.size() > 5 * Proposal::max_size && p.take(list, n.time()) && p.save(n.all["Ana"].flash));
+  CHECK(list.size() > 5 * Pact::one_message && p.take(list, n.time()) && p.save(n.all["Ana"].flash));
   uint32_t k = 0;
   size_t biggest = 0;
   n.air.lose = [&](const Air::Item& i) { biggest = std::max(biggest, i.data.size()); return ++k % 3 == 0; };
@@ -1366,7 +1487,7 @@ int main(int argc, char** argv) {
   if (!crypto_init()) return 1;
   const std::pair<const char*, void (*)()> tests[] = {
       {"both owners must agree", both_must_agree}, {"joined through others", through_others}, {"counting votes", counting}, {"voting", voting},
-      {"votes and cheats", votes_and_cheats}, {"every admin votes", every_admin_votes}, {"any number of admins", any_number_of_admins}, {"many admins on the air", many_admins_on_the_air}, {"merging", merging}, {"groups join", groups_join}, {"from firmware 7", from_firmware_7}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
+      {"votes and cheats", votes_and_cheats}, {"every admin votes", every_admin_votes}, {"any number of admins", any_number_of_admins}, {"votes go on", votes_go_on}, {"one admin, one vote", one_admin_one_vote}, {"many admins on the air", many_admins_on_the_air}, {"merging", merging}, {"groups join", groups_join}, {"from firmware 7", from_firmware_7}, {"from firmware 8", from_firmware_8}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
       {"the owner's key", owner_key}, {"strangers", strangers}, {"letting people in", letting_people_in}, {"scouting", scouting}, {"junk", junk}, {"adverts over HaLow", adverts}, {"adverts over LoRa", adverts_over_lora}};
   for (const auto& t : tests) {
     if (argc > 1 && std::string(t.first).find(argv[1]) == std::string::npos) continue;

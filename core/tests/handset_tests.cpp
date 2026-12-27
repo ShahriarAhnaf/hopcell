@@ -115,6 +115,8 @@ static void lora_modem() {
   s = {};
   s.power_dbm = 30;
   CHECK(!s.allowed());
+  s = {4294967290u, 500000, 7, 5, 20};  // so big that the sum starts again from zero
+  CHECK(!s.allowed());
 }
 
 // A LoRa board with the real program from firmware/lora, on flash that is only pretend.
@@ -749,6 +751,28 @@ static void help_over_lora() {
 }
 
 // Adverts say where a radio is only if its owner wants that.
+// More admins than the radio keeps for a call over LoRa must not make it write to its flash all day.
+static void many_admins_and_the_flash() {
+  Town t({"Ana"});
+  for (int i = 0; i < 12; i++) t.add("Admin " + std::to_string(i), Level::admin);
+  App a(t, "Ana");
+  t.w.air.run(700);
+  const int before = t.people["Ana"].flash.writes["admins"];
+  CHECK(before >= 8 && before <= 12);
+  t.w.air.run(3000);
+  CHECK(t.people["Ana"].flash.writes["admins"] == before);
+}
+
+static void a_guessed_code() {
+  Town t({"Ana"});
+  App a(t, "Ana");
+  a.h->guessed(765432);
+  CHECK(a.h->pin_code == 765432);
+  for (const auto& l : a.lines) CHECK(l.find("765432") == std::string::npos);
+  App again(t, "Ana");
+  CHECK(again.h->pin_code == 765432);
+}
+
 static void place_in_adverts() {
   Town t({"Ana", "Ben"});
   auto a = std::make_unique<App>(t, "Ana");
@@ -1082,7 +1106,7 @@ int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"updating the LoRa board", lora_board_update}, {"MeshCore texts", meshcore_texts},
-      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"place in adverts", place_in_adverts}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"many admins and the flash", many_admins_and_the_flash}, {"a guessed code", a_guessed_code}, {"place in adverts", place_in_adverts}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"parts for a job", parts_for_a_job}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
     const int before = failures;

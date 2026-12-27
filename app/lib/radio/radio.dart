@@ -205,7 +205,7 @@ class MeshRadio extends ChangeNotifier {
     final me = _try;
     _pipe = pipe;
     _turn = _sending = Future.value();
-    _draining = false;
+    _draining = _knowsAll = false;
     _heardAt.clear();
     pipe.frames.listen(_take);
     unawaited(pipe.ended.then((_) {
@@ -242,6 +242,7 @@ class MeshRadio extends ChangeNotifier {
       await _try2(() => ask([6, ...le32(DateTime.now().millisecondsSinceEpoch ~/ 1000)], {0}));
       await readContacts();
       await readChannels();
+      _knowsAll = true;
       await _drain();
       await _readBattery();
     } catch (e) {
@@ -251,6 +252,7 @@ class MeshRadio extends ChangeNotifier {
         _batteryClock?.cancel();
         _batteryClock = Timer.periodic(const Duration(minutes: 2), (_) => unawaited(_readBattery().catchError((Object _) {})));
         loading = false;
+        _knowsAll = true;
         notifyListeners();
       }
     }
@@ -402,7 +404,7 @@ class MeshRadio extends ChangeNotifier {
           if (tower != null) _hear(tower, snr, rssi);
         case 0x82:
           _delivered(FrameReader(f).u32());
-        case 0x83:
+        case 0x83 when _knowsAll: // before that, they wait: [_readAll] takes them
           unawaited(_drain().catchError((Object _) {}));
       }
     } catch (e) {
@@ -442,6 +444,10 @@ class MeshRadio extends ChangeNotifier {
   }
 
   bool _draining = false, _more = false;
+
+  /// Its contacts and channels were read. A message that is taken earlier can't be put where it belongs, and
+  /// the radio gives each one only once.
+  bool _knowsAll = false;
 
   /// Takes every message that waits in the radio.
   Future<void> _drain() async {

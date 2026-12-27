@@ -27,6 +27,7 @@ inline Bytes sound_of(size_t n, uint8_t seed) {
 
 struct Flash : Storage {
   std::map<std::string, Bytes> data;
+  std::map<std::string, int> writes;
   bool broken = false;
   size_t room = SIZE_MAX;  // bytes for everything together
   std::optional<Bytes> get(const char* n) override {
@@ -38,7 +39,8 @@ struct Flash : Storage {
     size_t used = v.size();
     for (const auto& d : data) if (d.first != n) used += d.second.size();
     if (used > room) return false;
-    data[n] = v;
+    data[n] = v.empty() ? Bytes{0} : v;  // the board can't save nothing, so it saves one zero
+    writes[n]++;
     return true;
   }
 };

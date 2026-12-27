@@ -841,6 +841,11 @@ static void update_asks_owner() {
   own.signature = {};
   push(own, newer);
   CHECK(!tower.used && u.held() && u.held()->version == 2 && line("Ana") == said);
+  // A message that waits for somebody is saved too. The two must not get in each other's way.
+  g.t.away("Dot");
+  air.run(60);
+  g.t["Ben"].command("text Dot: keep this");
+  air.run(400);
   // It still waits after a restart, and asks again.
   g.phones["Ana"]->got.clear();
   g.t.w.boot_tower();
@@ -849,6 +854,7 @@ static void update_asks_owner() {
   g.boot();
   air.run(60);
   CHECK(g.t.w.tower->updater().held() && !tower.used && line("Ana") == said);
+  CHECK(g.t.w.tower->waiting() == 1);
   air.run(90);  // her radio had to find the tower again first
   CHECK(alerts("Ana") == 1);
   // A yes to another one than is there does nothing. The owner's yes to this one does.
@@ -858,6 +864,10 @@ static void update_asks_owner() {
   CHECK(tower.used == 1 && tower.next == fresh && g.t.w.tower->updater().ready() && !g.t.w.tower->updater().held());
   air.run(5);
   CHECK(g.t.w.tower->should_restart() && line("Ana").empty());
+  g.t.w.boot_tower();
+  g.t.w.tower->command("time " + std::to_string(g.t.w.time()));
+  air.run(5);
+  CHECK(g.t.w.tower->waiting() == 1);
 }
 
 // The owner's radio reads every setting, and the same lines make another tower like it.

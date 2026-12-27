@@ -551,8 +551,18 @@ void RadioNode::on_inside(const Bytes& plain) {
       if (!r.done() || !c || c->pass.role != Role::client || c->pass.key == key_.pub || !trusted(*c)) return;
       const Id id = c->pass.id();
       const bool known = people_.count(id);
-      // This network's admins are always kept: the owner's radio lists them, so that each can vote.
-      if (people_.size() >= max_people && !known && !(pact_.home(c->pass) && c->pass.level == Level::admin)) return;
+      if (people_.size() >= max_people && !known) {
+        // The owner's radio lists the admins, so each has to get in. They stay on the list after that, so somebody who
+        // is away and already on it, or no admin, makes room.
+        if (!issuer_ || !pact_.home(c->pass) || c->pass.level != Level::admin) return;
+        std::set<Seat> listed;
+        if (const Admins* a = pact_.admins(*owner_)) for (const auto& e : a->all) listed.insert(e.seat);
+        const auto spare = std::find_if(people_.begin(), people_.end(), [&](const auto& p) {
+          return !here_.count(p.first) && (p.second.pass.level != Level::admin || listed.count(seat_of(p.second.pass.key)));
+        });
+        if (spare == people_.end()) return;
+        people_.erase(spare);
+      }
       people_[id] = *c;
       if (here) here_[id] = true; else here_.erase(id);
       if (on_person) on_person(id);

@@ -71,7 +71,7 @@ class MapThings extends ChangeNotifier {
   }
 
   List<Object?> _all(String what) => _radio.saved.app[what] as List? ?? const [];
-  static LatLng? _at(Map<Object?, Object?> m) => switch ((m['lat'], m['lon'])) { (final num a, final num b) => LatLng(a.toDouble(), b.toDouble()), _ => null };
+  static LatLng? _at(Map<Object?, Object?> m) => switch ((m['lat'], m['lon'])) { (final num a, final num b) when a.abs() <= 90 && b.abs() <= 180 => LatLng(a.toDouble(), b.toDouble()), _ => null };
 
   // --- Pins ---
 
@@ -84,7 +84,7 @@ class MapThings extends ChangeNotifier {
 
   List<DrawnLine> get lines => [
     for (final l in _all('lines'))
-      if (l case {'name': final String name, 'points': final List<Object?> p}) DrawnLine(name, [for (final x in p) if (x case [final num a, final num b]) LatLng(a.toDouble(), b.toDouble())]),
+      if (l case {'name': final String name, 'points': final List<Object?> p}) DrawnLine(name, [for (final x in p) if (x case [final num a, final num b] when a.abs() <= 90 && b.abs() <= 180) LatLng(a.toDouble(), b.toDouble())]),
   ];
   void _keepLines(Iterable<DrawnLine> all) => _keep('lines', [for (final l in all) {'name': l.name, 'points': [for (final p in l.points) [p.latitude, p.longitude]]}]);
   void addLine(DrawnLine l) => _keepLines([...lines, l]);
@@ -94,8 +94,10 @@ class MapThings extends ChangeNotifier {
 
   List<Area> get areas => [
     for (final a in _all('areas'))
-      if (a is Map) if (_at(a) case final at?) Area('${a['name']}', at, a['metres'] as int, who: '${a['who'] ?? ''}', inside: {...(a['inside'] as List? ?? const []).cast<String>()}, known: {...(a['known'] as List? ?? const []).cast<String>()}),
+      if (a is Map) if ((_at(a), a['metres']) case (final at?, final int metres)) Area('${a['name']}', at, metres, who: '${a['who'] ?? ''}', inside: _names(a['inside']), known: _names(a['known'])),
   ];
+  // It can come from a backup file, so nothing in it is certain.
+  static Set<String> _names(Object? v) => {if (v is List) ...v.whereType<String>()};
   void _keepAreas(Iterable<Area> all) => _keep('areas', [for (final a in all) {'name': a.name, 'lat': a.at.latitude, 'lon': a.at.longitude, 'metres': a.metres, 'who': a.who, 'inside': [...a.inside], 'known': [...a.known]}]);
   void addArea(Area a) {
     _keepAreas([...areas, a]);

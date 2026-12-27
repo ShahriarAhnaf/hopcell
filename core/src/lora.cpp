@@ -11,7 +11,8 @@ static constexpr uint8_t data_frame = 0, hardware = 6;
 static void le32(Bytes& b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back(uint8_t(v >> (8 * i))); }
 
 bool LoraSettings::allowed() const {
-  return khz >= 902000 + bandwidth_hz / 2000 && khz + bandwidth_hz / 2000 <= 928000 && bandwidth_hz >= 7800 && bandwidth_hz <= 500000 &&
+  // The limits come first. With a huge number, the sums would start again from zero and pass.
+  return bandwidth_hz >= 7800 && bandwidth_hz <= 500000 && khz <= 928000 - bandwidth_hz / 2000 && khz >= 902000 + bandwidth_hz / 2000 &&
          spreading >= 5 && spreading <= 12 && coding >= 5 && coding <= 8 && power_dbm <= 22;
 }
 // Semtech's formula, with MeshCore's 16 symbols of preamble.

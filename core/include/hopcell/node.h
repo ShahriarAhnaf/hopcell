@@ -131,18 +131,22 @@ class Node {
   static constexpr size_t papers_at_once = 12;
   enum class PactStep : uint8_t { paper = 1, list = 2, near = 3, waiting = 4, allow = 5, decline = 6, near_size = 7, spot = 8, part = 9 };
   bool start_pact();
-  std::map<Pact::Name, Bytes> papers_for(const Id& network) const;
   std::vector<Bytes> paper_lists(const Id& network) const;
-  std::vector<Bytes> missing(Reader& r, const Id& network) const;
+  std::vector<Bytes> missing(Reader& r, const Id& network);
   bool take_paper(const Bytes& paper);    // and tells the owner
   // One message, or several for a paper that doesn't fit: its name, which part, how many parts, up to `part_size` bytes.
   // The parts go in a random order, and no more than `parts_at_once`, because what doesn't fit in the other side's
   // queue is lost. Whoever still misses some says so with the next list, and keeps what it has.
-  static constexpr size_t part_size = 1200, parts_at_once = 16, max_unfinished = 4;
+  static constexpr size_t part_size = 1200, parts_at_once = 16, max_unfinished = 4, papers_a_second = 40;
   static std::vector<Bytes> paper_packets(const Bytes& paper);
   std::optional<Bytes> take_part(Reader& r, const Id& from);  // the paper, once all of it is here
   struct Unfinished { Id from; Pact::Name name; std::vector<Bytes> parts; uint32_t seen = 0; };
   std::vector<Unfinished> unfinished_;
+  void drop_unfinished();
+  uint32_t given_at_ = 0;                 // what `missing` gave this second
+  size_t given_ = 0;
+  uint32_t pact_saves_every() const { return pact_.used() > 16 * 1024 ? 60 : 5; }  // a big one takes a while, and wears the memory
+  virtual void spare_room() {}            // gives up something saved that matters less
   size_t pact_room_ = 400 * 1024;
   void save_pact();
   Pact pact_;
@@ -374,6 +378,7 @@ class TowerNode : public Node {
   void save_map();
   void switch_map(bool on);
   void forget_saved_map();
+  void spare_room() override { forget_saved_map(); }
   uint16_t today() const { return uint16_t(now() / 86400); }
   void hold_mesh(const Bytes& packet);
   void send_held_mesh(Links::iterator to);
@@ -602,6 +607,7 @@ class RadioNode : public Node {
   void answer_request(bool yes, std::string rest);
   std::map<Id, Credential> people_;
   std::map<Id, bool> here_;
+  bool list_full_ = false;                   // the owner was told that no more admins fit
   std::vector<Group> groups_;
   std::deque<Outgoing> outgoing_;
   std::deque<Recording> recordings_;

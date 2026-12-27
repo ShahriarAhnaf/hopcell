@@ -3,6 +3,8 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/ble_store.h"
 #include "host/util/util.h"
@@ -26,6 +28,32 @@ static bluetooth_write_fn write_fn;
 static bluetooth_link_fn link_fn;
 
 static void advertise(void);
+
+// Each wrong guess of a code that stays the same gives away one of its 20 bits, so without a limit about 20
+// tries would be enough. With 3 tries for each code and an hour between, it takes months on average.
+// Phones that are already paired don't need the code, and aren't affected.
+#define TRIES 3
+#define CLOSED_US (3600ll * 1000000)
+static bool asked;  // this phone is typing the code
+static int wrong;
+static int64_t closed_until;
+static volatile uint32_t new_code;
+
+static bool closed(void) { return esp_timer_get_time() < closed_until; }
+static void code_result(bool good, int status) {
+  if (!asked) return;
+  asked = false;
+  if (good) { wrong = 0; return; }
+  if (status == BLE_HS_ENOTCONN || ++wrong < TRIES) return;  // it only went away
+  wrong = 0;
+  closed_until = esp_timer_get_time() + CLOSED_US;
+  new_code = pin = 100000 + esp_random() % 900000;
+}
+uint32_t bluetooth_new_code(void) {
+  const uint32_t c = new_code;
+  if (c) new_code = 0;
+  return c;
+}
 
 static void check_ready(void) {
   const bool ready = connection != BLE_HS_CONN_HANDLE_NONE && listening && paired;
@@ -61,7 +89,7 @@ static int event(struct ble_gap_event* e, void* arg) {
     case BLE_GAP_EVENT_CONNECT:
       if (e->connect.status != 0) { advertise(); break; }
       connection = e->connect.conn_handle;
-      listening = paired = false;
+      listening = paired = asked = false;
       ble_gap_security_initiate(connection);
       break;
     case BLE_GAP_EVENT_DISCONNECT:
@@ -76,13 +104,17 @@ static int event(struct ble_gap_event* e, void* arg) {
       break;
     case BLE_GAP_EVENT_ENC_CHANGE:
       paired = e->enc_change.status == 0 && ble_gap_conn_find(e->enc_change.conn_handle, &d) == 0 && d.sec_state.encrypted && d.sec_state.authenticated;
+      code_result(paired, e->enc_change.status);
       if (!paired) ble_gap_terminate(e->enc_change.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
       check_ready();
       break;
     case BLE_GAP_EVENT_REPEAT_PAIRING:
+      if (closed()) return BLE_GAP_REPEAT_PAIRING_IGNORE;
       if (ble_gap_conn_find(e->repeat_pairing.conn_handle, &d) == 0) ble_store_util_delete_peer(&d.peer_id_addr);
       return BLE_GAP_REPEAT_PAIRING_RETRY;
     case BLE_GAP_EVENT_PASSKEY_ACTION:
+      if (closed()) { ble_gap_terminate(e->passkey.conn_handle, BLE_ERR_REM_USER_CONN_TERM); break; }
+      asked = true;
       if (e->passkey.params.action == BLE_SM_IOACT_DISP) {
         struct ble_sm_io io = {.action = BLE_SM_IOACT_DISP, .passkey = pin};
         ble_sm_inject_io(e->passkey.conn_handle, &io);
