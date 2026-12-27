@@ -40,6 +40,14 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
           idf.py build
+      # nvs_flash_init() makes the permanent key lock without asking. Nothing in the firmware may call it.
+      - name: Check that only the typed command can make the key lock
+        run: |
+          . "$IDF_PATH/export.sh" > /dev/null
+          xtensa-esp32s3-elf-nm build/hopcell_halow.elf | cut -d" " -f3 | grep "^nvs_flash" | sort > names.txt
+          cat names.txt
+          grep -qx nvs_flash_init_partition names.txt
+          ! grep -qx nvs_flash_init names.txt
       - name: Check that other hardware and channels are refused
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
