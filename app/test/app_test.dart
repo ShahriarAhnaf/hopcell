@@ -12,6 +12,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hopcell/air.dart';
+import 'package:hopcell/backup.dart';
 import 'package:hopcell/cards.dart';
 import 'package:hopcell/chat.dart';
 import 'package:hopcell/connect.dart';
@@ -39,10 +40,12 @@ import 'package:hopcell/radio/pipe.dart';
 import 'package:hopcell/radio/radio.dart';
 import 'package:hopcell/radio/reactions.dart';
 import 'package:hopcell/radio/saved.dart';
+import 'package:hopcell/range.dart';
 import 'package:hopcell/remote.dart';
 import 'package:hopcell/safety.dart';
 import 'package:hopcell/screens.dart';
 import 'package:hopcell/settings.dart';
+import 'package:hopcell/terrain.dart';
 import 'package:hopcell/tools.dart';
 import 'package:hopcell/update.dart';
 import 'package:hopcell/voice.dart';
@@ -72,6 +75,8 @@ class PretendRadio extends Pipe {
   int battery = 4000; // millivolts
   int version = 5, share = 0;
   double lat = 51.01, lon = -104;
+  static final usualLora = [...le32(910525), ...le32(62500), 7, 5];
+  List<int> lora = usualLora;
   String gps = '', vars = 'gps:1,gps_interval:60'; // a HopCell radio's GPS wires, and what a MeshCore radio has
   int wait = 60000; // how long an answer to a text may take
   final texts = <String>[];
@@ -175,7 +180,7 @@ class PretendRadio extends Pipe {
       case 22:
         say([13, protocol, 50, 16, ...List.filled(16, 0), ...fixedText(hopcell ? 'HopCell radio' : 'Some board', 40), ...fixedText('1', 20), 0, 1]);
       case 1:
-        say([5, 1, 20, 22, ...key(99), ...le32(empty ? 0 : (lat * 1e6).round()), ...le32(empty ? 0 : (lon * 1e6).round()), 0, share, 0, 0, ...le32(910525), ...le32(62500), 7, 5, ...utf8.encode(name)]);
+        say([5, 1, 20, 22, ...key(99), ...le32(empty ? 0 : (lat * 1e6).round()), ...le32(empty ? 0 : (lon * 1e6).round()), 0, share, 0, 0, ...lora, ...utf8.encode(name)]);
       case 4:
         final all = empty ? <Contact>[] : people;
         say([2, ...le32(all.length)]);
@@ -223,6 +228,13 @@ class PretendRadio extends Pipe {
         final way = f.sublist(10);
         say([0x89, 0, 1, 0, 9, 9, 9, 9, 0, 0, 0, 0, 4, 40, 40]); // someone else's
         if (far) say([0x89, 0, way.length, 0, ...f.sublist(1, 9), ...way, for (var i = 0; i <= way.length; i++) (30 - 14 * i) & 255]);
+      case 11:
+        lora = f.sublist(1, 11);
+        say([0]);
+      case 57: // the regions of a repeater, after someone else's answer
+        say([6, 0, 7, 7, 7, 7, ...le32(1000)]);
+        say([0x8C, 0, 1, 2, 3, 4, 0, 0, 0, 0, ...utf8.encode('wrong')]);
+        if (far) say([0x8C, 0, 7, 7, 7, 7, 0, 0, 0, 0, ...utf8.encode('*,lakes,north')]);
       case 43:
         say([23, ...le32(0), ...le32(1000)]);
       case 14:
@@ -331,6 +343,7 @@ Future<void> connect([WidgetTester? t]) async {
 Future<void> leave(WidgetTester t) async {
   await t.pumpWidget(const SizedBox());
   await mesh.disconnect();
+  if (SosFollow.instance.isOn) SosFollow.instance.forget();
   await t.pump(const Duration(seconds: 100));
 }
 
@@ -1920,6 +1933,8 @@ void main() {
       await tap(t, find.text('Send'));
       await tap(t, find.text('Family'));
       expect(readLine(radio.texts.single)!.length, inInclusiveRange(3, 12));
+      await t.pump(const Duration(seconds: 5)); // the word "Sent" goes away
+      await t.pump(const Duration(seconds: 1));
       await tap(t, find.text('Keep'));
       expect(things.lines.length, 1);
     }));
@@ -1951,6 +1966,307 @@ void main() {
       expect(things.pins.single.name, 'Gate');
       expect(tabNow.value, 2);
     }));
+  });
+  group('how far it reaches', () {
+    const place = MethodChannel('hopcell/place');
+    setUp(() {
+      Air.instance.rested();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(place, (c) async => c.method == 'allow' || c.method == 'watch' ? true : null);
+    });
+    tearDown(() {
+      Coverage.instance.stop();
+      RangeTest.instance.stop();
+      PhoneGps.instance.end();
+      for (final k in ['coverage', 'links', 'loraWas', 'hidden', 'pins']) {
+        mesh.saved.app.remove(k);
+      }
+      radio.lora = PretendRadio.usualLora;
+      forget();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(place, null);
+    });
+    Future<void> tap(WidgetTester t, Finder f) async {
+      await t.tap(f);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    Future<void> gps(WidgetTester t, double lat, [double metres = 8]) async {
+      await t.binding.defaultBinaryMessenger.handlePlatformMessage(place.name, place.codec.encodeMethodCall(MethodCall('here', {'lat': lat, 'lon': -104.03, 'metres': metres, 'minutes': 0.0})), (_) {});
+      await t.pump();
+    }
+
+    /// Made-up land: this high at each place.
+    Land land(LatLngBounds b, double Function(LatLng p) high) => Land([
+      for (final (x, y) in Land.squares(b))
+        Heights(x, y, Float32List.fromList([
+          for (var j = 0; j < 256; j++)
+            for (var i = 0; i < 256; i++)
+              () {
+                final n = 1 << Heights.zoom, lon = (x + (i + .5) / 256) / n * 360 - 180, m = pi * (1 - 2 * (y + (j + .5) / 256) / n);
+                return high(LatLng(atan((exp(m) - exp(-m)) / 2) * 180 / pi, lon));
+              }(),
+        ])),
+    ]);
+    const a = LatLng(51.0, -104.1), b = LatLng(51.0, -103.957); // 10 km
+    final box = LatLngBounds(const LatLng(50.8, -104.4), const LatLng(51.2, -103.6));
+
+    test('heights come out of the picture', () {
+      final p = img.Image(width: 256, height: 256)..setPixelRgb(3, 2, 130, 88, 128);
+      expect(Heights.read(1, 2, img.encodePng(p))!.metres[2 * 256 + 3], closeTo(600.5, .01));
+      expect(Heights.read(1, 2, img.encodePng(img.Image(width: 9, height: 9))), isNull);
+      expect(Heights.read(1, 2, Uint8List.fromList([1, 2, 3])), isNull);
+    });
+    test('line of sight: flat land, a hill, and the curve of the earth', () {
+      final flat = land(box, (_) => 500);
+      expect(flat.at(a), closeTo(500, .1));
+      // 10 km over flat land: the earth rises 1.5 m halfway, and the wave wants 17 m free there.
+      final high = sightBetween(flat, a, 30, b, 30)!;
+      expect(high.metres, closeTo(10000, 60));
+      expect(high.clear, isTrue);
+      expect(high.room, closeTo(28.5, .6));
+      expect(high.wanted, closeTo(17.2, .6));
+      final low = sightBetween(flat, a, 10, b, 10)!;
+      expect((low.blocked, low.clear), (false, false));
+      expect(sightBetween(flat, a, 1, b, 1)!.blocked, isTrue);
+      final hill = land(box, (p) => (p.longitude + 104.03).abs() < .01 ? 560 : 500);
+      expect(sightBetween(hill, a, 30, b, 30)!.blocked, isTrue);
+      expect(sightBetween(hill, a, 90, b, 90)!.clear, isTrue);
+      expect(sightBetween(flat, a, 30, const LatLng(51, -101), 30), isNull); // not on the phone
+    });
+    test('what an antenna reaches stops behind a hill', () {
+      final hill = land(box, (p) => (p.longitude + 104.03).abs() < .005 ? 700 : 500), r = reachFrom((hill, a, 10, 9000, 0xFF1E7F45))!;
+      final p = img.decodePng(r.png)!;
+      bool seen(double lon) => p.getPixel(((lon - r.bounds.west) / (r.bounds.east - r.bounds.west) * p.width).floor(), p.height ~/ 2).a > 0;
+      expect(seen(-104.07), isTrue);
+      expect(seen(-104.0), isFalse);
+      expect(seen(-104.2), isTrue); // the other way there is no hill
+      expect(r.share, inExclusiveRange(.5, 1));
+      expect(reachFrom((Land([]), a, 10, 9000, 0)), isNull);
+    });
+    test('heights are kept on the phone', () async {
+      var asked = 0;
+      final was = Terrain.client, png = img.encodePng(img.Image(width: 256, height: 256)..clear(img.ColorRgb8(129, 244, 0)));
+      addTearDown(() => Terrain.client = was);
+      Terrain.client = MockClient((r) async {
+        asked++;
+        expect(r.url.host, 's3.amazonaws.com');
+        return http.Response.bytes(png, 200);
+      });
+      expect((await Terrain.between(a, b))!.at(a), 500);
+      expect(asked, greaterThan(0));
+      Terrain.client = MockClient((_) async => throw const SocketException('no internet'));
+      Terrain.forget();
+      expect((await Terrain.between(a, b))!.at(b), 500);
+      expect(await Terrain.between(a, const LatLng(52, -103)), isNull);
+      await (await Terrain.folder()).delete(recursive: true);
+      Terrain.forget();
+    });
+    testWidgets('the coverage recorder keeps the best of each place', (t) async {
+      PhoneGps.instance.start();
+      await connect(t);
+      final c = Coverage.instance;
+      void hear(int snr) => radio.say([0x88, snr * 4 & 255, 0xA0, 0x15, 2, 0x11, 4, 1, 2, 3]);
+      hear(9);
+      expect(await c.start(), isTrue);
+      hear(9);
+      expect(c.spots, isEmpty); // no place yet
+      await gps(t, 51.0201);
+      hear(3);
+      hear(7);
+      hear(5);
+      expect([for (final s in c.spots) s.snr], [7]);
+      expect(const Distance().as(LengthUnit.Meter, c.spots.single.at, const LatLng(51.0201, -104.03)), lessThan(100));
+      await gps(t, 51.05, 400); // too rough
+      hear(9);
+      await gps(t, 51.03);
+      radio.say([0x88, 40, 0xC0, 0x15, 0, 1, 2, 3]); // someone's own radio, not a repeater
+      expect(c.spots.length, 1);
+      hear(-4);
+      expect(c.spots.length, 2);
+      c.stop();
+      await gps(t, 51.06);
+      hear(9);
+      expect(c.spots.length, 2);
+      await leave(t);
+    });
+    testWidgets('the range test asks once a minute and stops by itself', (t) async {
+      PhoneGps.instance.start();
+      await connect(t);
+      final test = RangeTest.instance, start = DateTime.now();
+      radio.sent.clear();
+      Iterable<List<int>> traces() => radio.sent.where((f) => f[0] == 36);
+      expect(await test.start(radio.people[4]), isTrue);
+      await gps(t, 51.02);
+      await t.pump(const Duration(seconds: 1));
+      expect(traces().length, 1);
+      await test.look(start.add(const Duration(seconds: 30)));
+      expect(traces().length, 1);
+      radio.far = false;
+      Air.instance.rested();
+      unawaited(test.look(start.add(const Duration(minutes: 2))));
+      await t.pump(const Duration(seconds: 10));
+      radio.far = true;
+      expect(traces().length, 2);
+      expect([for (final x in test.tries) x.snr == null], [true, false]);
+      for (var i = 3; i < 80; i++) {
+        Air.instance.rested();
+        await test.look(start.add(Duration(minutes: i)));
+      }
+      expect(traces().length, RangeTest.most);
+      expect(test.isOn, isFalse);
+      expect(test.best, closeTo(5400, 200));
+      await leave(t);
+    });
+    testWidgets('the LoRa scan listens on each setting and puts mine back', (t) async {
+      await connect(t);
+      final scan = LoraScan.instance, was = LoraScan.each;
+      LoraScan.each = const Duration(seconds: 2);
+      addTearDown(() => LoraScan.each = was);
+      radio.lora = [...le32(910525), ...le32(62500), 8, 5];
+      await mesh.disconnect();
+      await connect(t);
+      radio.sent.clear();
+      unawaited(scan.scan());
+      await t.pump(const Duration(milliseconds: 500));
+      radio.say([0x88, 26, 0xA6, 4 << 2 | 1, 0, 1, 2, 3]);
+      await t.pump(const Duration(seconds: 2));
+      expect(scan.now!.spreading, 7);
+      radio.say([0x88, 26, 0xA6, 4 << 2 | 1, 0, 1, 2, 3]);
+      radio.say([0x88, 26, 0xA6, 4 << 2 | 1, 0, 1, 2, 3]);
+      await t.pump(const Duration(seconds: 20));
+      await t.pump(const Duration(seconds: 1));
+      expect(scan.now, isNull);
+      expect(scan.heard.values, [1, 2, 0, 0]);
+      expect(radio.lora, [...le32(910525), ...le32(62500), 8, 5]);
+      expect(mesh.saved.app['loraWas'], isNull);
+      // The phone died in the middle of a scan.
+      radio.lora = [...le32(910525), ...le32(250000), 11, 5];
+      await mesh.disconnect();
+      mesh.saved.app['loraWas'] = {'key': hex(key(99)), 'khz': 910525, 'hz': 62500, 'sf': 8, 'cr': 5};
+      scan.start();
+      await connect(t);
+      await t.pump(const Duration(seconds: 2));
+      expect(radio.lora, [...le32(910525), ...le32(62500), 8, 5]);
+      expect(mesh.saved.app['loraWas'], isNull);
+      await leave(t);
+    });
+    testWidgets('who hears whom, from the routes of packets', (t) async {
+      await connect(t);
+      Links.instance.start();
+      radio.say([0x88, 26, 0xA6, 5 << 2 | 1, 2, 5, 4, 1, 2, 3]);
+      radio.say([0x88, 26, 0xA6, 5 << 2 | 1, 3, 4, 5, 0x33, 1, 2, 3]); // 33 is nobody that is known
+      radio.say([0x88, 26, 0xA6, 5 << 2 | 2, 2, 5, 6, 1, 2, 3]); // a way still to go says nothing
+      expect([for (final (a, b) in Links.instance.known) '${a.name} ${b.name}'], ['Ridge Hilltop']);
+      Links.instance.add(['05', '06'], DateTime.now().add(const Duration(days: 8)));
+      expect(Links.instance.known.length, 1); // the old ones are gone
+      await leave(t);
+    });
+    testWidgets('the regions of a repeater', (t) async {
+      await connect(t);
+      expect(await Air.instance.regions(radio.people[4]), ['*', 'lakes', 'north']);
+      expect(radio.sent.last, [57, ...key(5), 1, 0]);
+      Air.instance.rested();
+      final far = Contact(key: key(5), name: 'Hilltop', kind: Kind.repeater, routeLength: 3, route: Uint8List.fromList([1, 2, 3, ...List.filled(61, 0)]));
+      await Air.instance.regions(far);
+      expect(radio.sent.last.sublist(33), [1, 3, 3, 2, 1]);
+      Air.instance.rested();
+      await expectLater(Air.instance.regions(far.but(routeLength: Contact.noRoute)), throwsA(isA<NoRoute>()));
+      await leave(t);
+    });
+    testWidgets('a backup has everything but secrets, and brings it back', (t) async {
+      radio.hopcell = false;
+      radio.protocol = 14;
+      addTearDown(() {
+        radio.hopcell = true;
+        radio.protocol = 10;
+      });
+      await connect(t);
+      mesh.saved.app['pins'] = [{'name': 'Camp', 'lat': 51.02, 'lon': -104.03}];
+      late Backup b;
+      unawaited(Backup.make().then((x) => b = x));
+      await t.pump(const Duration(seconds: 20));
+      final s = b.text;
+      expect(s, contains(hex(radio.groups[3].secret)));
+      expect((b.radio!['knobs'] as Map).keys, isNot(contains('pin')));
+      expect(b.radio!['sf'], 7);
+      final back = Backup.read(s)!;
+      expect(back.text, s);
+      for (final bad in ['', '{}', '[1]', s.substring(0, s.length ~/ 2), s.replaceFirst('"khz"', '"kHz"')]) {
+        expect(Backup.read(bad), isNull);
+      }
+      expect(Backup.read(s.replaceFirst('"app": {', '"app": {"notify": 5, "stay": true,'))!.app.keys, isNot(anyElement(isIn(['notify', 'stay']))));
+      // Into a radio that has some of it already.
+      radio.sent.clear();
+      back.putApp();
+      expect((mesh.saved.app['pins'] as List).length, 1);
+      final more = Backup(b.made, b.app, [...b.contacts, person(44, 'New one')], [...b.channels, ('Camp', List.filled(16, 9))], {...b.radio!, 'sf': 8, 'name': 'Pocket'});
+      expect(await more.putPeople(), (2, 0));
+      expect(radio.sent.where((f) => f[0] == 9).length, 1);
+      late List<String> no;
+      unawaited(more.putRadio().then((x) => no = x));
+      await t.pump(const Duration(seconds: 20));
+      expect(no, isEmpty);
+      expect(radio.lora[8], 8);
+      expect(radio.name, 'Pocket');
+      radio.name = 'Jordan';
+      await leave(t);
+    });
+    testWidgets('the backup page', (t) => open(t, BackupScreen(found: Backup(now, const {}, [person(1, 'Robin')], const [], const {'name': 'Jordan', 'khz': 910525, 'hz': 62500, 'sf': 7, 'cr': 5, 'power': 20, 'knobs': <String, dynamic>{}})), 'reach-backup'));
+    testWidgets('the coverage page', (t) => open(t, const CoverageScreen(), 'reach-coverage'));
+    testWidgets('the LoRa scan page', (t) => open(t, const LoraScanScreen(), 'reach-scan'));
+    testWidgets('the range page', (t) => open(t, const RangeScreen(), 'reach-range', then: () async {
+      await tap(t, find.text('Start'));
+      expect(find.text('Hilltop'), findsOneWidget);
+      expect(find.text('Robin'), findsNothing);
+      await tap(t, find.text('Hilltop'));
+      await t.pump(const Duration(seconds: 2));
+      expect(find.text('Testing with Hilltop'), findsOneWidget);
+      await tap(t, find.text('Stop'));
+    }));
+    testWidgets('coverage and links on the map', (t) => open(t, const Scaffold(body: MapTab(ground: SizedBox.expand())), 'reach-map', ready: () {
+      MapThings.instance
+        ..show('coverage', yes: true)
+        ..show('links', yes: true);
+      Links.instance.add(['05', '04'], DateTime.now());
+      for (var i = 0; i < 30; i++) {
+        Coverage.instance.add(Place(51.0 + i * .002, -104.06 + i * .003, 5, 0), i % 7 == 6 ? null : 11 - i * .6, DateTime.now());
+      }
+    }, then: () async {
+      await t.longPressAt(const Offset(200, 420));
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      await tap(t, find.text('What an antenna here could reach'));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('Antenna 6 m above the ground'), findsOneWidget);
+      t.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+    }));
+    testWidgets('the line of sight page', (t) async {
+      final was = Terrain.client;
+      addTearDown(() => Terrain.client = was);
+      await t.runAsync(() async {
+        final rough = land(LatLngBounds.fromPoints([a, b]), (p) => 520 + 22 * sin(p.longitude * 190) + 12 * sin(p.longitude * 610)), squares = Land.squares(LatLngBounds.fromPoints([a, b]));
+        final pngs = <String, Uint8List>{};
+        for (final (x, y) in squares) {
+          final p = img.Image(width: 256, height: 256), n = 1 << Heights.zoom;
+          for (final c in p) {
+            final h = rough.at(LatLng(51, ((x + (c.x + .5) / 256) / n * 360 - 180).clamp(-104.1, -103.957))) + 32768;
+            c.setRgb(h ~/ 256, (h % 256).floor(), (h * 256 % 256).floor());
+          }
+          pngs['$x/$y.png'] = img.encodePng(p);
+        }
+        Terrain.client = MockClient((r) async => http.Response.bytes(pngs.entries.firstWhere((e) => r.url.path.endsWith(e.key)).value, 200));
+        await Terrain.between(a, b);
+      });
+      await open(t, const SightScreen('Hilltop', a, 'Ridge', b), 'reach-sight', then: () async {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+        await t.pump(const Duration(seconds: 1));
+        expect(find.text('Hilltop to Ridge, 10 km'), findsOneWidget);
+        expect(find.byType(Slider), findsNWidgets(2));
+      });
+      Terrain.forget();
+    });
   });
   group('staying safe', () {
     const place = MethodChannel('hopcell/place');

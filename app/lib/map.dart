@@ -17,8 +17,11 @@ import 'person_tools.dart' show howFar;
 import 'places.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
+import 'range.dart';
 import 'screens.dart';
 import 'settings.dart';
+import 'terrain.dart';
+import 'tools.dart' show barsFor;
 
 final _wanted = ValueNotifier<String?>(null);
 final _things = MapThings.instance;
@@ -49,6 +52,8 @@ class _MapTabState extends State<MapTab> {
   List<TraceStep>? _steps;
   bool _tracing = false;
   List<LatLng>? _drawing; // drawing a line
+  Reach? _reach; // what an antenna could see
+  String _reachWords = '';
 
   final MeshRadio _radio = HopCellLink.instance.radio;
 
@@ -134,7 +139,7 @@ class _MapTabState extends State<MapTab> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([everything(), _things, _trails, CanadaMap.instance, LiveShare.instance]),
+    listenable: Listenable.merge([everything(), _things, _trails, CanadaMap.instance, LiveShare.instance, Coverage.instance, Links.instance]),
     builder: (context, _) {
       final l = Look.of(context);
       final me = _me, middle = _middle, known = _known;
@@ -165,7 +170,7 @@ class _MapTabState extends State<MapTab> {
                 FocusManager.instance.primaryFocus?.unfocus();
                 setState(() => _picked = null);
               },
-              onLongPress: (_, p) => holdSheet(context, p, putRadio: _canPutMe ? () => unawaited(_putMe(p)) : null),
+              onLongPress: (_, p) => holdSheet(context, p, onReach: () => unawaited(_look(p)), putRadio: _canPutMe ? () => unawaited(_putMe(p)) : null),
             ),
             children: [
               if (widget.ground != null)
@@ -176,7 +181,11 @@ class _MapTabState extends State<MapTab> {
                 TileLayer(key: const ValueKey('world'), urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'io.github.bclml.hopcell', maxNativeZoom: 19, tileBuilder: l == Look.night ? darkModeTileBuilder : null),
               if (_things.shows('areas'))
                 CircleLayer(circles: [for (final a in _things.areas) CircleMarker(point: a.at, radius: a.metres.toDouble(), useRadiusInMeter: true, color: l.pine.withValues(alpha: .12), borderColor: l.pine, borderStrokeWidth: 1.5)]),
+              if (_reach case final r?) OverlayImageLayer(overlayImages: [OverlayImage(bounds: r.bounds, imageProvider: MemoryImage(r.png))]),
+              if (_things.shows('coverage'))
+                CircleLayer(circles: [for (final s in Coverage.instance.spots) CircleMarker(point: s.at, radius: 6, color: (s.snr == null || barsFor(s.snr!) < 2 ? l.red : barsFor(s.snr!) < 4 ? l.blaze : l.ok).withValues(alpha: .75))]),
               PolylineLayer(polylines: [
+                if (_things.shows('links')) for (final (a, b) in Links.instance.known) if (a.hasPlace && b.hasPlace) Polyline(points: [_at(a), _at(b)], strokeWidth: 2, color: l.pine),
                 if (_things.shows('lines')) for (final x in _things.lines) if (x.points.length > 1) Polyline(points: x.points, strokeWidth: 4, color: l.pine),
                 if (trail != null && trail.points.length > 1) Polyline(points: [for (final p in trail.points) p.at], strokeWidth: 4, color: l.blaze),
                 if (_drawing != null && _drawing!.length > 1) Polyline(points: [..._drawing!], strokeWidth: 4, color: l.blaze),
@@ -365,6 +374,10 @@ class _MapTabState extends State<MapTab> {
         TextButton(onPressed: () => setState(() => _drawing = null), child: const Text('Done')),
       ]);
     }
+    if (_reachWords.isNotEmpty) return bar('What an antenna could reach', _reachWords, [if (_reach != null) OutlinedButton(onPressed: () => setState(() {
+      _reach = null;
+      _reachWords = '';
+    }), child: const Text('Hide'))]);
     if (_trails.now case final t?) return bar('Recording your trail', howFar(t.metres), [FilledButton(onPressed: _trails.stop, child: const Text('Stop'))]);
     if (map.busy) return bar('Saving the map', '${map.done} of ${map.wanted} squares', [OutlinedButton(onPressed: map.stop, child: const Text('Stop'))]);
     if (_trails.shown case final t?) return bar('Your trail', '${howFar(t.metres)}, ${t.took.inMinutes} min', [OutlinedButton(onPressed: () => _trails.show(null), child: const Text('Hide'))]);
@@ -385,6 +398,24 @@ class _MapTabState extends State<MapTab> {
       _steps = s;
     });
     if (ok && s == null) say(context, 'It did not come back. One of them may be out of range.');
+  }
+
+  Future<void> _look(LatLng p) async {
+    final want = await askReach(context);
+    if (want == null || !mounted) return;
+    final (high, metres) = want, colour = Look.of(context).ok;
+    setState(() {
+      _reach = null;
+      _reachWords = 'Reading the land...';
+    });
+    final (r, wrong) = await workOutReach(p, high, metres, colour);
+    if (!mounted) return;
+    setState(() {
+      _reach = r;
+      _reachWords = r == null ? '' : 'Green is in sight of an antenna ${high.round()} m high, up to ${howFar(metres)} away. An estimate: trees and buildings are not in it. ${Terrain.thanks}';
+    });
+    if (r == null) return say(context, wrong!);
+    _map.fitCamera(CameraFit.bounds(bounds: r.bounds, padding: const EdgeInsets.all(8)));
   }
 
   bool get _canPutMe => _radio.isOn && _radio.self != null && HopCellLink.instance.status?.isTower != true;

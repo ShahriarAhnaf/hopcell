@@ -145,8 +145,9 @@ class MapThings extends ChangeNotifier {
 
   // --- What the map shows ---
 
-  bool shows(String layer) => !_all('hidden').contains(layer);
-  void show(String layer, {required bool yes}) => _keep('hidden', [for (final x in _all('hidden')) if (x != layer) x, if (!yes) layer]);
+  static const _offAtFirst = {'coverage', 'links'};
+  bool shows(String layer) => _all('hidden').contains(layer) == _offAtFirst.contains(layer);
+  void show(String layer, {required bool yes}) => _keep('hidden', [for (final x in _all('hidden')) if (x != layer) x, if (yes == _offAtFirst.contains(layer)) layer]);
   bool get canada => _radio.saved.app['canadaMap'] == true;
   set canada(bool yes) {
     _radio.saved.app['canadaMap'] = yes;
@@ -256,7 +257,7 @@ class Trail {
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<gpx version="1.1" creator="HopCell" xmlns="http://www.topografix.com/GPX/1/1">',
     '<trk><name>HopCell trail</name><trkseg>',
-    for (final p in points) '<trkpt lat="${p.at.latitude}" lon="${p.at.longitude}"><time>${p.time.toUtc().toIso8601String()}</time></trkpt>',
+    for (final p in points) '<trkpt lat="${p.at.latitude}" lon="${p.at.longitude}"><time>${DateTime.fromMillisecondsSinceEpoch(p.time.millisecondsSinceEpoch, isUtc: true).toIso8601String()}</time></trkpt>',
     '</trkseg></trk>',
     '</gpx>',
     '',

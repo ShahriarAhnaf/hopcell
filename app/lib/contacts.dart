@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 
 import 'cards.dart';
 import 'chat.dart';
@@ -211,8 +212,10 @@ void contactSheet(BuildContext context, Contact c) => unawaited(showModalBottomS
             if (c.kind != Kind.repeater) item(Icons.schedule_send_outlined, 'Send a message later', () => goTo(context, LaterScreen(person: c))),
             if (c.kind != Kind.repeater) item(Icons.save_alt, 'Save the messages as a file', () => unawaited(exportMessages(context, c.id, c.name))),
             if (c.kind == Kind.repeater) item(Icons.show_chart, 'Signal history', () => goTo(context, SignalScreen(c))),
+            if (c.kind == Kind.repeater) item(Icons.public, 'Its regions', () => unawaited(askRegions(context, c)), on: on),
             item(Icons.network_ping, 'Ping', () => unawaited(ping(context, c)), on: on),
             if (c.hasPlace) item(Icons.explore_outlined, 'Compass', () => goTo(context, CompassScreen(c.name, c.lat!, c.lon!, seen: c.lastHeard))),
+            if (c.hasPlace) item(Icons.landscape_outlined, 'Line of sight', () => sightFrom(context, c.name, LatLng(c.lat!, c.lon!))),
             if (c.kind == Kind.person) ...safetyItems(context, sheet, person: c),
             if (c.kind == Kind.person) liveItem(context, sheet, person: c),
             if (c.kind == Kind.person) item(Icons.checklist, 'Shared lists', () => goTo(context, ListsScreen(person: c))),

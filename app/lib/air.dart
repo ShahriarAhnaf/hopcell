@@ -211,6 +211,37 @@ class Air extends ChangeNotifier {
     }
   }
 
+  /// The regions a repeater passes messages on for. It tells anyone, without signing in, but only along
+  /// a known route. Null: no answer.
+  Future<List<String>?> regions(Contact c) async {
+    final hops = c.hops, size = (c.routeLength >> 6) + 1;
+    if (hops == null || hops * size > c.route.length) throw NoRoute();
+    _spend();
+    final back = Completer<Uint8List>(), early = <Uint8List>[];
+    List<int>? tag;
+    bool mine(Uint8List f) => listEquals(f.sublist(2, 6), tag);
+    final sub = _radio.frames.listen((f) {
+      if (f[0] != 0x8C || f.length < 10) return;
+      if (tag == null) {
+        early.add(f);
+      } else if (mine(f) && !back.isCompleted) {
+        back.complete(f);
+      }
+    });
+    try {
+      final home = [for (var i = hops - 1; i >= 0; i--) ...c.route.sublist(i * size, (i + 1) * size)];
+      final sent = await _radio.ask([57, ...c.key, 1, c.routeLength, ...home], {6});
+      tag = sent.sublist(2, 6);
+      final f = early.where(mine).firstOrNull ?? await back.future.timeout(Duration(milliseconds: FrameReader(sent, 6).u32().clamp(1000, 60000) * 3 ~/ 2 + 2000));
+      final r = FrameReader(f, 10);
+      return [for (final s in r.rest().split(',')) if (s.trim().isNotEmpty) s.trim()];
+    } on TimeoutException catch (_) {
+      return null;
+    } finally {
+      unawaited(sub.cancel());
+    }
+  }
+
   /// Background noise in dBm, and the signal of the last packet. Nothing is sent.
   Future<int> noise() async => FrameReader(await _radio.ask([56, 1], {24}), 2).i16();
 }
@@ -221,6 +252,12 @@ class Ping {
   final double? snr; // how well the last step before it was heard
   Ping(this.took, this.there, this.back, this.snr);
   String get words => there == 0 && back == 0 ? 'It is in direct range.' : 'There: $there ${there == 1 ? 'hop' : 'hops'}. Back: $back ${back == 1 ? 'hop' : 'hops'}.';
+}
+
+class NoRoute extends RadioRefused {
+  NoRoute() : super(0);
+  @override
+  String toString() => 'The way to it is not known yet. Write to it or sign in once first.';
 }
 
 class TooSoon extends RadioRefused {

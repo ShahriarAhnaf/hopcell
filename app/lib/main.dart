@@ -13,6 +13,7 @@ import 'message_tools.dart';
 import 'notices.dart';
 import 'old.dart';
 import 'place.dart';
+import 'range.dart';
 import 'safety.dart';
 
 final _link = HopCellLink.instance;
@@ -29,6 +30,8 @@ Future<void> main() async {
   Later.instance.start();
   MapThings.instance.start();
   CheckIns.instance.start();
+  Links.instance.start();
+  LoraScan.instance.start();
   SosFollow.instance.start();
   unawaited(bringOld(_radio));
   _radio.reconnect();

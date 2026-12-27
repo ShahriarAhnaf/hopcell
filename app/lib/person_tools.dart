@@ -43,6 +43,22 @@ Future<void> ping(BuildContext context, Contact c) async {
   );
 }
 
+/// Which regions a repeater passes messages on for.
+Future<void> askRegions(BuildContext context, Contact c) async {
+  say(context, 'Asking...');
+  List<String>? all;
+  if (!await attempt(context, () async => all = await Air.instance.regions(c)) || !context.mounted) return;
+  if (all == null) return say(context, 'No answer from ${c.name}.');
+  await showDialog<void>(
+    context: context,
+    builder: (d) => AlertDialog(
+      title: Text('Regions of ${c.name}'),
+      content: Text(all!.isEmpty ? 'It has none.' : 'It passes these on:\n${all!.map((r) => r == '*' ? 'Messages without a region' : r).join('\n')}'),
+      actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('OK'))],
+    ),
+  );
+}
+
 // --- Is it really them? ---
 
 /// The same on both phones, and only for these two keys: 20 digits.

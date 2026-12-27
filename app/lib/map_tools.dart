@@ -17,6 +17,7 @@ import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart' show askText;
 import 'settings.dart';
+import 'terrain.dart';
 
 final _radio = MeshRadio.instance;
 final _things = MapThings.instance;
@@ -72,12 +73,57 @@ Future<void> sendFromMap(BuildContext context, String Function(int most) text) a
 
 // --- Press and hold on the map ---
 
-void holdSheet(BuildContext context, LatLng p, {VoidCallback? putRadio}) => unawaited(_sheet(context, inNumbers(p), (sheet) => [
+void holdSheet(BuildContext context, LatLng p, {VoidCallback? putRadio, VoidCallback? onReach}) => unawaited(_sheet(context, inNumbers(p), (sheet) => [
   _sheetItem(sheet, Icons.push_pin_outlined, 'Put a pin here', () => unawaited(_newPin(context, p))),
   _sheetItem(sheet, Icons.explore_outlined, 'Compass to here', () => goTo(context, CompassScreen('this place', p.latitude, p.longitude))),
   _sheetItem(sheet, Icons.notifications_active_outlined, 'Tell me when someone comes or leaves', () => goTo(context, NewAreaScreen(p))),
+  _sheetItem(sheet, Icons.landscape_outlined, 'Line of sight', () => sightFrom(context, 'this place', p)),
+  if (onReach != null) _sheetItem(sheet, Icons.cell_tower, 'What an antenna here could reach', onReach),
   if (putRadio != null) _sheetItem(sheet, Icons.my_location, 'My radio is here', putRadio),
 ]));
+
+/// Asks where the other antenna is, then looks at the land between.
+void sightFrom(BuildContext context, String name, LatLng p) {
+  final me = _radio.hasPlace ? LatLng(_radio.self!.lat, _radio.self!.lon) : null;
+  final others = _radio.contacts.where((c) => c.hasPlace && c.name != name).toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  if (me == null && others.isEmpty) return say(context, 'There is no other place to look at yet.');
+  void go(String from, LatLng a) => goTo(context, SightScreen(from, a, name, p));
+  unawaited(_sheet(context, 'Line of sight from', (sheet) => [
+    if (me != null) _sheetItem(sheet, Icons.my_location, 'My radio', () => go('My radio', me)),
+    for (final c in others) _sheetItem(sheet, c.kind == Kind.person ? Icons.person_outline : Icons.cell_tower, c.name, () => go(c.name, LatLng(c.lat!, c.lon!))),
+  ]));
+}
+
+/// How high the antenna stands and how far to look. Null: never mind.
+Future<(double high, double metres)?> askReach(BuildContext context) {
+  var high = 6.0, far = 10.0;
+  return showModalBottomSheet<(double, double)>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheet) => StatefulBuilder(
+      builder: (sheet, set) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('What an antenna here could reach', textAlign: TextAlign.center, style: smallTitle(sheet)),
+              const SizedBox(height: 16),
+              Text('Antenna ${high.round()} m above the ground'),
+              Slider(value: high, min: 1, max: 60, divisions: 59, onChanged: (v) => set(() => high = v)),
+              Text('Look up to ${far.round()} km away'),
+              Slider(value: far, min: 5, max: 30, divisions: 5, onChanged: (v) => set(() => far = v)),
+              const SizedBox(height: 8),
+              FilledButton(onPressed: () => Navigator.pop(sheet, (high, far * 1000)), child: const Text('Show it')),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
 
 Future<void> _newPin(BuildContext context, LatLng p, {String start = ''}) async {
   final name = await askText(context, 'Name of the pin', start: start, max: pinName);
@@ -166,7 +212,7 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
               ]),
             ),
             const Divider(height: 1),
-            for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert')])
+            for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert'), ('coverage', 'My coverage'), ('links', 'Who hears whom')])
               SwitchListTile(title: Text(words), value: _things.shows(layer), onChanged: (v) => _things.show(layer, yes: v)),
             const Divider(height: 1),
             _sheetItem(sheet, Icons.route_outlined, 'Trace a path', onTrace),

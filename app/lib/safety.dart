@@ -88,6 +88,9 @@ class SosFollow extends ChangeNotifier {
     _keep(null);
   }
 
+  @visibleForTesting
+  void forget() => _end();
+
   /// Whether everyone who got the SOS was told that it is over.
   Future<bool> cancel() async {
     final ids = to;

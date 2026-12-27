@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
+import 'backup.dart';
 import 'connect.dart';
 import 'device.dart';
 import 'home.dart';
@@ -172,6 +173,7 @@ class SettingsTab extends StatelessWidget {
             Panel(children: [
               row(Icons.notifications_outlined, 'Notifications', noticesInWords(), const NoticesScreen()),
               row(Icons.system_update_alt, 'Updates', hop && (s.updateWaiting || s.updateReady) ? 'A newer version is waiting' : 'App and firmware', const UpdatesScreen()),
+              row(Icons.save_outlined, 'Backup', 'Your settings, contacts and channels in a file', const BackupScreen()),
               if (hop) row(Icons.terminal, 'Command line', 'Everything the radio can do', const CommandScreen()),
               row(Icons.bug_report_outlined, 'Report a problem', 'Sends a log to GitHub', const ReportScreen()),
             ]),

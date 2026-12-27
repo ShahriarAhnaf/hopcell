@@ -11,6 +11,7 @@ import 'look.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart';
+import 'range.dart';
 import 'settings.dart';
 
 final _radio = MeshRadio.instance;
@@ -42,6 +43,9 @@ class ToolsTab extends StatelessWidget {
               row(Icons.route, 'Trace a path', 'The signal at each step of a route', const TraceScreen()),
               row(Icons.receipt_long, 'Packet log', 'Everything the radio hears over LoRa', const PacketsScreen()),
               row(Icons.show_chart, 'Background noise', 'How quiet the LoRa channel is here', const NoiseScreen()),
+              row(Icons.social_distance, 'Range test', 'Asks a repeater every minute while you walk', const RangeScreen()),
+              row(Icons.edit_location_outlined, 'Coverage recorder', 'Writes down the signal wherever you go', const CoverageScreen()),
+              row(Icons.tune, 'LoRa settings scan', 'Finds which settings are in use around you', const LoraScanScreen()),
               row(Icons.difference_outlined, 'Duplicate IDs', 'Repeaters a route can\'t tell apart', const SameIdsScreen()),
             ]),
           ],
