@@ -894,6 +894,7 @@ void main() {
   testWidgets('Public has no file button', (t) async {
     await connect(t);
     radio.status(tower: false);
+    radio.say([0xD9, ...key(1), 1, 1]);
     for (final (screen, n) in [(ConversationScreen(group: radio.groups[1]), 0), (ConversationScreen(group: radio.groups[0]), 0), (ConversationScreen(group: radio.groups[2]), 0), (ConversationScreen(group: radio.groups[3]), 1), (ConversationScreen(person: radio.people.first), 1)]) {
       await t.pumpWidget(MaterialApp(theme: hopTheme(Look.day), home: screen));
       await t.pump(const Duration(seconds: 1));
@@ -901,7 +902,7 @@ void main() {
       await t.pumpWidget(const SizedBox());
     }
     await leave(t);
-    });
+  });
   group('updating the app', () {
     final u = AppUpdate.instance;
     final apk = Uint8List.fromList(List.generate(300000, (i) => i * 31 & 255));
