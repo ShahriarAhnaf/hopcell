@@ -521,7 +521,9 @@ class MeshRadio extends ChangeNotifier {
 
   /// The last place the same person shared here, if that is still going on.
   static Message? _liveBefore(Conversation here, Message m) {
-    if (m.command || !isLive(m.text)) return null;
+    if (m.command) return null;
+    if (m.text.startsWith(sosUpdate)) return here.messages.reversed.take(200).where((x) => x.mine == m.mine && x.who == m.who && x.text.startsWith(sosUpdate)).firstOrNull;
+    if (!isLive(m.text)) return null;
     for (final x in here.messages.reversed.take(200)) {
       final l = x.mine == m.mine && x.who == m.who && !x.command ? readLive(x.text) : null;
       if (l != null) return x.at.add(l.$3 + const Duration(minutes: 5)).isAfter(m.at) ? x : null;

@@ -22,6 +22,7 @@ import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'radio/reactions.dart';
 import 'radio/saved.dart';
+import 'safety.dart';
 import 'screens.dart' show EmergencyButton;
 import 'settings.dart' show attempt;
 import 'voice.dart';
@@ -530,7 +531,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                   constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .3),
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-                    child: EmergencyButton(_group!, key: ValueKey(_group!.id)),
+                    child: Column(children: [SosOverButton(_group!.id), EmergencyButton(_group!, key: ValueKey(_group!.id))]),
                   ),
                 ),
               Expanded(
@@ -684,6 +685,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               Expanded(child: LinearProgressIndicator(value: file)),
             ]),
           ),
+        CheckInBar(_id(_person, _group)),
         ..._publicVoice(l),
         if (empty && !talking && _link.ready.isNotEmpty && _link.isHopCell)
           SizedBox(

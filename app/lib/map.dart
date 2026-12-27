@@ -86,6 +86,18 @@ class _MapTabState extends State<MapTab> {
     });
   }
 
+  void _pick(List<Contact> way) => setState(() {
+    _way = way;
+    _steps = null;
+  });
+
+  void _begin({List<Contact>? way, List<LatLng>? drawing}) => setState(() {
+    _way = way;
+    _drawing = drawing;
+    _steps = null;
+    _picked = null;
+  });
+
   void _goThere() {
     if (wantedPlace.value == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -109,7 +121,7 @@ class _MapTabState extends State<MapTab> {
 
   void _show(Contact c) {
     if (_way != null) {
-      if (c.kind == Kind.repeater && _way!.length < 20 && !_tracing) setState(() => (_way, _steps) = ([..._way!, c], null));
+      if (c.kind == Kind.repeater && _way!.length < 20 && !_tracing) _pick([..._way!, c]);
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
@@ -232,8 +244,8 @@ class _MapTabState extends State<MapTab> {
                     if (middle != null) _tool(l, Icons.my_location, me != null ? 'Go to me' : 'Go to the middle', () => _map.move(middle, 13)),
                     _tool(l, Icons.layers_outlined, 'Layers', () => layersSheet(
                       context,
-                      onTrace: () => setState(() => (_way, _steps, _drawing, _picked) = ([], null, null, null)),
-                      onDraw: () => setState(() => (_drawing, _way, _picked) = ([], null, null)),
+                      onTrace: () => _begin(way: []),
+                      onDraw: () => _begin(drawing: []),
                       onSave: () => unawaited(saveArea(context, _map.camera.visibleBounds)),
                     )),
                     if (LiveShare.instance.isOn) _tool(l, Icons.location_off_outlined, 'Stop sharing where I am', () => unawaited(LiveShare.instance.stop())),
@@ -330,7 +342,7 @@ class _MapTabState extends State<MapTab> {
             : way.map((c) => c.name).join(', '),
         [
           FilledButton(onPressed: way.isEmpty || _tracing || !_radio.isOn ? null : () => unawaited(_trace()), child: Text(_tracing ? 'Waiting...' : 'Trace')),
-          OutlinedButton(onPressed: way.isEmpty || _tracing ? null : () => setState(() => (_way, _steps) = (way.sublist(0, way.length - 1), null)), child: const Text('Undo')),
+          OutlinedButton(onPressed: way.isEmpty || _tracing ? null : () => _pick(way.sublist(0, way.length - 1)), child: const Text('Undo')),
           TextButton(onPressed: () => setState(() => _way = null), child: const Text('Done')),
         ],
       );
@@ -361,11 +373,17 @@ class _MapTabState extends State<MapTab> {
 
   Future<void> _trace() async {
     final way = _way!;
-    setState(() => (_tracing, _steps) = (true, null));
+    setState(() {
+      _tracing = true;
+      _steps = null;
+    });
     List<TraceStep>? s;
     final ok = await attempt(context, () async => s = await Air.instance.trace([for (final c in way) c.id.substring(0, 2)]));
     if (!mounted) return;
-    setState(() => (_tracing, _steps) = (false, s));
+    setState(() {
+      _tracing = false;
+      _steps = s;
+    });
     if (ok && s == null) say(context, 'It did not come back. One of them may be out of range.');
   }
 

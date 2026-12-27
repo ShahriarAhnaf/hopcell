@@ -13,6 +13,7 @@ import 'message_tools.dart';
 import 'person_tools.dart';
 import 'radio/frames.dart';
 import 'remote.dart';
+import 'safety.dart';
 import 'settings.dart';
 
 final _link = HopCellLink.instance;
@@ -212,7 +213,9 @@ void contactSheet(BuildContext context, Contact c) => unawaited(showModalBottomS
             if (c.kind == Kind.repeater) item(Icons.show_chart, 'Signal history', () => goTo(context, SignalScreen(c))),
             item(Icons.network_ping, 'Ping', () => unawaited(ping(context, c)), on: on),
             if (c.hasPlace) item(Icons.explore_outlined, 'Compass', () => goTo(context, CompassScreen(c.name, c.lat!, c.lon!, seen: c.lastHeard))),
+            if (c.kind == Kind.person) ...safetyItems(context, sheet, person: c),
             if (c.kind == Kind.person) liveItem(context, sheet, person: c),
+            if (c.kind == Kind.person) item(Icons.checklist, 'Shared lists', () => goTo(context, ListsScreen(person: c))),
             if (c.kind == Kind.person) item(isConfirmed(c) ? Icons.verified_user : Icons.verified_user_outlined, isConfirmed(c) ? 'Confirmed: it is really them' : 'Check it is really them', () => goTo(context, ConfirmScreen(c))),
             item(Icons.qr_code_2, 'Share', () => goTo(context, CardScreen(title: c.name, link: c.link, about: 'Scan it with HopCell or another MeshCore app.'))),
             if (hops != null) item(Icons.alt_route, 'Find a new route', () => unawaited(attempt(context, () => _radio.forgetRoute(c), done: 'The next message looks for a new route.')), on: on),

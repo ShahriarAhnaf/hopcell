@@ -45,6 +45,10 @@ bool isLive(String text) => text == liveEnd || readLive(text) != null;
   return p == null ? null : (p, int.parse(m![3]!), Duration(minutes: int.parse(m[4]!)));
 }
 
+// --- After an SOS ---
+
+const sosUpdate = 'SOS update.', sosOver = 'SOS cancelled. I am safe.';
+
 // --- A line ---
 
 /// Google's published way to write a line in few letters, at 5 decimals.

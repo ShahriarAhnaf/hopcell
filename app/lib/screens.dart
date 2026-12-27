@@ -15,6 +15,7 @@ import 'link.dart';
 import 'look.dart';
 import 'place.dart';
 import 'radio/frames.dart';
+import 'safety.dart';
 import 'update.dart';
 
 final _link = HopCellLink.instance;
@@ -139,6 +140,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
     _link.event('Emergency used, ${went ? 'taken by the radio' : 'NOT taken by the radio'}');
     if (mounted) setState(() => _said = went ? '$words${here != null && here.fresh ? '\nIt says where you are.' : ''}' : 'NOT SENT. $words Find help another way.');
     if (_voice && mounted) await _speak();
+    if (went) unawaited(SosFollow.instance.begin([for (final c in _public ? _radio.channels.where(openToAll) : [_to]) c.id]));
     if (went && (here == null || here.minutes >= 1 || here.metres > PhoneGps.sosMetres)) await _sendPlace(here != null && here.fresh ? here : null);
   }
 

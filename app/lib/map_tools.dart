@@ -281,7 +281,11 @@ class _KeptScreenState extends State<KeptScreen> {
 
   Future<void> _read() async {
     final t = await Trails.instance.all(), n = await CanadaMap.instance.size();
-    if (mounted) setState(() => (_trails, _size) = (t, n));
+    if (!mounted) return;
+    setState(() {
+      _trails = t;
+      _size = n;
+    });
   }
 
   @override

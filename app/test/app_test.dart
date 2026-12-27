@@ -40,6 +40,7 @@ import 'package:hopcell/radio/radio.dart';
 import 'package:hopcell/radio/reactions.dart';
 import 'package:hopcell/radio/saved.dart';
 import 'package:hopcell/remote.dart';
+import 'package:hopcell/safety.dart';
 import 'package:hopcell/screens.dart';
 import 'package:hopcell/settings.dart';
 import 'package:hopcell/tools.dart';
@@ -1949,6 +1950,119 @@ void main() {
       await tap(t, find.text('Keep the pin'));
       expect(things.pins.single.name, 'Gate');
       expect(tabNow.value, 2);
+    }));
+  });
+  group('staying safe', () {
+    const place = MethodChannel('hopcell/place');
+    setUp(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(place, (c) async => c.method == 'allow' || c.method == 'watch' ? true : null));
+    tearDown(() {
+      PhoneGps.instance.end();
+      mesh.saved.app
+        ..remove('sos')
+        ..remove('checkIns');
+      forget();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(place, null);
+    });
+    Future<void> gps(WidgetTester t, double lat) async {
+      await t.binding.defaultBinaryMessenger.handlePlatformMessage(place.name, place.codec.encodeMethodCall(MethodCall('here', {'lat': lat, 'lon': -104.03, 'metres': 8.0, 'minutes': 0.0})), (_) {});
+      await t.pump();
+    }
+
+    testWidgets('an SOS says where I am every 5 minutes, until I am safe', (t) async {
+      final sos = SosFollow.instance, start = DateTime.now(), id = radio.groups[3].id;
+      PhoneGps.instance.start();
+      await connect(t);
+      radio.status(tower: false);
+      radio.texts.clear();
+      await sos.begin([id]);
+      await gps(t, 51.02);
+      await sos.look(start.add(const Duration(minutes: 2)));
+      expect(radio.texts, isEmpty);
+      await sos.look(start.add(const Duration(minutes: 6)));
+      await sos.look(start.add(const Duration(minutes: 7)));
+      expect(radio.texts, ['SOS update. I am at 51.02000, -104.03000, within 8 m. Last GPS lock: under 1 min ago.']);
+      expect(isSos(radio.texts.single), isFalse); // only the first one rings
+      await sos.look(start.add(const Duration(minutes: 12)));
+      expect(radio.texts.length, 2);
+      expect(mesh.saved.of(id).messages.length, 1);
+      expect(mesh.saved.app['sos'], isNotNull); // it goes on when the app is opened again
+      await t.pumpWidget(app(ConversationScreen(group: radio.groups[3])));
+      await t.pump(const Duration(seconds: 1));
+      await t.tap(find.text('I am safe: end the SOS'));
+      await t.pump(const Duration(seconds: 1));
+      await t.tap(find.text('I am safe'));
+      await t.pump(const Duration(seconds: 1));
+      expect(radio.texts.last, 'SOS cancelled. I am safe.');
+      expect(sos.isOn, isFalse);
+      await leave(t);
+    });
+    testWidgets('an SOS that cannot be cancelled yet stays on', (t) async {
+      final sos = SosFollow.instance;
+      await connect(t);
+      await sos.begin([radio.groups[3].id]);
+      await mesh.disconnect();
+      expect(await sos.cancel(), isFalse);
+      expect(sos.isOn, isTrue);
+      await connect(t);
+      expect(await sos.cancel(), isTrue);
+      expect(sos.isOn, isFalse);
+      await leave(t);
+    });
+    test('someone who does not check in sets off one alarm', () {
+      final checks = CheckIns.instance, told = <String>[], id = radio.groups[3].id, start = DateTime(2026, 5, 1, 12), was = checks.onNews;
+      checks.onNews = (_, title, _, {required alarm}) => told.add('$alarm $title');
+      addTearDown(() => checks.onNews = was);
+      void say(String who, String s, int minute, {bool mine = false}) => mesh.saved.of(id).messages.add(Message(mine: mine, who: who, text: s, at: start.add(Duration(minutes: minute)), stamp: minute));
+      void look(int minute) => checks.look(start.add(Duration(minutes: minute)));
+      say('Robin', checkInText(const Duration(minutes: 60)), 0);
+      say('Sam Field', checkInText(const Duration(minutes: 60)), 1);
+      say('Jordan', checkInText(const Duration(minutes: 120)), 2, mine: true);
+      say('Sam Field', okText(null), 50);
+      look(65);
+      expect(told, isEmpty);
+      look(71);
+      look(90);
+      expect(told, ['true Robin did not check in']);
+      look(113);
+      look(140);
+      expect(told, ['true Robin did not check in', 'false Time to check in']);
+      say('Robin', 'I\'m OK. Long walk', 150);
+      expect([for (final c in checks.open()) c.said.who], ['Jordan']);
+      say('Alex', checkInText(const Duration(minutes: 60)), 160);
+      look(160 + 60 + 24 * 60 + 5); // the phone was off all day
+      expect(told.length, 2);
+    });
+    test('a shared list is the same for everyone', () {
+      var n = 0;
+      Message m(String s) => Message(mine: false, who: 'Robin', text: s, at: now, stamp: ++n);
+      final all = [m('List Supplies: + tent, stove, Rope'), m('List supplies: done STOVE'), m('List Supplies: + tent, map'), m('List Supplies: remove rope'), m('List Other: done tent'), m('List for tomorrow'), m('List Supplies: done map'), m('List Supplies: not done map')];
+      for (final x in [all, all.reversed]) {
+        final list = listsIn(x).single;
+        expect(list.name, 'Supplies');
+        expect(list.items, {'tent': false, 'stove': true, 'map': false});
+      }
+      final many = [for (var i = 0; i < 30; i++) 'thing number $i'], texts = addTexts('Big', many, 133);
+      expect(texts.every((s) => bytesOf(s) <= 133), isTrue);
+      expect(listsIn([for (final s in texts) m(s)]).single.items.keys, many);
+    });
+    testWidgets('the lists', (t) => open(t, ListsScreen(group: radio.groups[3]), 'safe-lists', ready: () {
+      mesh.saved.of(radio.groups[3].id).messages.addAll([for (final (i, s) in ['List Supplies: + Tent, Stove, Rope', 'List Supplies: done Stove'].indexed) Message(mine: false, who: 'Robin', text: s, at: ago(9), stamp: i)]);
+    }, then: () async {
+      radio.texts.clear();
+      expect(find.text('Supplies, 1 of 3 done'), findsOneWidget);
+      await t.tap(find.text('Tent'));
+      await t.pump(const Duration(seconds: 1));
+      expect(radio.texts, ['List Supplies: done Tent']);
+    }));
+    testWidgets('checking in', (t) => open(t, ConversationScreen(group: radio.groups[3]), 'safe-checkin', ready: () {
+      mesh.saved.of(radio.groups[3].id).messages.add(Message(mine: true, who: 'Jordan', text: checkInText(const Duration(minutes: 60)), at: now, stamp: 1, state: Sent.sent));
+    }, then: () async {
+      radio.texts.clear();
+      expect(find.textContaining('Check in by'), findsOneWidget);
+      await t.tap(find.text('I\'m OK'));
+      await t.pump(const Duration(seconds: 2));
+      expect(radio.texts.single, startsWith('I\'m OK.'));
+      expect(find.textContaining('Check in by'), findsNothing);
     }));
   });
   testWidgets('the tabs stay below every screen', (t) async {

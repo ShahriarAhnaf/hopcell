@@ -13,6 +13,7 @@ import 'look.dart';
 import 'map_things.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
+import 'safety.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;
@@ -76,6 +77,9 @@ abstract final class Notices {
     };
     MapThings.instance.onArea = (title, text) {
       if (_radio.choice('notify')) unawaited(_call<void>('show', {'where': 'map', 'title': title, 'text': text, 'kind': 'messages'}));
+    };
+    CheckIns.instance.onNews = (id, title, text, {required alarm}) {
+      if (alarm || _radio.choice('notify')) unawaited(_call<void>('show', {'where': id, 'title': title, 'text': text, 'kind': alarm ? 'sos' : 'messages'}));
     };
     _radio.addListener(_stay);
     Trails.instance.addListener(_stay);

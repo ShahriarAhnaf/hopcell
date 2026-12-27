@@ -15,6 +15,7 @@ import 'message_tools.dart';
 import 'notices.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
+import 'safety.dart';
 import 'screens.dart';
 import 'settings.dart';
 
@@ -186,7 +187,9 @@ void channelSheet(BuildContext context, Channel c) => unawaited(showModalBottomS
           Text(channelName(c), style: smallTitle(sheet)),
           Padding(padding: const EdgeInsets.fromLTRB(24, 4, 24, 8), child: Text(whoReads(c), style: softText(sheet))),
           if (unreadIn(group: c) > 0) item(Icons.done_all, 'Mark as read', () => readIn(group: c)),
+          ...safetyItems(context, sheet, group: c),
           liveItem(context, sheet, group: c),
+          item(Icons.checklist, 'Shared lists', () => goTo(context, ListsScreen(group: c))),
           item(Icons.search, 'Search messages', () => goTo(context, SearchScreen(group: c))),
           item(Icons.schedule_send_outlined, 'Send a message later', () => goTo(context, LaterScreen(group: c))),
           item(Icons.save_alt, 'Save the messages as a file', () => unawaited(exportMessages(context, c.id, channelName(c)))),
