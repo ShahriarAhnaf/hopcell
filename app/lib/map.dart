@@ -4,18 +4,15 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:provider/provider.dart';
 
-import '../connector/meshcore_connector.dart';
-import '../connector/meshcore_protocol.dart';
-import '../models/contact.dart';
-import '../screens/map_screen.dart';
-import '../services/map_tile_cache_service.dart';
-import '../widgets/node_info_sheet.dart';
-import 'chat.dart';
+import 'contacts.dart';
+import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'radio/frames.dart';
+import 'radio/radio.dart';
 import 'screens.dart';
+import 'settings.dart';
 
 class MapTab extends StatefulWidget {
   /// The picture under the markers. Tests give an empty one.
@@ -31,22 +28,19 @@ class _MapTabState extends State<MapTab> {
   String? _picked;
   bool _placed = false;
 
-  MeshCoreConnector get _radio => HopCellLink.instance.connector;
+  final MeshRadio _radio = HopCellLink.instance.radio;
 
-  LatLng? get _me {
-    final a = _radio.selfLatitude, b = _radio.selfLongitude;
-    return a == null || b == null || (a == 0 && b == 0) ? null : LatLng(a, b);
-  }
+  LatLng? get _me => _radio.hasPlace ? LatLng(_radio.self!.lat, _radio.self!.lon) : null;
 
-  List<Contact> get _known => _radio.contacts.where((c) => c.hasLocation).toList();
-  LatLng _at(Contact c) => LatLng(c.latitude!, c.longitude!);
+  List<Contact> get _known => _radio.contacts.where((c) => c.hasPlace).toList();
+  LatLng _at(Contact c) => LatLng(c.lat!, c.lon!);
 
   LatLng? get _middle {
     final me = _me;
     if (me != null) return me;
     final k = _known;
     if (k.isEmpty) return null;
-    final lats = k.map((c) => c.latitude!).toList()..sort(), lons = k.map((c) => c.longitude!).toList()..sort();
+    final lats = k.map((c) => c.lat!).toList()..sort(), lons = k.map((c) => c.lon!).toList()..sort();
     return LatLng(lats[lats.length ~/ 2], lons[lons.length ~/ 2]);
   }
 
@@ -60,21 +54,21 @@ class _MapTabState extends State<MapTab> {
   void _show(Contact c) {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
-      _picked = c.publicKeyHex;
+      _picked = c.id;
       _find.clear();
     });
-    if (c.hasLocation) _map.move(_at(c), 14);
+    if (c.hasPlace) _map.move(_at(c), 14);
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([HopCellLink.instance, _radio]),
+    listenable: everything(),
     builder: (context, _) {
       final l = Look.of(context);
       final me = _me, middle = _middle, known = _known;
       final want = _find.text.trim().toLowerCase();
       final matches = want.isEmpty ? <Contact>[] : _radio.contacts.where((c) => c.name.toLowerCase().contains(want)).take(6).toList();
-      final picked = _picked == null ? null : _radio.getContactByPubKeyHex(_picked!);
+      final picked = _picked == null ? null : _radio.contact(_picked!);
       final start = middle ?? const LatLng(56, -96);
       if (middle != null && !_placed) {
         _placed = true;
@@ -98,9 +92,10 @@ class _MapTabState extends State<MapTab> {
                 FocusManager.instance.primaryFocus?.unfocus();
                 setState(() => _picked = null);
               },
+              onLongPress: (_, p) => unawaited(_putMe(p)),
             ),
             children: [
-              widget.ground ?? context.read<MapTileCacheService>().buildTileLayer(context),
+              widget.ground ?? TileLayer(urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'io.github.bclml.hopcell', maxNativeZoom: 19, tileBuilder: l == Look.night ? darkModeTileBuilder : null),
               MarkerLayer(
                 markers: [
                   for (final c in known)
@@ -114,7 +109,7 @@ class _MapTabState extends State<MapTab> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (c.type == advTypeChat) PersonIcon(c.name, size: 40, color: l.card, ring: l.pine) else HexIcon(c.type == advTypeSensor ? Icons.sensors : c.type == advTypeRoom ? Icons.meeting_room_outlined : Icons.cell_tower, size: 44),
+                            if (c.kind == Kind.person) PersonIcon(c.name, size: 40, color: l.card, ring: l.pine) else HexIcon(kindIcon(c.kind), size: 44),
                             const SizedBox(height: 2),
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -160,13 +155,12 @@ class _MapTabState extends State<MapTab> {
                       padding: const EdgeInsets.only(top: 8),
                       child: Panel(margin: EdgeInsets.zero, children: [
                         if (matches.isEmpty) const PanelRow(title: 'Nobody with that name'),
-                        for (final c in matches) PanelRow(leading: c.type == advTypeChat ? PersonIcon(c.name, size: 38) : const HexIcon(Icons.cell_tower, size: 40), title: c.name, about: c.hasLocation ? 'On the map' : 'Has not shared a place', onTap: () => _show(c)),
+                        for (final c in matches) PanelRow(leading: contactIcon(c, size: 40), title: c.name, about: c.hasPlace ? 'On the map' : 'Has not shared a place', onTap: () => _show(c)),
                       ]),
                     )
                   else ...[
                     const SizedBox(height: 10),
                     if (middle != null) _tool(l, Icons.my_location, me != null ? 'Go to me' : 'Go to the middle', () => _map.move(middle, 13)),
-                    _tool(l, Icons.layers_outlined, 'Filters, line of sight and more', () => unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const MapScreen())))),
                   ],
                 ],
               ),
@@ -180,12 +174,12 @@ class _MapTabState extends State<MapTab> {
               child: picked != null
                   ? Panel(children: [
                       PanelRow(
-                        leading: picked.type == advTypeChat ? PersonIcon(picked.name) : const HexIcon(Icons.cell_tower),
+                        leading: contactIcon(picked),
                         title: picked.name,
-                        about: '${picked.hasLocation ? 'Last heard' : 'No place shared. Last heard'} ${shortTime(context, picked.lastHeard)}',
+                        about: [if (!picked.hasPlace) 'No place shared', if (picked.lastHeard != null) 'Last heard ${shortTime(context, picked.lastHeard!)}'].join('. '),
                         trailing: FilledButton(
-                          onPressed: () => picked.type == advTypeChat ? unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ConversationScreen(person: picked)))) : showNodeInfoSheet(context, picked),
-                          child: Text(picked.type == advTypeChat ? 'Chat' : 'Details'),
+                          onPressed: () => openContact(context, picked),
+                          child: Text(picked.kind == Kind.person ? 'Chat' : 'Open'),
                         ),
                       ),
                     ])
@@ -197,6 +191,14 @@ class _MapTabState extends State<MapTab> {
       );
     },
   );
+
+  Future<void> _putMe(LatLng p) async {
+    final me = _radio.self;
+    if (!_radio.isOn || me == null || HopCellLink.instance.status?.isTower == true) return;
+    if (await sure(context, 'Put your radio here?', '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}', 'Put it here') && mounted) {
+      await attempt(context, () => _radio.setPlace(p.latitude, p.longitude, share: me.sharePlace != 0), done: 'Saved in the radio.');
+    }
+  }
 
   Widget _tool(Look l, IconData i, String tip, VoidCallback f) => Padding(
     padding: const EdgeInsets.only(bottom: 8),

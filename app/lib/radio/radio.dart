@@ -1,0 +1,651 @@
+// The connected radio: its people, channels, messages and settings.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+
+import 'frames.dart';
+import 'pipe.dart';
+import 'saved.dart';
+
+enum LinkState { off, connecting, on }
+
+class RadioRefused implements Exception {
+  final int code;
+  RadioRefused(this.code);
+  @override
+  String toString() => switch (code) {
+    1 => 'This radio can\'t do that.',
+    2 => 'The radio doesn\'t know it.',
+    3 => 'The radio is full.',
+    4 => 'The radio can\'t do that right now.',
+    6 => 'The radio refused that value.',
+    _ => 'The radio refused it.',
+  };
+}
+
+/// Which radio to go back to.
+class LastRadio {
+  final String way, address, name; // way: bluetooth, usb or network
+  const LastRadio(this.way, this.address, this.name);
+}
+
+class MeshRadio extends ChangeNotifier {
+  MeshRadio._();
+  static final MeshRadio instance = MeshRadio._();
+  static const maxText = 133; // bytes, as MeshCore's protocol says
+
+  final Saved saved = Saved();
+  final _frames = StreamController<Uint8List>.broadcast(sync: true);
+  Stream<Uint8List> get frames => _frames.stream;
+
+  LinkState state = LinkState.off;
+  bool get isOn => state == LinkState.on;
+  LastRadio? last;
+  SelfInfo? self;
+  AboutRadio? about;
+  int? millivolts;
+  final Map<String, Contact> _contacts = {};
+  final Map<String, Contact> heard = {}; // heard, but not kept by the radio
+  List<Channel> channels = [];
+  bool loading = false; // still reading contacts and channels
+  void Function(String what)? onEvent; // for bug reports: never names, keys or messages
+  void Function(String conversation, String who, String text)? onMessage;
+  void Function(String conversation)? onRead;
+
+  List<Contact> get contacts => _contacts.values.toList();
+  Contact? contact(String id) => _contacts[id];
+  Contact? withKey(List<int> start) {
+    final s = hex(start);
+    return _contacts.values.where((c) => c.id.startsWith(s)).firstOrNull;
+  }
+
+  Uint8List? get myKey => self?.key ?? _savedKey;
+  Uint8List? _savedKey;
+  String get myName => self?.name ?? (saved.app['myName'] as String? ?? '');
+  bool get hasPlace => self != null && (self!.lat != 0 || self!.lon != 0);
+
+  // --- Starting ---
+
+  Future<void> load() async {
+    saved.onProblem = (s) => onEvent?.call(s);
+    await saved.load();
+    final a = saved.app;
+    try {
+      if (a['way'] != null) last = LastRadio(a['way'] as String, a['address'] as String, a['name'] as String);
+      if (a['myKey'] != null) _savedKey = unhex(a['myKey'] as String);
+      for (final c in a['contacts'] as List? ?? const []) {
+        final x = Contact.load(c as Map<String, dynamic>);
+        _contacts[x.id] = x;
+      }
+      channels = [for (final c in a['channels'] as List? ?? const []) Channel((c as Map)['number'] as int, c['name'] as String, unhex(c['secret'] as String))];
+    } catch (e) {
+      onEvent?.call('Saved contacts are damaged');
+    }
+    notifyListeners();
+  }
+
+  void _keep() {
+    saved.app.addAll({
+      if (last != null) ...{'way': last!.way, 'address': last!.address, 'name': last!.name},
+      if (self != null) ...{'myKey': hex(self!.key), 'myName': self!.name},
+      'contacts': [for (final c in _contacts.values) c.saved],
+      'channels': [for (final c in channels) {'number': c.number, 'name': c.name, 'secret': hex(c.secret)}],
+    });
+    saved.changed('app');
+  }
+
+  bool choice(String name, {bool usually = true}) => saved.app[name] as bool? ?? usually;
+  void choose(String name, bool v) {
+    saved.app[name] = v;
+    saved.changed('app');
+    notifyListeners();
+  }
+
+  // --- Connecting ---
+
+  Pipe? _pipe;
+  int _try = 0; // a newer try, or a disconnect, makes older ones stop
+  Timer? _again;
+  int _failures = 0;
+
+  static Future<Pipe> _open(LastRadio r) => switch (r.way) {
+    'usb' => UsbPipe.open(r.address),
+    'network' => NetworkPipe.open(r.address.substring(0, r.address.lastIndexOf(':')), int.parse(r.address.substring(r.address.lastIndexOf(':') + 1))),
+    _ => BluetoothPipe.open(r.address),
+  };
+
+  /// Connects, and from then on comes back by itself when the connection drops.
+  Future<void> connect(LastRadio r) async {
+    await disconnect();
+    await _connect(r);
+  }
+
+  Future<void> _connect(LastRadio r) async {
+    final me = ++_try;
+    state = LinkState.connecting;
+    notifyListeners();
+    Pipe? pipe;
+    try {
+      pipe = await _open(r).timeout(const Duration(seconds: 75));
+      if (me != _try) return await pipe.close();
+      await start(pipe, r);
+    } catch (e) {
+      onEvent?.call('Not connected over ${r.way}: ${e.runtimeType}${e is PhoneRefused ? ' ${e.code}' : ''}');
+      if (_pipe == pipe) _pipe = null;
+      try {
+        await pipe?.close();
+        if (pipe == null && r.way == 'bluetooth' && me == _try) await BluetoothPipe.giveUp();
+      } catch (_) {}
+      if (me == _try) {
+        state = LinkState.off;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  /// Goes back to the last radio, for as long as it takes.
+  void reconnect() {
+    final r = last;
+    if (r == null || state != LinkState.off || saved.app['stay'] == true) return;
+    _again?.cancel();
+    unawaited(_connect(r).then((_) => _failures = 0, onError: (Object _) {
+      _failures++;
+      if (state == LinkState.off && saved.app['stay'] != true) _again = Timer(Duration(seconds: _failures < 6 ? 5 : 30), reconnect);
+    }));
+  }
+
+  /// [stay]: the person asked for it, so don't connect again by itself.
+  Future<void> disconnect({bool stay = false}) async {
+    _again?.cancel();
+    _try++;
+    if (stay) choose('stay', true);
+    final p = _pipe;
+    _pipe = null;
+    if (p == null && state == LinkState.connecting) unawaited(BluetoothPipe.giveUp().catchError((Object _) {}));
+    if (state != LinkState.off) {
+      state = LinkState.off;
+      notifyListeners();
+    }
+    try {
+      await p?.close();
+    } catch (_) {}
+  }
+
+  /// Says hello over a new connection and reads everything the radio knows.
+  Future<void> start(Pipe pipe, LastRadio r) async {
+    final me = _try;
+    _pipe = pipe;
+    _turn = _sending = Future.value();
+    _draining = false;
+    pipe.frames.listen(_take);
+    unawaited(pipe.ended.then((_) {
+      if (_pipe != pipe) return;
+      _pipe = null;
+      state = LinkState.off;
+      loading = false;
+      onEvent?.call('The connection ended');
+      notifyListeners();
+      reconnect();
+    }));
+    about = AboutRadio.read(await ask([22, 3], {13}));
+    self = SelfInfo.read(await ask([1, 0, 0, 0, 0, 0, 0, 0, ...utf8.encode('HopCell')], {5}));
+    if (me != _try || _pipe != pipe) throw RadioRefused(0);
+    if (_savedKey != null && !listEquals(_savedKey, self!.key)) {
+      // Another radio: it has its own people and channels. The conversations stay on the phone.
+      _contacts.clear();
+      heard.clear();
+      channels = [];
+    }
+    _savedKey = self!.key;
+    last = r;
+    saved.app['stay'] = false;
+    state = LinkState.on;
+    loading = true;
+    _keep();
+    notifyListeners();
+    unawaited(_readAll(pipe));
+  }
+
+  Future<void> _readAll(Pipe pipe) async {
+    try {
+      await _try2(() => ask([6, ...le32(DateTime.now().millisecondsSinceEpoch ~/ 1000)], {0}));
+      await readContacts();
+      await _readChannels();
+      await _drain();
+      await _readBattery();
+    } catch (e) {
+      onEvent?.call('Reading the radio stopped: ${e.runtimeType}');
+    } finally {
+      if (_pipe == pipe) {
+        loading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  static Future<void> _try2(Future<void> Function() f) async {
+    try {
+      await f();
+    } on RadioRefused catch (_) {}
+  }
+
+  Future<void> _readBattery() => _try2(() async {
+    millivolts = FrameReader(await ask([20], {12})).u16();
+    notifyListeners();
+  });
+
+  Future<void> readContacts() async {
+    final found = <String, Contact>{};
+    final sub = frames.listen((f) {
+      if (f[0] == 3) {
+        final c = Contact.read(f);
+        found[c.id] = c;
+      }
+    });
+    try {
+      await ask([4], {4}, wait: const Duration(seconds: 60));
+    } finally {
+      await sub.cancel();
+    }
+    _contacts
+      ..clear()
+      ..addAll(found);
+    heard.removeWhere((id, _) => found.containsKey(id));
+    _keep();
+    notifyListeners();
+  }
+
+  Future<void> _readChannels() async {
+    final found = <Channel>[];
+    for (var i = 0; i < (about?.channels ?? 0); i++) {
+      try {
+        final c = Channel.read(await ask([31, i], {18}));
+        if (!c.isEmpty) found.add(c);
+      } on RadioRefused catch (_) {
+        break; // it has no more
+      }
+    }
+    channels = found;
+    _keep();
+    notifyListeners();
+  }
+
+  // --- Asking ---
+
+  Future<void> _sending = Future.value(), _turn = Future.value();
+
+  Future<void> send(List<int> frame) {
+    final p = _pipe;
+    if (p == null) return Future.error(RadioRefused(0));
+    final sent = _sending.then((_) => p.send(Uint8List.fromList(frame)));
+    _sending = sent.catchError((Object _) {});
+    return sent;
+  }
+
+  Future<void> hurry(bool yes) async {
+    try {
+      await _pipe?.hurry(yes);
+    } catch (_) {}
+  }
+
+  /// Sends a command and waits for one of the answers it can have. One at a time, as the protocol asks.
+  Future<Uint8List> ask(List<int> frame, Set<int> answers, {Duration wait = const Duration(seconds: 8)}) {
+    final pipe = _pipe;
+    final turn = _turn.then((_) async {
+      if (pipe == null || _pipe != pipe) throw RadioRefused(0);
+      final answer = Completer<Uint8List>();
+      final sub = _frames.stream.listen((f) {
+        if (!answer.isCompleted && (f[0] == 1 || answers.contains(f[0]))) answer.complete(f);
+      });
+      try {
+        await send(frame);
+        final f = await answer.future.timeout(wait);
+        if (f[0] == 1 && !answers.contains(1)) throw RadioRefused(f.length > 1 ? f[1] : 0);
+        return f;
+      } finally {
+        unawaited(sub.cancel());
+      }
+    });
+    _turn = turn.then((_) {}, onError: (Object _) {});
+    return turn;
+  }
+
+  Future<void> order(List<int> frame) => ask(frame, {0});
+
+  // --- What comes in ---
+
+  void _take(Uint8List f) {
+    if (f.isEmpty) return;
+    try {
+      switch (f[0]) {
+        case 0x80 || 0x81: // heard again, or a new route to it
+          unawaited(_refresh(f.sublist(1, 33)));
+        case 0x8A:
+          final c = Contact.read(f);
+          if (!_contacts.containsKey(c.id)) heard[c.id] = c;
+          unawaited(_refresh(c.key)); // the radio may have kept it already
+          notifyListeners();
+        case 0x8F:
+          _contacts.remove(hex(f.sublist(1, 33)));
+          _keep();
+          notifyListeners();
+        case 0x82:
+          _delivered(FrameReader(f).u32());
+        case 0x83:
+          unawaited(_drain().catchError((Object _) {}));
+      }
+    } catch (e) {
+      onEvent?.call('Bad frame ${f[0]}: ${e.runtimeType}');
+    }
+    _frames.add(f);
+  }
+
+  Future<void> _refresh(Uint8List key) async {
+    try {
+      final c = Contact.read(await ask([30, ...key], {3}));
+      _contacts[c.id] = c;
+      heard.remove(c.id);
+      _keep();
+      notifyListeners();
+    } catch (_) {} // not one of the radio's contacts
+  }
+
+  bool _draining = false, _more = false;
+
+  /// Takes every message that waits in the radio.
+  Future<void> _drain() async {
+    _more = true;
+    if (_draining) return;
+    _draining = true;
+    try {
+      while (_more) {
+        _more = false;
+        while (true) {
+          final f = await ask([10], {7, 8, 10, 16, 17, 27});
+          if (f[0] == 10) break;
+          if (f[0] == 27) continue; // data for another kind of app
+          try {
+            _arrived(AirText.read(f));
+          } catch (e) {
+            onEvent?.call('Bad message: ${e.runtimeType}');
+          }
+        }
+      }
+    } finally {
+      _draining = false;
+    }
+  }
+
+  void _arrived(AirText t) {
+    final String id, who;
+    var text = t.text;
+    if (t.channel != null) {
+      final c = channels.where((c) => c.number == t.channel).firstOrNull;
+      if (c == null) return;
+      id = c.id;
+      final colon = text.indexOf(': ');
+      who = colon > 0 ? text.substring(0, colon) : '';
+      if (colon > 0) text = text.substring(colon + 2);
+    } else {
+      final c = withKey(t.from);
+      id = c?.id ?? hex(t.from);
+      who = t.author.isNotEmpty ? withKey(t.author)?.name ?? 'Someone' : c?.name ?? 'Someone';
+    }
+    final here = saved.of(id), command = t.type == 1;
+    if (here.messages.reversed.take(60).any((m) => !m.mine && m.stamp == t.stamp && m.text == text && m.who == who)) return;
+    final now = DateTime.now(), sent = DateTime.fromMillisecondsSinceEpoch(t.stamp * 1000);
+    // The other radio's clock can be wrong. A held message can really be a day old.
+    final right = sent.isBefore(now) && now.difference(sent) < const Duration(hours: 48);
+    here.messages.add(Message(mine: false, who: who, text: text, at: right ? sent : now, stamp: t.stamp, command: command));
+    if (!command && _open != id) {
+      here.unread++;
+      onMessage?.call(id, who, text);
+    }
+    saved.changed(id);
+    notifyListeners();
+  }
+
+  // --- Conversations ---
+
+  String? _open;
+
+  /// The conversation on screen. Its messages count as read, and make no notification.
+  String? get open => _open;
+  set open(String? id) {
+    _open = id;
+    if (id != null) read(id);
+  }
+
+  void read(String id) {
+    final c = saved.conversations[id];
+    if (c == null || c.unread == 0) return;
+    c.unread = 0;
+    onRead?.call(id);
+    saved.changed(id);
+    notifyListeners();
+  }
+
+  int unread(String id) => saved.conversations[id]?.unread ?? 0;
+
+  void delete(String id, Message m) {
+    saved.of(id).messages.remove(m);
+    saved.changed(id);
+    notifyListeners();
+  }
+
+  int _lastStamp = 0;
+  int _stamp() {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return _lastStamp = now > _lastStamp ? now : _lastStamp + 1;
+  }
+
+  final Map<int, Completer<void>> _acks = {};
+
+  void _delivered(int ack) {
+    _acks[ack]?.complete();
+    _acks.remove(ack);
+    for (final e in saved.conversations.entries) {
+      for (final m in e.value.messages.reversed.take(200)) {
+        if (!m.mine || m.ack != ack || ack == 0) continue;
+        m.state = Sent.delivered;
+        saved.changed(e.key);
+        notifyListeners();
+        return;
+      }
+    }
+  }
+
+  void _mark(String id, Message m, Sent s) {
+    m.state = s;
+    saved.changed(id);
+    notifyListeners();
+  }
+
+  Message _mine(String id, String text, {bool command = false}) {
+    final m = Message(mine: true, who: myName, text: text, at: DateTime.now(), stamp: _stamp(), command: command, state: Sent.waiting);
+    saved.of(id).messages.add(m);
+    saved.changed(id);
+    notifyListeners();
+    return m;
+  }
+
+  /// Sends a text and keeps trying until the other radio has it. Returns once the radio took it.
+  Future<void> write(Contact c, String text) async {
+    final m = _mine(c.id, text), done = Completer<void>();
+    unawaited(_deliver(c, m, done));
+    await done.future;
+  }
+
+  Future<void> _deliver(Contact c, Message m, Completer<void> taken) async {
+    try {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (attempt == 2 && c.routeLength != Contact.noRoute) await _try2(() => order([13, ...c.key])); // the known way doesn't work: look for another
+        final f = FrameReader(await ask([2, 0, attempt, ...le32(m.stamp), ...c.key.sublist(0, 6), ...utf8.encode(m.text)], {6}));
+        f.u8();
+        final ack = f.u32(), wait = f.u32();
+        m.ack = ack;
+        final here = _acks[ack] ??= Completer<void>();
+        if (m.state != Sent.delivered) _mark(c.id, m, Sent.sent);
+        if (!taken.isCompleted) taken.complete();
+        if (wait >= 60000) return; // HopCell keeps trying by itself, for a day if it must
+        try {
+          await here.future.timeout(Duration(milliseconds: wait + wait ~/ 4 + 1500));
+          return;
+        } on TimeoutException catch (_) {
+          _acks.remove(ack);
+        }
+      }
+      if (m.state != Sent.delivered) _mark(c.id, m, Sent.failed);
+    } catch (e) {
+      onEvent?.call('Text not sent: ${e.runtimeType}');
+      if (m.state != Sent.delivered) _mark(c.id, m, Sent.failed);
+      if (!taken.isCompleted) taken.completeError(e);
+    }
+  }
+
+  Future<void> writeTo(Channel c, String text) async {
+    final m = _mine(c.id, text);
+    try {
+      await ask([3, 0, c.number, ...le32(m.stamp), ...utf8.encode(text)], {0, 6});
+      _mark(c.id, m, Sent.sent);
+    } catch (e) {
+      onEvent?.call('Text not sent: ${e.runtimeType}');
+      _mark(c.id, m, Sent.failed);
+      rethrow;
+    }
+  }
+
+  // --- Repeaters, rooms and sensors ---
+
+  /// Whether the password was right, and if it was the admin's. Null: no answer.
+  Future<(bool ok, bool admin)?> signIn(Contact c, String password) async {
+    final f = await _farAnswer(c, [26, ...c.key, ...utf8.encode(password)], const {0x85, 0x86});
+    return f == null ? null : (f[0] == 0x85, f[0] == 0x85 && f[1] & 1 != 0);
+  }
+
+  Future<NodeStatus?> askStatus(Contact c) async {
+    final f = await _farAnswer(c, [27, ...c.key], const {0x87});
+    return f == null ? null : NodeStatus.read(f);
+  }
+
+  /// First the radio says how long to wait, then the answer comes over the air.
+  Future<Uint8List?> _farAnswer(Contact c, List<int> frame, Set<int> answers) async {
+    final answer = Completer<Uint8List>();
+    final sub = frames.listen((f) {
+      if (answers.contains(f[0]) && f.length >= 8 && listEquals(f.sublist(2, 8), c.key.sublist(0, 6)) && !answer.isCompleted) answer.complete(f);
+    });
+    try {
+      final wait = FrameReader(await ask(frame, {6}), 6).u32();
+      return await answer.future.timeout(Duration(milliseconds: wait + wait ~/ 2 + 3000));
+    } on TimeoutException catch (_) {
+      return null;
+    } finally {
+      unawaited(sub.cancel());
+    }
+  }
+
+  Future<void> command(Contact c, String line) async {
+    final m = _mine(c.id, line, command: true);
+    try {
+      await ask([2, 1, 0, ...le32(m.stamp), ...c.key.sublist(0, 6), ...utf8.encode(line)], {6});
+      _mark(c.id, m, Sent.sent);
+    } catch (_) {
+      _mark(c.id, m, Sent.failed);
+      rethrow;
+    }
+  }
+
+  // --- Changing contacts and channels ---
+
+  Future<void> put(Contact c) async {
+    await order(c.frame);
+    _contacts[c.id] = c;
+    heard.remove(c.id);
+    _keep();
+    notifyListeners();
+  }
+
+  Future<void> favourite(Contact c, bool yes) => put(c.but(flags: yes ? c.flags | 1 : c.flags & ~1));
+
+  Future<void> forgetRoute(Contact c) async {
+    await order([13, ...c.key]);
+    _contacts[c.id] = c.but(routeLength: Contact.noRoute);
+    _keep();
+    notifyListeners();
+  }
+
+  /// Takes it off the radio, and its messages off the phone.
+  Future<void> remove(Contact c) async {
+    await order([15, ...c.key]);
+    _contacts.remove(c.id);
+    await saved.remove(c.id);
+    _keep();
+    notifyListeners();
+  }
+
+  Future<void> add(ShareCard card) async {
+    switch (card) {
+      case ContactCard():
+        final known = contact(hex(card.key));
+        await put(known?.but(name: card.name) ?? Contact(key: card.key, name: card.name, kind: card.kind, changed: _stamp()));
+      case SignedCard():
+        await order([18, ...card.card]);
+        await readContacts();
+      case ChannelCard():
+        await addChannel(card.name, card.secret);
+    }
+  }
+
+  /// This radio's own signed card, as a link.
+  Future<String> myCard() async => 'meshcore://${hex((await ask([17], {11})).sublist(1))}';
+
+  Future<Channel> addChannel(String name, Uint8List secret) async {
+    final same = channels.where((c) => listEquals(c.secret, secret)).firstOrNull;
+    if (same != null) return same;
+    for (var i = 0; i < (about?.channels ?? 0); i++) {
+      if (channels.any((c) => c.number == i)) continue;
+      final c = Channel(i, utf8.decode(shortText(name, 31)), secret);
+      await order(c.frame);
+      channels = [...channels, c]..sort((a, b) => a.number - b.number);
+      _keep();
+      notifyListeners();
+      return c;
+    }
+    throw RadioRefused(3);
+  }
+
+  Future<void> leaveChannel(Channel c) async {
+    await order(Channel(c.number, '', Uint8List(16)).frame);
+    channels = [for (final x in channels) if (x.number != c.number) x];
+    await saved.remove(c.id);
+    _keep();
+    notifyListeners();
+  }
+
+  // --- Settings kept in the radio ---
+
+  Future<void> _change(List<int> frame) async {
+    await order(frame);
+    self = SelfInfo.read(await ask([1, 0, 0, 0, 0, 0, 0, 0, ...utf8.encode('HopCell')], {5}));
+    _keep();
+    notifyListeners();
+  }
+
+  Future<void> rename(String name) => _change([8, ...shortText(name, 31)]);
+  Future<void> setLora(int khz, int hz, int spreading, int coding) => _change([11, ...le32(khz), ...le32(hz), spreading, coding]);
+  Future<void> setPower(int dbm) => _change([12, dbm & 255]);
+
+  /// [share]: whether adverts say where this radio is. Without a place there is nothing to share.
+  Future<void> setPlace(double lat, double lon, {required bool share}) async {
+    final s = self!;
+    await order([14, ...le32((lat * 1e6).round()), ...le32((lon * 1e6).round())]);
+    await _change([38, s.addByHand, s.telemetry, share ? 1 : 0, s.acks]);
+  }
+
+  /// [far]: repeaters pass it on.
+  Future<void> advertise({required bool far}) => order([7, far ? 1 : 0]);
+  Future<void> restart() => send([19, ...utf8.encode('reboot')]);
+}

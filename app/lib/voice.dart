@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'link.dart';
+import 'radio/frames.dart';
 
 /// Where a voice message goes.
 class VoiceTo {
@@ -14,17 +15,17 @@ class VoiceTo {
   const VoiceTo(this.place, this.key, this.name);
 }
 
-bool get _handset => HopCellLink.instance.isHopCell && HopCellLink.instance.connector.isConnected && HopCellLink.instance.status?.isTower == false;
+bool get _handset => HopCellLink.instance.isHopCell && HopCellLink.instance.radio.isOn && HopCellLink.instance.status?.isTower == false;
 
 List<VoiceTo> voicePlaces() {
   final link = HopCellLink.instance;
   if (!_handset) return [];
   return [
     const VoiceTo(winternetPublic, null, 'Public'),
-    for (final c in link.connector.channels)
-      if (c.index >= firstGroup && c.name.isNotEmpty) VoiceTo(c.index, null, c.name),
-    for (final c in link.connector.contacts)
-      if (link.people.containsKey(keyHex(c.publicKey))) VoiceTo(255, c.publicKey, c.name),
+    for (final c in link.radio.channels)
+      if (c.number >= firstGroup && c.name.isNotEmpty) VoiceTo(c.number, null, c.name),
+    for (final c in link.radio.contacts)
+      if (link.people.containsKey(c.id)) VoiceTo(255, c.key, c.name),
   ];
 }
 

@@ -8,13 +8,14 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../widgets/connect_sheet.dart';
+import 'connect.dart';
 import 'data_dot.dart';
 import 'link.dart';
 import 'look.dart';
 import 'update.dart';
 
 final _link = HopCellLink.instance;
+final _radio = _link.radio;
 const _repo = 'bclml/hopcell';
 
 void _go(BuildContext c, Widget w) => Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => w));
@@ -47,16 +48,16 @@ Widget _head(BuildContext c, String s) => Padding(
   child: Text(s, style: Theme.of(c).textTheme.titleMedium),
 );
 
-Future<String?> _askText(BuildContext context, String title, {String start = '', String? hint, int? max}) {
+Future<String?> askText(BuildContext context, String title, {String start = '', String? hint, int? max, String button = 'Save', bool hidden = false}) {
   final c = TextEditingController(text: start);
   return showDialog<String>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(title),
-      content: TextField(controller: c, autofocus: true, maxLength: max, decoration: InputDecoration(hintText: hint)),
+      content: TextField(controller: c, autofocus: true, obscureText: hidden, maxLength: max, decoration: InputDecoration(hintText: hint)),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(context, c.text.trim()), child: const Text('Save')),
+        FilledButton(onPressed: () => Navigator.pop(context, c.text.trim()), child: Text(button)),
       ],
     ),
   );
@@ -82,6 +83,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
   final _recorder = Recorder();
   Timer? _end;
   bool _recording = false, _sending = false;
+  String _said = ''; // what the radio answered
 
   @override
   void dispose() {
@@ -94,11 +96,18 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
   Future<void> _call() async {
     HapticFeedback.heavyImpact();
     final place = _place();
-    await _link.command('emergency${place.isEmpty ? '' : ' $place'}');
-    _link.event('Emergency used');
+    List<String> said;
+    try {
+      said = await _link.ask('emergency${place.isEmpty ? '' : ' $place'}');
+    } catch (_) {
+      said = const [];
+    }
+    final went = said.any((l) => l.startsWith('Calling for help'));
+    _link.event('Emergency used, ${went ? 'taken by the radio' : 'NOT taken by the radio'}');
     if (!mounted) return;
+    setState(() => _said = went ? said.join('\n') : 'NOT SENT. ${said.isEmpty ? 'The radio did not answer.' : said.join('\n')} Find help another way.');
     if (!await _recorder.start(full: () => unawaited(_finish()))) {
-      if (mounted) _say(context, 'Text sent. The microphone is not allowed, so there is no voice message.');
+      if (mounted) _say(context, 'The microphone is not allowed, so there is no voice message.');
       return;
     }
     if (!mounted) return;
@@ -108,10 +117,8 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
 
   /// Where the phone's owner set their position in the app, if they did.
   String _place() {
-    final c = _link.connector;
-    final lat = c.selfLatitude, lon = c.selfLongitude;
-    if (lat == null || lon == null || (lat == 0 && lon == 0)) return '';
-    return 'at ${lat.toStringAsFixed(5)}, ${lon.toStringAsFixed(5)}';
+    final s = _radio.self;
+    return s == null || !_radio.hasPlace ? '' : '${s.lat.toStringAsFixed(5)}, ${s.lon.toStringAsFixed(5)}';
   }
 
   Future<void> _finish() async {
@@ -125,20 +132,25 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
     final wrong = await _link.sendRecording(winternetPublic, null, 2, true, _recorder.seconds.clamp(1, 30), sound);
     if (!mounted) return;
     setState(() => _sending = false);
-    _say(context, wrong ?? 'Your voice message is on its way.');
+    _say(context, wrong == null ? 'Your voice message is on its way.' : 'Voice message not sent. $wrong');
   }
+
+  Widget _words(Color red) => Semantics(liveRegion: true, child: Text(_said, textAlign: TextAlign.center, style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600, color: _said.startsWith('NOT') ? red : null)));
 
   @override
   Widget build(BuildContext context) {
-    final on = _link.isHopCell && _link.connector.isConnected && _link.status?.isTower == false;
+    final on = _link.isHopCell && _radio.isOn && _link.status?.isTower == false;
     final red = Theme.of(context).colorScheme.error;
     if (_recording) {
-      return FilledButton.icon(
+      return Column(children: [
+        if (_said.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 8), child: _words(red)),
+        FilledButton.icon(
         style: FilledButton.styleFrom(backgroundColor: red, minimumSize: const Size.fromHeight(96)),
         onPressed: _finish,
         icon: const Icon(Icons.stop),
         label: const Text('Say what is wrong and where you are.\nTap when finished. (30 seconds at most)', textAlign: TextAlign.center),
-      );
+        ),
+      ]);
     }
     return Semantics(
       button: true,
@@ -151,6 +163,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
           animation: _hold,
           builder: (context, _) => Column(
               children: [
+                if (_said.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 8), child: _words(red)),
                 Opacity(opacity: on ? 1 : .4, child: Container(
                   constraints: const BoxConstraints(minHeight: 58, maxHeight: 58),
                   clipBehavior: Clip.antiAlias,
@@ -217,27 +230,27 @@ class AccessScreen extends StatelessWidget {
       if (s == null) return [_note(context, 'Connect to a radio first.')];
       return [
         _step(context, s.transmits, 'Confirm the HaLow module', 'Read the "IC:" number on the module and type it. The radio stays off until then.', () async {
-          final v = await _askText(context, 'IC number on the label', hint: '10224A-...');
+          final v = await askText(context, 'IC number on the label', hint: '10224A-...');
           if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'label $v');
         }),
         if (!s.isTower) ...[
           _step(context, s.hasOwner, 'Choose the network', 'Paste the network owner\'s public key. The owner or an admin gives it to you.', () async {
-            final v = await _askText(context, 'Network owner\'s key', hint: '64 letters and numbers');
+            final v = await askText(context, 'Network owner\'s key', hint: '64 letters and numbers');
             if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'owner ${v.replaceFirst('owner ', '')}');
           }),
-          _step(context, (_link.connector.selfName ?? '').isNotEmpty, 'Your name', _link.connector.selfName ?? 'Not set', () async {
-            final v = await _askText(context, 'Your name', start: _link.connector.selfName ?? '', max: 24);
+          _step(context, _radio.myName.isNotEmpty, 'Your name', _radio.myName.isEmpty ? 'Not set' : _radio.myName, () async {
+            final v = await askText(context, 'Your name', start: _radio.myName, max: 24);
             if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'name $v');
           }),
           _step(context, s.hasKey, 'Get your key', s.hasKey ? 'You are: ${levelNames[s.level.clamp(0, 5)]}' : 'When a tower is in range, it asks an admin. Tap to see your code, and read it to the admin so they know it is you.', () => _runAndShow(context, 'id')),
         ] else ...[
           _step(context, s.hasOwner, 'Set up this tower', 'Paste the line made by the owner\'s computer. It holds a secret: don\'t send it to anyone.', () async {
-            final v = await _askText(context, 'Setup line', hint: 'setup ...');
+            final v = await askText(context, 'Setup line', hint: 'setup ...');
             if (v != null && v.startsWith('setup ') && context.mounted) await _runAndShow(context, v);
           }),
           ListTile(leading: const Icon(Icons.person_add), title: const Text('People asking for access'), subtitle: const Text('Check each code with the person'), onTap: () => _go(context, const RequestsScreen())),
           ListTile(leading: const Icon(Icons.hub), title: const Text('Link to another tower'), subtitle: const Text('Type the other tower\'s HaLow address, or "off"'), onTap: () async {
-            final v = await _askText(context, 'Other tower\'s address');
+            final v = await askText(context, 'Other tower\'s address');
             if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'uplink $v');
           }),
           ListTile(leading: const Icon(Icons.tag), title: const Text('This tower\'s HaLow address'), onTap: () => _runAndShow(context, 'address')),
@@ -264,6 +277,12 @@ class RequestsScreen extends StatefulWidget {
   const RequestsScreen({super.key});
   @override
   State<RequestsScreen> createState() => _RequestsScreenState();
+}
+
+/// Only letters, digits, spaces and a few harmless marks, so a name can't add a command of its own.
+String safeInCommand(String name) {
+  final s = name.replaceAll(RegExp(r'[^\p{L}\p{N} ._-]', unicode: true), '').trim().replaceFirst(RegExp(r'^[-. ]+'), '');
+  return s.isEmpty ? 'member' : s;
 }
 
 class _RequestsScreenState extends State<RequestsScreen> {
@@ -305,14 +324,14 @@ class _RequestsScreenState extends State<RequestsScreen> {
                   children: [
                     TextButton(
                       onPressed: () async {
-                        await Clipboard.setData(ClipboardData(text: 'hopcell_admin key owner.txt ${q.$2} ${q.$3} user "${q.$4.replaceAll('"', '')}"'));
+                        await Clipboard.setData(ClipboardData(text: 'hopcell_admin key owner.txt ${q.$2} ${q.$3} user "${safeInCommand(q.$4)}"'));
                         if (context.mounted) _say(context, 'Copied. Change "user" for another level.');
                       },
                       child: const Text('Copy the command'),
                     ),
                     TextButton(
                       onPressed: () async {
-                        final v = await _askText(context, 'Paste the "approve" line');
+                        final v = await askText(context, 'Paste the "approve" line');
                         if (v == null || !v.startsWith('approve ') || !context.mounted) return;
                         await _runAndShow(context, v);
                         await _read();
@@ -334,7 +353,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
         ),
       const Divider(),
       ListTile(leading: const Icon(Icons.block), title: const Text('Paste a ban or removal'), subtitle: const Text('The "notice" line from the owner\'s computer. It spreads to linked towers.'), onTap: () async {
-        final v = await _askText(context, 'Paste the "notice" line');
+        final v = await askText(context, 'Paste the "notice" line');
         if (v != null && v.startsWith('notice ') && context.mounted) await _runAndShow(context, v);
       }),
     ],
@@ -347,11 +366,11 @@ class ReadyScreen extends StatelessWidget {
   Future<void> _edit(BuildContext context, ReadyMessage m) async {
     final places = <String>{
       'Public',
-      for (final c in _link.connector.channels)
-        if (c.index >= firstGroup && c.name.isNotEmpty) c.name,
-      for (final c in _link.connector.contacts) _link.people.containsKey(keyHex(c.publicKey)) ? c.name : 'mesh ${c.name}',
-      for (final c in _link.connector.channels)
-        if (c.index < winternetPublic && c.name.isNotEmpty) 'mesh ${c.name}',
+      for (final c in _radio.channels)
+        if (c.number >= firstGroup && c.name.isNotEmpty) c.name,
+      for (final c in _radio.contacts) _link.people.containsKey(c.id) ? c.name : 'mesh ${c.name}',
+      for (final c in _radio.channels)
+        if (c.number < winternetPublic && c.name.isNotEmpty) 'mesh ${c.name}',
     }.toList();
     var to = m.type == 0 ? 'Public' : m.target;
     if (!places.contains(to)) places.add(to);
@@ -360,6 +379,7 @@ class ReadyScreen extends StatelessWidget {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, set) => AlertDialog(
+          scrollable: true,
           title: Text('Message ${m.number}'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -413,7 +433,7 @@ class ReadyScreen extends StatelessWidget {
 class DevicesScreen extends StatelessWidget {
   const DevicesScreen({super.key});
 
-  Future<void> _edit(BuildContext context, DeviceInfo d) async {
+  Future<void> _edit(BuildContext context, WiredPart d) async {
     final n = d.numbers;
     final isSwitch = d.name == 'switch';
     final pins = <int?>[for (var i = 0; i < d.wires.length; i++) i < n.length && (d.option.isEmpty || i < d.wires.length) ? n[i] : null];
@@ -490,7 +510,7 @@ class RadioLink {
 
   static List<RadioLink> all() {
     final s = _link.status;
-    if (!_link.connector.isConnected) return const [];
+    if (!_radio.isOn) return const [];
     if (!_link.isHopCell) return const [RadioLink('HaLow', false, 'this radio has none'), RadioLink('LoRa', true, 'connected')];
     if (s == null) return const [];
     return [
@@ -500,7 +520,7 @@ class RadioLink {
   }
 }
 
-/// The same two, in words, for the Radio tab.
+/// The same two, in words, for the Settings tab.
 class RadioLinks extends StatelessWidget {
   const RadioLinks({super.key});
   @override
@@ -535,10 +555,10 @@ class SignalPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_link, _link.connector]),
+    listenable: Listenable.merge([_link, _radio]),
     builder: (context, _) {
       final l = Look.of(context), s = _link.status;
-      final on = _link.connector.isConnected, bars = on && _link.isHopCell && s != null && !s.isTower;
+      final on = _radio.isOn, bars = on && _link.isHopCell && s != null && !s.isTower;
       final links = RadioLink.all();
       if (on && links.isEmpty) return const SizedBox.shrink();
       final color = _link.hasKey ? l.ok : l.red;
@@ -556,7 +576,7 @@ class SignalPill extends StatelessWidget {
             borderRadius: BorderRadius.circular(12),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              onTap: () => on ? showSignal(context) : unawaited(showConnectSheet(context)),
+              onTap: () => on ? showSignal(context) : findRadio(context),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 48),
                 child: Padding(
@@ -583,7 +603,7 @@ class SignalPill extends StatelessWidget {
                                 ),
                             ],
                           ),
-                        if (on && dot) ...[const SizedBox(width: 8), DataDot(frames: _link.connector.receivedFrames)],
+                        if (on && dot) ...[const SizedBox(width: 8), DataDot(frames: _radio.frames)],
                       ],
                     ),
                   ),
@@ -630,7 +650,7 @@ class _SignalSheet extends StatelessWidget {
                 const SizedBox(height: 12),
                 const RadioLinks(),
                 const SizedBox(height: 12),
-                Text(_link.isHopCell ? 'To measure the signal where it stands, use "Test a tower spot" in the Radio tab.' : 'Text goes over LoRa. Voice, signal bars and network keys need a HopCell radio.'),
+                Text(_link.isHopCell ? 'To measure the signal where it stands, use "Test a tower spot" in the Settings tab.' : 'Text goes over LoRa. Voice, signal bars and network keys need a HopCell radio.'),
               ],
             ),
           ),
@@ -911,7 +931,7 @@ class _CommandScreenState extends State<CommandScreen> {
               child: ListView(
                 reverse: true,
                 padding: const EdgeInsets.all(12),
-                children: [for (final l in _link.lines.reversed) SelectableText(l, style: const TextStyle(fontFamily: 'JetBrains Mono', fontSize: 13))],
+                children: [for (final l in _link.lines.reversed) SelectableText(l, style: const TextStyle(fontFamily: 'monospace', fontSize: 13))],
               ),
             ),
             Padding(
@@ -989,7 +1009,7 @@ class _ReportScreenState extends State<ReportScreen> {
           TextField(controller: _what, maxLines: null, minLines: 3, onChanged: (_) => setState(() {}), decoration: const InputDecoration(labelText: 'What happened, and what did you expect?', alignLabelWithHint: true)),
           _head(context, 'What will be sent'),
           _note(context, 'The logs leave out names, keys, places and messages. Read them, and remove anything you don\'t want to share: GitHub issues are public.'),
-          TextField(controller: _log, maxLines: null, style: const TextStyle(fontFamily: 'JetBrains Mono', fontSize: 12)),
+          TextField(controller: _log, maxLines: null, style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
           const SizedBox(height: 16),
           FilledButton.icon(onPressed: _what.text.trim().isEmpty ? null : _send, icon: const Icon(Icons.open_in_new), label: const Text('Open it in GitHub')),
           _note(context, 'You need a GitHub account. Nothing is sent until you press Submit there.'),

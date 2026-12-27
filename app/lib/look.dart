@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 
 /// Barlow, by Jeremy Tribby, is free to share as long as its licence comes with it.
 void addFontLicence() => LicenseRegistry.addLicense(() async* {
-  yield LicenseEntryWithLineBreaks(['Barlow'], await rootBundle.loadString('assets/fonts/OFL-Barlow.txt'));
+  yield LicenseEntryWithLineBreaks(['Barlow'], await rootBundle.loadString('fonts/OFL-Barlow.txt'));
 });
 
 /// Hexagons are towers and groups. Circles are people.
@@ -36,6 +36,29 @@ class Look {
     surface: bg, onSurface: ink, onSurfaceVariant: soft,
     surfaceContainerLowest: card, surfaceContainerLow: card, surfaceContainer: card, surfaceContainerHigh: card, surfaceContainerHighest: mist,
     outline: soft, outlineVariant: line, inverseSurface: ink, onInverseSurface: bg, inversePrimary: mist,
+  );
+}
+
+ThemeData hopTheme(Look l) {
+  final s = l.scheme, square = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
+  const button = TextStyle(fontFamily: 'Barlow', fontSize: 16.5, fontWeight: FontWeight.w600);
+  const padding = EdgeInsets.symmetric(horizontal: 20, vertical: 13);
+  final base = ThemeData(colorScheme: s, fontFamily: 'Barlow', scaffoldBackgroundColor: l.bg);
+  OutlineInputBorder edge(Color c, [double w = 1]) => OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide(color: c, width: w));
+  return base.copyWith(
+    textTheme: base.textTheme.copyWith(bodyMedium: base.textTheme.bodyMedium!.copyWith(fontSize: 15.5), bodyLarge: base.textTheme.bodyLarge!.copyWith(fontSize: 16.5)),
+    appBarTheme: AppBarTheme(backgroundColor: l.bg, foregroundColor: l.ink, elevation: 0, scrolledUnderElevation: 0, titleTextStyle: TextStyle(fontFamily: _titles, fontSize: 23, fontWeight: FontWeight.w700, color: l.ink)),
+    filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(shape: square, textStyle: button, padding: padding, minimumSize: const Size(48, 48))),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(shape: square, textStyle: button, padding: padding, minimumSize: const Size(48, 48), side: BorderSide(color: l.soft), foregroundColor: l.ink)),
+    textButtonTheme: TextButtonThemeData(style: TextButton.styleFrom(shape: square, textStyle: button)),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)), backgroundColor: l.pine, foregroundColor: l.onPine, extendedTextStyle: button),
+    inputDecorationTheme: InputDecorationTheme(filled: true, fillColor: l.card, border: edge(l.line), enabledBorder: edge(l.line), focusedBorder: edge(l.pine, 1.5)),
+    cardTheme: CardThemeData(color: l.card, elevation: 0, margin: const EdgeInsets.symmetric(vertical: 5), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16))),
+    chipTheme: base.chipTheme.copyWith(backgroundColor: l.card, side: BorderSide(color: l.line), shape: square),
+    dialogTheme: DialogThemeData(backgroundColor: l.card),
+    bottomSheetTheme: BottomSheetThemeData(backgroundColor: l.card),
+    dividerTheme: DividerThemeData(color: l.line),
+    snackBarTheme: SnackBarThemeData(behavior: SnackBarBehavior.floating, shape: square),
   );
 }
 

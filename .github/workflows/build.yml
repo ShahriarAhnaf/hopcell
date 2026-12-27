@@ -13,7 +13,7 @@ jobs:
   core:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: sudo apt-get update && sudo apt-get install -y libsodium-dev
       - run: cmake -S core -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHOPCELL_SANITIZE=ON
       - run: cmake --build build --parallel
@@ -21,8 +21,8 @@ jobs:
   esp32:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - run: pip install platformio==6.1.19
@@ -35,7 +35,7 @@ jobs:
         shell: bash
         working-directory: firmware/halow
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build the firmware
         run: |
           . "$IDF_PATH/export.sh" > /dev/null
@@ -51,46 +51,38 @@ jobs:
           mkdir out
           cp build/hopcell-new-board.bin out/
           cp build/hopcell_halow.bin out/hopcell-update.bin
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: firmware
           path: firmware/halow/out/
   app:
     runs-on: ubuntu-latest
-    env:
-      MESHCORE_OPEN: 57c07f5c3ea315882a41f05419d0b6f121810cff
+    defaults:
+      run:
+        working-directory: app
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: hopcell
-      - uses: actions/checkout@v4
-        with:
-          repository: zjs81/meshcore-open
-          ref: ${{ env.MESHCORE_OPEN }}
-          path: app
-      - run: hopcell/app/fonts/get.sh
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: fonts/get.sh
       - run: python3 -m pip install --user --break-system-packages pillow
-      - run: python3 hopcell/app/apply.py app
-      - uses: actions/setup-java@v4
+      - run: python3 icon/make.py android/app/src/main/res
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           flutter-version: "3.47.9"
           cache: true
       - run: flutter pub get
-        working-directory: app
-      - run: dart analyze lib/hopcell test/hopcell lib/main.dart lib/theme/mesh_theme.dart lib/utils/main_navigation.dart lib/services/notification_navigator.dart lib/widgets/quick_switch_bar.dart lib/widgets/app_bar.dart lib/widgets/radio_stats_entry.dart lib/widgets/connect_sheet.dart lib/widgets/node_info_sheet.dart lib/screens/connect_screen.dart
-        working-directory: app
+      - run: dart analyze --fatal-infos
       # A crash here means a screen is broken. The pictures are for the wiki.
-      - run: flutter test --no-pub --update-goldens test/hopcell
-        working-directory: app
-      - uses: actions/upload-artifact@v4
+      - run: flutter test --no-pub --update-goldens
+        if: success() || failure()
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: pictures
-          path: app/test/hopcell/pictures/
+          path: app/test/pictures/
       # Every release is signed with the same key, so a new version installs over the old one. A copy
       # of this project without that key signs with a throwaway one.
       - name: Use the signing key, if there is one
@@ -99,19 +91,18 @@ jobs:
           PASSWORD: ${{ secrets.APP_KEYSTORE_PASSWORD }}
         if: env.KEYSTORE != ''
         run: |
-          echo "$KEYSTORE" | base64 -d > app/android/app/release.keystore
-          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=hopcell\nkeyPassword=%s\n' "$PASSWORD" "$PASSWORD" > app/android/key.properties
-      - run: flutter build apk --release --no-pub --build-name="$(cat ../hopcell/app/version.txt)" --build-number="${{ github.run_number }}"
-        working-directory: app
-      - run: cp app/build/app/outputs/flutter-apk/app-release.apk hopcell.apk
+          echo "$KEYSTORE" | base64 -d > android/app/release.keystore
+          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=hopcell\nkeyPassword=%s\n' "$PASSWORD" "$PASSWORD" > android/key.properties
+      - run: flutter build apk --release --no-pub --build-name="$(cat version.txt)" --build-number="${{ github.run_number }}"
+      - run: cp build/app/outputs/flutter-apk/app-release.apk hopcell.apk
       - run: |
           signer=$($(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner verify --print-certs hopcell.apk | grep -oE 'SHA-256 digest: [0-9a-f]+' | head -1)
           echo "$signer"
           [ "$GITHUB_REPOSITORY" != bclml/hopcell ] || [ "$signer" = "SHA-256 digest: eb0325e16c1e8bcfca249282f19ad66fcef53b72bcb4bc8b2d27c2ed0954a738" ]
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: app
-          path: hopcell.apk
+          path: app/hopcell.apk
   admin:
     strategy:
       matrix:
@@ -119,7 +110,7 @@ jobs:
       fail-fast: false
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y libsodium-dev
@@ -133,7 +124,7 @@ jobs:
           cmake -S core -B build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
           cmake --build build --config Release --target hopcell_admin
           mkdir out && cp build/Release/hopcell_admin.exe out/hopcell_admin-windows-x64.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: admin-${{ runner.os }}
           path: out/
@@ -143,11 +134,11 @@ jobs:
   lora:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: meshcore-dev/MeshCore
           ref: 0ec908371c9e3e6c9244edff323990cfcf794a88
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - run: pip install platformio
@@ -164,7 +155,7 @@ jobs:
           mkdir out
           cp .pio/build/RAK_4631_kiss_modem/firmware.uf2 out/meshcore-lora-modem-rak4631.uf2
           cp license.txt out/MeshCore-license.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lora
           path: out/

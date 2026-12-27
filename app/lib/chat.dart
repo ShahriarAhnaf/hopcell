@@ -2,64 +2,95 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-import '../connector/meshcore_connector.dart';
-import '../connector/meshcore_protocol.dart';
-import '../helpers/link_handler.dart';
-import '../helpers/marker_message.dart';
-import '../models/channel.dart';
-import '../models/channel_message.dart';
-import '../models/contact.dart';
-import '../models/message.dart';
-import '../screens/channel_chat_screen.dart';
-import '../screens/chat_screen.dart';
-import '../screens/map_screen.dart';
-import '../widgets/connect_sheet.dart';
+import 'channels.dart';
+import 'connect.dart';
+import 'contacts.dart';
 import 'files.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'radio/frames.dart';
+import 'radio/radio.dart';
+import 'radio/saved.dart';
 import 'voice.dart';
 
 final _link = HopCellLink.instance;
-MeshCoreConnector get _radio => _link.connector;
+final _radio = _link.radio;
+
+// --- What the lists of contacts and channels show of a conversation ---
+
+String _id(Contact? person, Channel? group) => person?.id ?? group!.id;
+int _place(Contact? person, Channel? group) => person != null ? 255 : group!.number;
+
+/// Voice and files go over HaLow: to people, and to HopCell's own channels.
+bool _voiceHere(Contact? person, Channel? group) => person != null || ofHopCell(group!);
+
+Iterable<Recording> _recordings(Contact? person, Channel? group) =>
+    !_voiceHere(person, group) ? const [] : _link.recordings.where((r) => r.complete && r.place == _place(person, group) && (person == null || hex(r.from) == person.id));
+
+Iterable<SmallFile> _files(Contact? person, Channel? group) => !_voiceHere(person, group) ? const [] : _link.filesIn(_place(person, group), person?.id);
+
+String inWords(String t) => t.replaceAll('\n', ' ').replaceAllMapped(RegExp(r'@\[([^\]]+)\]'), (m) => '@${m[1]}');
+
+/// The newest text, voice message or file, in words, and when it was.
+(String, DateTime)? lastIn({Contact? person, Channel? group}) {
+  (String, DateTime)? best;
+  void take(String s, DateTime at) {
+    if (best == null || at.isAfter(best!.$2)) best = (s, at);
+  }
+
+  String by(bool mine, String who, String what) => mine ? 'You: $what' : person?.kind == Kind.person ? what : who.isEmpty ? what : '$who: $what';
+  final m = _radio.saved.conversations[_id(person, group)]?.last;
+  if (m != null) take(m.state == Sent.failed ? 'Not sent: ${inWords(m.text)}' : by(m.mine, m.who, inWords(m.text)), m.at);
+  for (final r in _recordings(person, group)) {
+    take(by(r.mine, _link.nameOf(r.from), 'voice message, ${r.seconds} seconds'), r.sent);
+  }
+  for (final f in _files(person, group)) {
+    take(by(f.mine, _link.nameOf(f.from), 'file, ${f.name}'), f.sent);
+  }
+  return best;
+}
+
+int unreadIn({Contact? person, Channel? group}) =>
+    _radio.unread(_id(person, group)) + (_voiceHere(person, group) ? _link.unseenFiles(_place(person, group), person?.id) : 0);
+
+void readIn({Contact? person, Channel? group}) {
+  _radio.read(_id(person, group));
+  if (_voiceHere(person, group)) _link.seeFiles(_place(person, group), person?.id);
+}
+
+// --- One conversation ---
 
 /// A text or a recording, from either kind of conversation.
 class _Item {
   final DateTime at;
   final bool mine;
   final String who, text;
-  final Message? direct;
-  final ChannelMessage? group;
+  final Message? message;
   final Recording? voice;
   final SmallFile? file;
-  _Item(this.at, this.mine, this.who, this.text, {this.direct, this.group, this.voice, this.file});
+  _Item(this.at, this.mine, this.who, this.text, {this.message, this.voice, this.file});
 
   bool get isText => voice == null && file == null;
 
-  bool get failed => direct?.status == MessageStatus.failed || group?.status == ChannelMessageStatus.failed || (voice != null && voice!.mine && voice!.state == 4) || (file != null && file!.mine && file!.state == 4);
+  bool get failed => message?.state == Sent.failed || (voice != null && voice!.mine && voice!.state == 4) || (file != null && file!.mine && file!.state == 4);
 
   String get state {
     if (voice != null) return const ['Sent', 'Waiting to be delivered', 'Delivered', 'Played', 'Not delivered'][voice!.state.clamp(0, 4)];
     if (file != null) return const ['Sent', 'Waiting to be delivered', 'Delivered', 'Delivered', 'Not delivered. Tap to send again', 'Sending'][file!.state.clamp(0, 5)];
-    if (direct != null) {
-      return switch (direct!.status) {
-        MessageStatus.pending => 'Sending',
-        MessageStatus.sent => 'Sent, not delivered yet',
-        MessageStatus.delivered => 'Delivered',
-        MessageStatus.failed => 'Not delivered. Tap to send again',
-      };
-    }
-    return switch (group!.status) {
-      ChannelMessageStatus.pending => 'Sending',
-      ChannelMessageStatus.sent => group!.repeatCount > 0 ? 'Sent, repeated ${group!.repeatCount} times' : 'Sent',
-      ChannelMessageStatus.failed => 'Not sent. Tap to send again',
+    return switch (message!.state) {
+      Sent.no => '',
+      Sent.waiting => 'Sending',
+      Sent.sent => message!.ack == 0 ? 'Sent' : 'Sent, not delivered yet',
+      Sent.delivered => 'Delivered',
+      Sent.failed => message!.ack == 0 ? 'Not sent. Tap to send again' : 'Not delivered. Tap to send again',
     };
   }
-
-  Map<String, List<String?>> get reactions => direct?.reactions ?? group?.reactions ?? const {};
 }
 
 class ConversationScreen extends StatefulWidget {
@@ -73,26 +104,23 @@ class ConversationScreen extends StatefulWidget {
 class _ConversationScreenState extends State<ConversationScreen> with WidgetsBindingObserver, HoldToTalk {
   final _text = TextEditingController();
   final _scroll = ScrollController();
-  ChannelMessage? _answering;
-  bool _loading = false, _end = false, _busy = false;
+  String? _answering;
+  bool _busy = false;
 
-  Contact? get _person => widget.person == null ? null : _radio.getContactByPubKeyHex(widget.person!.publicKeyHex) ?? widget.person;
+  Contact? get _person => widget.person == null ? null : _radio.contact(widget.person!.id) ?? widget.person;
   Channel? get _group {
     final g = widget.group;
     if (g == null) return null;
-    return _radio.channels.where((c) => c.index == g.index && c.pskHex == g.pskHex).firstOrNull ?? g;
+    return _radio.channels.where((c) => c.number == g.number && c.id == g.id).firstOrNull ?? g;
   }
 
-  String get _name => _person?.name ?? groupName(_group!);
+  String get _name => _person?.name ?? channelName(_group!);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _text.addListener(() => setState(() {}));
-    _scroll.addListener(() {
-      if (_scroll.position.extentAfter < 300) unawaited(_older());
-    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _here(true);
     });
@@ -100,16 +128,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
 
   /// While this is on screen, its messages count as read and make no notification.
   void _here(bool yes) {
-    if (widget.person != null) {
-      if (yes || _radio.activeContactKey == widget.person!.publicKeyHex) _radio.setActiveContact(yes ? widget.person!.publicKeyHex : null);
-    } else if (yes || _radio.activeChannelIndex == widget.group!.index) {
-      _radio.setActiveChannel(yes ? widget.group!.index : null);
-    }
+    final id = _id(widget.person, widget.group);
+    if (yes || _radio.open == id) _radio.open = yes ? id : null;
   }
 
   /// Files in an open conversation count as seen.
   void _see() {
-    final place = widget.person != null ? 255 : widget.group!.index, who = widget.person?.publicKeyHex;
+    if (!_voiceHere(widget.person, widget.group)) return;
+    final place = _place(widget.person, widget.group), who = widget.person?.id;
     if (_link.unseenFiles(place, who) == 0 || WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _link.seeFiles(place, who);
@@ -131,44 +157,27 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     super.dispose();
   }
 
-  Future<void> _older() async {
-    if (_loading || _end) return;
-    _loading = true;
-    try {
-      final more = widget.person != null ? (await _radio.loadOlderMessages(widget.person!.publicKeyHex)).length : (await _radio.loadOlderChannelMessages(widget.group!.index)).length;
-      _end = more == 0;
-    } finally {
-      _loading = false;
-    }
-  }
-
   List<_Item> _items() {
     final p = _person, g = _group;
     return [
-      if (p != null)
-        for (final m in _radio.getMessages(p))
-          if (!m.isCli) _Item(m.receivedAt, m.isOutgoing, p.name, m.text, direct: m),
-      if (g != null)
-        for (final m in _radio.getChannelMessages(g))
-          if (!m.isFiltered) _Item(m.receivedAt, m.isOutgoing, m.senderName, m.text, group: m),
-      for (final r in _link.recordings)
-        if (r.complete && (p != null ? r.place == 255 && keyHex(r.from) == p.publicKeyHex.toLowerCase() : r.place == g!.index && r.place >= winternetPublic))
-          _Item(r.sent, r.mine, r.mine ? 'You' : _link.nameOf(r.from), '', voice: r),
-      if (p != null || g!.index >= winternetPublic)
-        for (final f in _link.filesIn(p != null ? 255 : g!.index, p?.publicKeyHex)) _Item(f.sent, f.mine, f.mine ? 'You' : _link.nameOf(f.from), '', file: f),
+      for (final m in _radio.saved.conversations[_id(p, g)]?.messages ?? const <Message>[])
+        if (!m.command) _Item(m.at, m.mine, m.mine ? 'You' : m.who.isEmpty ? 'Someone' : m.who, m.text, message: m),
+      for (final r in _recordings(p, g)) _Item(r.sent, r.mine, r.mine ? 'You' : _link.nameOf(r.from), '', voice: r),
+      for (final f in _files(p, g)) _Item(f.sent, f.mine, f.mine ? 'You' : _link.nameOf(f.from), '', file: f),
     ]..sort((a, b) => a.at.compareTo(b.at));
   }
 
   int get _most {
-    final n = _person != null ? maxContactMessageBytes() : maxChannelMessageBytes(_radio.selfName);
-    return _link.isHopCell && n > 133 ? 133 : n;
+    if (_person != null || ofHopCell(_group!)) return MeshRadio.maxText;
+    final n = 160 - utf8.encode(_radio.myName).length - 2; // over LoRa a channel's text starts with the name
+    return n < MeshRadio.maxText ? n : MeshRadio.maxText;
   }
 
-  int get _left => _most - utf8.encode(_text.text.trim()).length - (_answering == null ? 0 : utf8.encode('@[${_answering!.senderName}] ').length);
+  int get _left => _most - utf8.encode(_text.text.trim()).length - (_answering == null ? 0 : utf8.encode('@[$_answering] ').length);
 
   Future<void> _send() async {
     final t = _text.text.trim();
-    if (t.isEmpty || _left < 0 || _busy || !_radio.isConnected) return;
+    if (t.isEmpty || _left < 0 || _busy || !_radio.isOn) return;
     final to = _answering;
     setState(() {
       _busy = true;
@@ -177,12 +186,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     _text.clear();
     try {
       if (_person != null) {
-        await _radio.sendMessage(_person!, t);
+        await _radio.write(_person!, t);
       } else {
-        await _radio.sendChannelMessage(_group!, to == null ? t : '@[${to.senderName}] $t', replyTo: to);
+        await _radio.writeTo(_group!, to == null ? t : '@[$to] $t');
       }
     } catch (_) {
-      if (mounted && _text.text.isEmpty) _text.text = t;
       say('That was not sent. Check the connection to your radio.');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -225,29 +233,26 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   ));
 
   Future<void> _again(_Item i) async {
-    if (!_radio.isConnected) return say('Connect your radio first.');
+    if (!_radio.isOn) return say('Connect your radio first.');
     if (i.file != null) {
       final f = i.file!;
       final wrong = await _link.sendFile(f.place, f.place == 255 ? f.from : null, f.name, f.content);
       if (wrong != null) return say(wrong);
       return _link.deleteFile(f);
     }
-    if (i.direct != null) await _radio.resendMessage(_person!, i.direct!);
-    if (i.group != null) await _radio.resendChannelMessage(_group!, i.group!);
+    if (i.message!.state == Sent.failed) _radio.delete(_id(_person, _group), i.message!);
+    try {
+      _person != null ? await _radio.write(_person!, i.text) : await _radio.writeTo(_group!, i.text);
+    } catch (_) {
+      say('That was not sent. Check the connection to your radio.');
+    }
   }
 
   VoiceTo? get _voice {
     for (final v in voicePlaces()) {
-      if (_person != null ? v.key != null && keyHex(v.key!) == _person!.publicKeyHex.toLowerCase() : v.key == null && v.place == _group!.index) return VoiceTo(v.place, v.key, _name);
+      if (_person != null ? v.key != null && hex(v.key!) == _person!.id : v.key == null && ofHopCell(_group!) && v.place == _group!.number) return VoiceTo(v.place, v.key, _name);
     }
     return null;
-  }
-
-  void _classic() {
-    final Widget w = _person != null ? ChatScreen(contact: _person!) : ChannelChatScreen(channel: _group!);
-    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => w)).then((_) {
-      if (mounted) _here(true);
-    }));
   }
 
   void _menu(_Item i) => unawaited(showModalBottomSheet<void>(
@@ -266,16 +271,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (i.group != null && !i.mine) item(Icons.reply, 'Reply to ${i.who}', () => setState(() => _answering = i.group)),
+            if (_person == null && i.message != null && !i.mine && i.message!.who.isNotEmpty) item(Icons.reply, 'Reply to ${i.who}', () => setState(() => _answering = i.who)),
             if (i.file != null) item(Icons.download_outlined, 'Save or share', () => fileSheet(context, i.file!, say)),
             if (i.isText) item(Icons.copy, 'Copy', () => unawaited(Clipboard.setData(ClipboardData(text: i.text)))),
             if (i.isText && i.mine) item(Icons.refresh, 'Send again', () => unawaited(_again(i))),
-            if (i.isText) item(Icons.add_reaction_outlined, 'React, or see its route', _classic),
             item(Icons.delete_outline, 'Delete from this phone', () {
               if (i.voice != null) unawaited(_link.deleteRecording(i.voice!));
               if (i.file != null) unawaited(_link.deleteFile(i.file!));
-              if (i.direct != null) unawaited(_radio.deleteMessage(i.direct!));
-              if (i.group != null) unawaited(_radio.deleteChannelMessage(i.group!));
+              if (i.message != null) _radio.delete(_id(_person, _group), i.message!);
             }),
           ],
         ),
@@ -286,17 +289,16 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   String _about() {
     final p = _person, g = _group;
     if (p != null) {
-      final here = _link.people[p.publicKeyHex.toLowerCase()];
+      final here = _link.people[p.id];
       if (here != null) return here.$1 ? 'In range of your tower' : 'Not in range of your tower';
-      return 'Last heard ${shortTime(context, p.lastHeard)}';
+      return p.lastHeard == null ? p.kind.words : 'Last heard ${shortTime(context, p.lastHeard!)}';
     }
-    if (g!.index == winternetPublic || g.isPublicChannel) return 'Everyone can read this';
-    return g.isHashtagChannel ? 'Anyone who knows the name can read this' : 'Only members can read this';
+    return whoReads(g!);
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_link, _radio]),
+    listenable: everything(),
     builder: (context, _) {
       final l = Look.of(context);
       _see();
@@ -307,7 +309,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           toolbarHeight: 64,
           title: Row(
             children: [
-              _person != null ? PersonIcon(_name, size: 42) : HexIcon(_group!.isPublicChannel || _group!.index == winternetPublic ? Icons.cell_tower : _group!.isHashtagChannel ? Icons.tag : Icons.lock_outline, size: 44),
+              _person != null ? contactIcon(_person!, size: 42) : HexIcon(channelIcon(_group!), size: 44),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -320,13 +322,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               ),
             ],
           ),
-          actions: [
-            PopupMenuButton<int>(
-              tooltip: 'More',
-              onSelected: (_) => _classic(),
-              itemBuilder: (_) => const [PopupMenuItem(value: 0, child: Text('Pictures, search and more'))],
-            ),
-          ],
+          actions: [IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: () => _person != null ? contactSheet(context, _person!) : channelSheet(context, _group!))],
         ),
         body: SafeArea(
           top: false,
@@ -359,9 +355,6 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final day = before == null || !DateUtils.isSameDay(before.at, i.at);
     final ink = i.mine ? l.onPineBubble : l.ink;
     final back = i.mine ? l.pineBubble : l.card;
-    final place = i.isText ? parseMarkerText(i.text) : null;
-    final words = inWords(i.text);
-    final coded = i.isText && place == null && words != i.text.replaceAll('\n', ' ');
 
     Widget inside;
     if (i.voice != null) {
@@ -396,20 +389,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           ),
         ],
       );
-    } else if (place != null || coded) {
-      inside = InkWell(
-        onTap: coded ? _classic : () => unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => MapScreen(highlightPosition: place!.position, highlightLabel: place.label)))),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(coded ? Icons.open_in_new : Icons.place_outlined, size: 20, color: ink), const SizedBox(width: 8), Flexible(child: Text(words, style: TextStyle(fontSize: 16.5, color: ink, decoration: TextDecoration.underline, decorationColor: ink)))]),
-      );
     } else {
-      inside = LinkHandler.buildLinkifyText(context: context, text: i.text, style: TextStyle(fontSize: 16.5, height: 1.3, color: ink), linkStyle: TextStyle(fontSize: 16.5, height: 1.3, color: ink, decoration: TextDecoration.underline, decorationColor: ink), backgroundColor: back, selectable: false);
+      inside = LinkedText(i.text, TextStyle(fontSize: 16.5, height: 1.3, color: ink));
     }
-    final quote = i.group?.replyToText;
     return Column(
       crossAxisAlignment: i.mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
         if (day) Center(child: Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text(MaterialLocalizations.of(context).formatMediumDate(i.at), style: softText(context, 13.5).copyWith(fontWeight: FontWeight.w600)))),
-        if (!i.mine && _group != null && (first || day)) Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 3), child: Text(i.who, style: softText(context, 14).copyWith(fontWeight: FontWeight.w700))),
+        if (!i.mine && _person?.kind != Kind.person && (first || day)) Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 3), child: Text(i.who, style: softText(context, 14).copyWith(fontWeight: FontWeight.w700))),
         Padding(
           padding: const EdgeInsets.only(bottom: 4),
           child: ConstrainedBox(
@@ -427,23 +414,12 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 onLongPress: () => _menu(i),
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: i.voice != null ? 8 : 14, vertical: i.voice != null ? 6 : 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (quote != null && quote.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Text('${i.group!.replyToSenderName ?? ''}: ${inWords(quote)}', maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontStyle: FontStyle.italic, color: ink.withValues(alpha: .85))),
-                        ),
-                      inside,
-                    ],
-                  ),
+                  child: inside,
                 ),
               ),
             ),
           ),
         ),
-        if (i.reactions.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 4, left: 4, right: 4), child: Text(i.reactions.entries.map((e) => e.value.length > 1 ? '${e.key} ${e.value.length}' : e.key).join('  '), style: const TextStyle(fontSize: 15))),
         if (last)
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
@@ -457,10 +433,10 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   }
 
   Widget _composer(Look l) {
-    if (!_radio.isConnected) {
+    if (!_radio.isOn) {
       return Padding(
         padding: const EdgeInsets.all(16),
-        child: SizedBox(width: double.infinity, child: FilledButton(onPressed: () => unawaited(showConnectSheet(context)), child: const Text('Connect a radio to send'))),
+        child: SizedBox(width: double.infinity, child: FilledButton(onPressed: () => findRadio(context), child: const Text('Connect a radio to send'))),
       );
     }
     final empty = _text.text.trim().isEmpty;
@@ -474,7 +450,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 4, 8, 0),
             child: Row(children: [
-              Expanded(child: Text('Replying to ${_answering!.senderName}: ${inWords(_answering!.text)}', maxLines: 1, overflow: TextOverflow.ellipsis, style: softText(context))),
+              Expanded(child: Text('Replying to $_answering', maxLines: 1, overflow: TextOverflow.ellipsis, style: softText(context))),
               IconButton(tooltip: 'Cancel the reply', icon: const Icon(Icons.close), onPressed: () => setState(() => _answering = null)),
             ]),
           ),
@@ -560,6 +536,52 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         ),
       ],
     );
+  }
+}
+
+/// Text whose web addresses can be tapped. The browser opens them, never the app.
+class LinkedText extends StatefulWidget {
+  final String text;
+  final TextStyle style;
+  const LinkedText(this.text, this.style, {super.key});
+  @override
+  State<LinkedText> createState() => _LinkedTextState();
+}
+
+class _LinkedTextState extends State<LinkedText> {
+  final _taps = <TapGestureRecognizer>[];
+
+  void _clear() {
+    for (final t in _taps) {
+      t.dispose();
+    }
+    _taps.clear();
+  }
+
+  @override
+  void dispose() {
+    _clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _clear();
+    final text = widget.text.replaceAllMapped(RegExp(r'@\[([^\]]+)\]'), (m) => '@${m[1]}');
+    final parts = <InlineSpan>[];
+    var from = 0;
+    for (final m in RegExp(r'https?://[^\s<>"]*[^\s<>".,;:!?)\]]').allMatches(text)) {
+      final to = Uri.tryParse(m[0]!);
+      if (to == null || to.host.isEmpty) continue;
+      final tap = TapGestureRecognizer()..onTap = () => unawaited(launchUrl(to, mode: LaunchMode.externalApplication).catchError((Object _) => false));
+      _taps.add(tap);
+      parts
+        ..add(TextSpan(text: text.substring(from, m.start)))
+        ..add(TextSpan(text: m[0], recognizer: tap, style: TextStyle(decoration: TextDecoration.underline, decorationColor: widget.style.color)));
+      from = m.end;
+    }
+    parts.add(TextSpan(text: text.substring(from)));
+    return Text.rich(TextSpan(children: parts), style: widget.style);
   }
 }
 

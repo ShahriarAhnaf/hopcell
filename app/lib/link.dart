@@ -10,9 +10,10 @@ import 'package:flutter_pcm_sound/flutter_pcm_sound.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
-import '../connector/meshcore_connector.dart';
 import 'files.dart';
 import 'opus.dart';
+import 'radio/frames.dart';
+import 'radio/radio.dart';
 
 const int winternetPublic = 8;
 const int firstGroup = 9;
@@ -49,18 +50,18 @@ class RadioStatus {
 }
 
 /// Something that can be wired to the radio's pins.
-class DeviceInfo {
+class WiredPart {
   final String name, title, option, current;
   final List<String> wires;
-  DeviceInfo(this.name, this.title, this.wires, this.option, this.current);
+  WiredPart(this.name, this.title, this.wires, this.option, this.current);
   List<int> get numbers => current.isEmpty ? [] : current.split(' ').skip(1).map(int.parse).toList();
 }
 
-class Heard {
+class Signal {
   final int method, quality, rssi, age;
   final double? snr;
   final String id, name;
-  Heard(Uint8List f)
+  Signal(Uint8List f)
     : method = f[1],
       quality = f[2],
       rssi = ByteData.sublistView(f).getInt8(3),
@@ -105,20 +106,19 @@ class Recording {
   bool get complete => have == sound.length;
 }
 
-/// Everything HopCell adds to MeshCore's own connection. It only talks to
+/// Everything a HopCell radio can do beyond MeshCore's protocol. It only talks to
 /// radios that say they are HopCell, so MeshCore radios never notice it.
 class HopCellLink extends ChangeNotifier {
   static final HopCellLink instance = HopCellLink._();
   HopCellLink._();
 
-  late MeshCoreConnector connector;
-  StreamSubscription<Uint8List>? _frames;
+  final MeshRadio radio = MeshRadio.instance;
   bool isHopCell = false;
   bool _wasConnected = false;
   RadioStatus? status;
   final List<String> lines = [];
   final Map<String, (bool here, int level)> people = {};
-  List<DeviceInfo> devices = [];
+  List<WiredPart> devices = [];
   List<ReadyMessage> ready = [];
   List<int> freePins = [];
   final List<Recording> recordings = [];
@@ -127,29 +127,40 @@ class HopCellLink extends ChangeNotifier {
   final _done = StreamController<(int, bool)>.broadcast();
   final _uploaded = StreamController<Uint8List>.broadcast();
 
-  void attach(MeshCoreConnector c) {
-    connector = c;
-    _frames?.cancel();
-    _frames = c.receivedFrames.listen(_take);
-    c.addListener(() {
-      if (_wasConnected && !c.isConnected) {
-        isHopCell = false;
-        status = null;
-        devices = [];
-        ready = [];
-        people.clear();
-        _file = null;
-        sendingFile = null;
-        _pulling?.cancel();
-        event('Radio disconnected');
-        notifyListeners();
-      } else if (!_wasConnected && c.isConnected) {
-        event('Radio connected');
-      }
-      _wasConnected = c.isConnected;
-    });
-    unawaited(_load());
-    unawaited(_loadFiles());
+  StreamSubscription<Uint8List>? _frames;
+
+  /// Once, when the app starts.
+  Future<void> attach() async {
+    listen();
+    await _load();
+    await _loadFiles();
+  }
+
+  void listen() {
+    unawaited(_frames?.cancel());
+    _frames = radio.frames.listen(_take);
+    radio.onEvent = event;
+    radio.removeListener(_look);
+    radio.addListener(_look);
+  }
+
+  void _look() {
+    if (_wasConnected && !radio.isOn) {
+      isHopCell = false;
+      status = null;
+      devices = [];
+      ready = [];
+      people.clear();
+      _file = null;
+      updateProgress = null;
+      sendingFile = null;
+      _pulling?.cancel();
+      event('Radio disconnected');
+      notifyListeners();
+    } else if (!_wasConnected && radio.isOn) {
+      event('Radio connected');
+    }
+    _wasConnected = radio.isOn;
   }
 
   // --- App events, for bug reports. Never names, keys, places or messages. ---
@@ -161,7 +172,7 @@ class HopCellLink extends ChangeNotifier {
   }
 
   // --- Frames ---
-  Future<void> _send(List<int> b) => connector.sendFrame(Uint8List.fromList(b));
+  Future<void> _send(List<int> b) => radio.send(b);
 
   Future<bool> _ask(List<int> b) async {
     final answer = _done.stream.firstWhere((d) => d.$1 == b[0]).timeout(const Duration(seconds: 8), onTimeout: () => (b[0], false));
@@ -204,8 +215,8 @@ class HopCellLink extends ChangeNotifier {
   /// Why the radio isn't on the network (0: it is), and the nearest tower's signal.
   int registration = 5, bars = 0, rssi = 0, meterMethod = 1;
   bool hasKey = false;
-  List<Heard> heard = [];
-  final List<Heard> _hearing = [];
+  List<Signal> heard = [];
+  final List<Signal> _hearing = [];
   Future<void> listenAround() async {
     if (!isHopCell) return;
     _hearing.clear();
@@ -228,9 +239,10 @@ class HopCellLink extends ChangeNotifier {
     try {
       switch (f[0]) {
         case 13:
-          if (!isHopCell && latin1.decode(f).contains('HopCell')) {
-            isHopCell = true;
-            Timer(const Duration(milliseconds: 700), () async {
+          isHopCell = latin1.decode(f).contains('HopCell');
+          if (isHopCell) {
+            _greet?.cancel();
+            _greet = Timer(const Duration(milliseconds: 700), () async {
               try {
                 await _send([0xC0]);
                 await command('time ${DateTime.now().millisecondsSinceEpoch ~/ 1000}');
@@ -262,7 +274,7 @@ class HopCellLink extends ChangeNotifier {
         case 0xD3:
           _recordingPart(f);
         case 0xD4:
-          final id = _hex(f.sublist(1, 9));
+          final id = hex(f.sublist(1, 9));
           for (final r in recordings) {
             if (r.id == id && r.mine) { r.state = f[9]; unawaited(_save(r)); }
           }
@@ -286,7 +298,7 @@ class HopCellLink extends ChangeNotifier {
         case 0xD8:
           _describe(f);
         case 0xD9:
-          people[_hex(f.sublist(1, 33))] = (f[33] != 0, f[34]);
+          people[hex(f.sublist(1, 33))] = (f[33] != 0, f[34]);
           notifyListeners();
         case 0xDB:
           registration = f[1];
@@ -296,7 +308,7 @@ class HopCellLink extends ChangeNotifier {
           rssi = ByteData.sublistView(f).getInt8(5);
           notifyListeners();
         case 0xDA:
-          _hearing.add(Heard(f));
+          _hearing.add(Signal(f));
         case 0xDD:
           _fileOffered(f);
         case 0xDE:
@@ -309,6 +321,7 @@ class HopCellLink extends ChangeNotifier {
     }
   }
 
+  Timer? _greet;
   String? helperComing;
   String speaking = '';
   DateTime _speakingUntil = DateTime(2000);
@@ -317,7 +330,7 @@ class HopCellLink extends ChangeNotifier {
   void _describe(Uint8List f) {
     if (f[1] == 0) {
       final p = utf8.decode(f.sublist(2), allowMalformed: true).split('|');
-      if (p.length >= 5) devices = [...devices.where((d) => d.name != p[0]), DeviceInfo(p[0], p[1], p[2].split(','), p[3], p[4])];
+      if (p.length >= 5) devices = [...devices.where((d) => d.name != p[0]), WiredPart(p[0], p[1], p[2].split(','), p[3], p[4])];
     } else if (f[1] == 0xFF) {
       freePins = utf8.decode(f.sublist(2)).split(',').map(int.parse).toList();
     } else {
@@ -329,17 +342,14 @@ class HopCellLink extends ChangeNotifier {
   }
 
   String nameOf(Uint8List key) {
-    if (_same(key, connector.selfPublicKey)) return 'You';
-    for (final c in connector.contacts) {
-      if (_same(key, c.publicKey)) return c.name;
-    }
-    return 'Unknown';
+    if (_same(key, radio.myKey)) return 'You';
+    return radio.contact(hex(key))?.name ?? 'Unknown';
   }
 
   String placeName(int place) {
     if (place == winternetPublic) return 'Public';
-    for (final c in connector.channels) {
-      if (c.index == place) return c.name;
+    for (final c in radio.channels) {
+      if (c.number == place) return c.name;
     }
     return 'Group';
   }
@@ -349,8 +359,12 @@ class HopCellLink extends ChangeNotifier {
     final d = ByteData.sublistView(f);
     final size = d.getUint32(49, Endian.little);
     if (f.length != 53 || size > Opus.maxBytes) return;
-    final id = _hex(f.sublist(1, 9));
-    if (recordings.any((r) => r.id == id && r.complete)) return;
+    final id = hex(f.sublist(1, 9));
+    final known = recordings.where((r) => r.id == id && r.complete).firstOrNull;
+    if (known != null) {
+      if (!known.mine) unawaited(_confirm(known)); // the radio offers it until it knows we have it
+      return;
+    }
     recordings.removeWhere((r) => r.id == id);
     recordings.add(
       Recording(
@@ -369,7 +383,7 @@ class HopCellLink extends ChangeNotifier {
   }
 
   void _recordingPart(Uint8List f) {
-    final id = _hex(f.sublist(1, 9));
+    final id = hex(f.sublist(1, 9));
     final at = ByteData.sublistView(f).getUint32(9, Endian.little);
     for (final r in recordings) {
       if (r.id != id || r.mine || at != r.have || at + f.length - 13 > r.sound.length) continue;
@@ -377,10 +391,18 @@ class HopCellLink extends ChangeNotifier {
       r.have += f.length - 13;
       if (r.complete) {
         event('Recording received');
-        unawaited(_save(r));
+        unawaited(_confirm(r));
         notifyListeners();
       }
     }
+  }
+
+  /// The sender is told it was delivered only once it is saved here.
+  Future<void> _confirm(Recording r) async {
+    if (!await _save(r)) return;
+    try {
+      await _send([0xCE, ...r.idBytes]);
+    } catch (_) {} // the radio sends it again the next time, and is answered then
   }
 
   Future<void> playRecording(Recording r) async {
@@ -405,6 +427,18 @@ class HopCellLink extends ChangeNotifier {
   Future<String?> sendRecording(int place, Uint8List? person, int range, bool emergency, int seconds, Uint8List sound) async {
     if (!isHopCell) return 'Connect to a HopCell radio first.';
     if (sound.isEmpty) return 'Nothing was recorded.';
+    try {
+      await radio.hurry(true);
+      return await _upload(place, person, range, emergency, seconds, sound);
+    } catch (e) {
+      event('Recording not sent: ${e.runtimeType}');
+      return 'The radio disconnected. It was not sent.';
+    } finally {
+      unawaited(radio.hurry(false));
+    }
+  }
+
+  Future<String?> _upload(int place, Uint8List? person, int range, bool emergency, int seconds, Uint8List sound) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       final token = _random(8);
       final key = person ?? Uint8List(32);
@@ -420,9 +454,9 @@ class HopCellLink extends ChangeNotifier {
       final id = f.sublist(9, 17);
       if (id.every((b) => b == 0)) return 'Not sent. You may not have permission for that range, or there is no tower.';
       final r = Recording(
-        id: _hex(id),
+        id: hex(id),
         idBytes: id,
-        from: person ?? connector.selfPublicKey ?? Uint8List(32),
+        from: person ?? radio.myKey ?? Uint8List(32),
         place: place,
         seconds: seconds,
         emergency: emergency,
@@ -448,7 +482,7 @@ class HopCellLink extends ChangeNotifier {
   static const _window = 16; // parts asked for at a time
 
   /// The files of one conversation. [person] is a key in hex, or null for a group.
-  Iterable<SmallFile> filesIn(int place, String? person) => files.where((f) => f.complete && f.place == place && (person == null || keyHex(f.from) == person.toLowerCase()));
+  Iterable<SmallFile> filesIn(int place, String? person) => files.where((f) => f.complete && f.place == place && (person == null || hex(f.from) == person.toLowerCase()));
   int unseenFiles(int place, String? person) => filesIn(place, person).where((f) => !f.mine && !f.seen).length;
   void seeFiles(int place, String? person) {
     var news = false;
@@ -463,13 +497,14 @@ class HopCellLink extends ChangeNotifier {
   /// Returns an error to show, or null.
   Future<String?> sendFile(int place, Uint8List? person, String name, Uint8List content) async {
     if (!isHopCell) return 'Connect to a HopCell radio first.';
-    if ((status?.version ?? 0) < 2) return 'Your radio needs newer firmware for files. See Radio > Updates.';
+    if ((status?.version ?? 0) < 2) return 'Your radio needs newer firmware for files. See Settings > Updates.';
     if (status?.connected != true) return 'Files need a HopCell tower in range.';
     if (sendingFile != null) return 'Another file is still going to your radio.';
     if (content.isEmpty || content.length > maxFile || !goodFileName(name)) return 'That file can\'t be sent.';
     sendingFile = 0;
     notifyListeners();
     try {
+      await radio.hurry(true);
       final token = _random(8), n = content.length;
       if (!await _ask([0xCC, ...token, place, ...(person ?? Uint8List(32)), n & 255, n >> 8 & 255, n >> 16, ...utf8.encode(name)])) return 'The radio refused it.';
       final answer = Completer<Uint8List>();
@@ -486,7 +521,7 @@ class HopCellLink extends ChangeNotifier {
         final f = await answer.future.timeout(const Duration(seconds: 20));
         final id = f.sublist(9, 17);
         if (id.every((b) => b == 0)) return 'Not sent. Two files are already on their way, or there is no tower.';
-        final x = SmallFile(id: _hex(id), idBytes: id, from: person ?? connector.selfPublicKey ?? Uint8List(32), place: place, name: name, mine: true, sent: DateTime.now(), content: content, have: n, seen: true);
+        final x = SmallFile(id: hex(id), idBytes: id, from: person ?? radio.myKey ?? Uint8List(32), place: place, name: name, mine: true, sent: DateTime.now(), content: content, have: n, seen: true);
         files.add(x);
         unawaited(_saveFile(x));
         return null;
@@ -497,6 +532,7 @@ class HopCellLink extends ChangeNotifier {
       event('File not sent: ${e.runtimeType}');
       return 'The radio did not get all of it. Try again.';
     } finally {
+      unawaited(radio.hurry(false));
       sendingFile = null;
       notifyListeners();
     }
@@ -506,7 +542,7 @@ class HopCellLink extends ChangeNotifier {
   void _fileOffered(Uint8List f) {
     if (f.length < 51) return;
     final d = ByteData.sublistView(f);
-    final id = _hex(f.sublist(1, 9)), size = d.getUint32(46, Endian.little), name = utf8.decode(f.sublist(50), allowMalformed: true);
+    final id = hex(f.sublist(1, 9)), size = d.getUint32(46, Endian.little), name = utf8.decode(f.sublist(50), allowMalformed: true);
     if (size == 0 || size > maxFile || !goodFileName(name)) return;
     final known = files.where((x) => x.id == id && !x.mine).firstOrNull;
     if (known != null && known.complete) {
@@ -537,7 +573,7 @@ class HopCellLink extends ChangeNotifier {
 
   void _filePart(Uint8List f) {
     if (f.length < 14) return;
-    final id = _hex(f.sublist(1, 9)), at = ByteData.sublistView(f).getUint32(9, Endian.little);
+    final id = hex(f.sublist(1, 9)), at = ByteData.sublistView(f).getUint32(9, Endian.little);
     final x = files.where((x) => x.id == id && !x.mine && !x.complete).firstOrNull;
     if (x == null || at != x.have || at + f.length - 13 > x.content.length) return;
     x.content.setAll(at, f.sublist(13));
@@ -570,7 +606,7 @@ class HopCellLink extends ChangeNotifier {
 
   Future<bool> _saveFile(SmallFile x) async {
     try {
-      final head = utf8.encode(jsonEncode({'id': x.id, 'from': _hex(x.from), 'place': x.place, 'name': x.name, 'mine': x.mine, 'sent': x.sent.millisecondsSinceEpoch, 'state': x.state, 'seen': x.seen}));
+      final head = utf8.encode(jsonEncode({'id': x.id, 'from': hex(x.from), 'place': x.place, 'name': x.name, 'mine': x.mine, 'sent': x.sent.millisecondsSinceEpoch, 'state': x.state, 'seen': x.seen}));
       await File('${(await _folder('files')).path}/${x.id}.file').writeAsBytes([head.length & 255, head.length >> 8, ...head, ...x.content], flush: true);
       return true;
     } catch (e) {
@@ -589,7 +625,7 @@ class HopCellLink extends ChangeNotifier {
           final h = jsonDecode(utf8.decode(b.sublist(2, 2 + n))) as Map<String, dynamic>;
           final id = h['id'] as String, content = b.sublist(2 + n);
           if (files.any((x) => x.id == id)) continue;
-          files.add(SmallFile(id: id, idBytes: _unhex(id), from: _unhex(h['from'] as String), place: h['place'] as int, name: h['name'] as String, mine: h['mine'] as bool, sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), content: content, have: content.length, state: h['state'] as int, seen: h['seen'] as bool));
+          files.add(SmallFile(id: id, idBytes: unhex(id), from: unhex(h['from'] as String), place: h['place'] as int, name: h['name'] as String, mine: h['mine'] as bool, sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), content: content, have: content.length, state: h['state'] as int, seen: h['seen'] as bool));
         } catch (e) {
           event('A saved file is damaged');
         }
@@ -607,15 +643,17 @@ class HopCellLink extends ChangeNotifier {
     return d.create(recursive: true);
   }
 
-  Future<void> _save(Recording r) async {
+  Future<bool> _save(Recording r) async {
     try {
       final head = utf8.encode(jsonEncode({
-        'id': r.id, 'from': _hex(r.from), 'place': r.place, 'seconds': r.seconds, 'emergency': r.emergency,
+        'id': r.id, 'from': hex(r.from), 'place': r.place, 'seconds': r.seconds, 'emergency': r.emergency,
         'mine': r.mine, 'sent': r.sent.millisecondsSinceEpoch, 'state': r.state,
       }));
-      await File('${(await _folder()).path}/${r.id}.rec').writeAsBytes([head.length & 255, head.length >> 8, ...head, ...r.sound]);
+      await File('${(await _folder()).path}/${r.id}.rec').writeAsBytes([head.length & 255, head.length >> 8, ...head, ...r.sound], flush: true);
+      return true;
     } catch (e) {
       event('Recording not saved: ${e.runtimeType}');
+      return false;
     }
   }
 
@@ -629,7 +667,7 @@ class HopCellLink extends ChangeNotifier {
           final h = jsonDecode(utf8.decode(b.sublist(2, 2 + n))) as Map<String, dynamic>;
           final sound = b.sublist(2 + n);
           recordings.add(Recording(
-            id: h['id'] as String, idBytes: _unhex(h['id'] as String), from: _unhex(h['from'] as String), place: h['place'] as int,
+            id: h['id'] as String, idBytes: unhex(h['id'] as String), from: unhex(h['from'] as String), place: h['place'] as int,
             seconds: h['seconds'] as int, emergency: h['emergency'] as bool, mine: h['mine'] as bool,
             sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), sound: sound, have: sound.length, state: h['state'] as int,
           ));
@@ -674,6 +712,7 @@ class HopCellLink extends ChangeNotifier {
     updateProgress = 0;
     event('Update sent to radio, ${_file!.length} bytes');
     notifyListeners();
+    unawaited(radio.hurry(true));
     await _send([0xCA, 13, ..._header!]);
     return null;
   }
@@ -699,6 +738,7 @@ class HopCellLink extends ChangeNotifier {
     await _send([0xCA, 15, ..._be32(version), ..._be32(at), ...file.sublist(at, end)]);
     if (end == file.length) {
       _file = null;
+      unawaited(radio.hurry(false));
       event('Update fully sent');
     }
   }
@@ -719,9 +759,6 @@ class HopCellLink extends ChangeNotifier {
 }
 
 bool _same(Uint8List? a, Uint8List? b) => a != null && b != null && listEquals(a, b);
-String _hex(List<int> b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
-Uint8List _unhex(String s) => Uint8List.fromList([for (var i = 0; i + 1 < s.length; i += 2) int.parse(s.substring(i, i + 2), radix: 16)]);
-String keyHex(Uint8List b) => _hex(b);
 Uint8List randomToken() => HopCellLink._random(8);
 
 class Player {

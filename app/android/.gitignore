@@ -1,0 +1,13 @@
+gradle-wrapper.jar
+/.gradle
+/gradlew
+/gradlew.bat
+/local.properties
+GeneratedPluginRegistrant.java
+.cxx/
+key.properties
+**/*.keystore
+**/*.jks
+# Drawn by icon/make.py
+/app/src/main/res/mipmap-*dpi/
+/app/src/main/res/drawable/ic_*.xml

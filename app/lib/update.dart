@@ -104,9 +104,26 @@ class AppUpdate extends ChangeNotifier {
     }
   }
 
+  static Duration pause = const Duration(seconds: 3);
+
+  /// A phone's internet comes and goes. Goes on by itself as long as something still arrives now and then.
   Future<void> _download(File file) async {
+    for (var failures = 0; ; ) {
+      final before = await file.exists() ? await file.length() : 0;
+      try {
+        return await _part(file);
+      } catch (e) {
+        failures = await file.exists() && await file.length() > before ? 1 : failures + 1;
+        if (failures >= 10) rethrow;
+        HopCellLink.instance.event('Download goes on after: ${e.runtimeType}');
+        await Future<void>.delayed(pause * failures);
+      }
+    }
+  }
+
+  Future<void> _part(File file) async {
     var have = await file.exists() ? await file.length() : 0;
-    if (have > size) have = 0;
+    if (have >= size) have = 0;
     final c = client();
     IOSink? out;
     try {

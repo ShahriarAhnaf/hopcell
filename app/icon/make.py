@@ -41,14 +41,11 @@ def vector(size, scale, bars, extra=""):
 if __name__ == "__main__":
     res = pathlib.Path(sys.argv[1])
     for name, size in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)):
+        (res / f"mipmap-{name}").mkdir(exist_ok=True)
         png(size).save(res / f"mipmap-{name}/ic_launcher.png")
-        (res / f"drawable-{name}/ic_launcher_foreground.png").unlink(missing_ok=True)
+    (res / "drawable").mkdir(exist_ok=True)
     (res / "drawable/ic_launcher_foreground.xml").write_text(vector(108, 1, [PALE] * 4 + [BLAZE]))
     # Android uses only the shape of this one.
     outline = "M" + "L".join(f"{x:.1f},{y:.1f}" for x, y in hexagon()) + "Z"
     (res / "drawable/ic_stat_notification.xml").write_text(
         vector(24, 1, ["#FFFFFF"] * 5, f'<path android:strokeColor="#FFFFFF" android:strokeWidth="8" android:pathData="{outline}"/>\n'))
-    colors = res / "values/colors.xml"
-    text = colors.read_text()
-    assert "#9F9D95" in text
-    colors.write_text(text.replace("#9F9D95", PINE))

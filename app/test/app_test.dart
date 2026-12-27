@@ -1,0 +1,1069 @@
+// Opens every screen with a pretend radio, so a crash is caught before anyone installs it.
+// The pictures are used in the wiki. Everything in them is made up.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hopcell/cards.dart';
+import 'package:hopcell/chat.dart';
+import 'package:hopcell/connect.dart';
+import 'package:hopcell/contacts.dart';
+import 'package:hopcell/data_dot.dart';
+import 'package:hopcell/files.dart';
+import 'package:hopcell/home.dart';
+import 'package:hopcell/link.dart';
+import 'package:hopcell/look.dart';
+import 'package:hopcell/main.dart';
+import 'package:hopcell/map.dart';
+import 'package:hopcell/radio/frames.dart';
+import 'package:hopcell/radio/pipe.dart';
+import 'package:hopcell/radio/radio.dart';
+import 'package:hopcell/radio/saved.dart';
+import 'package:hopcell/remote.dart';
+import 'package:hopcell/screens.dart';
+import 'package:hopcell/settings.dart';
+import 'package:hopcell/update.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
+import 'package:package_info_plus/package_info_plus.dart';
+
+final now = DateTime.now();
+DateTime ago(int minutes) => now.subtract(Duration(minutes: minutes));
+int seconds(DateTime t) => t.millisecondsSinceEpoch ~/ 1000;
+Uint8List key(int n) => Uint8List.fromList(List.filled(32, n));
+Contact person(int n, String name, {Kind kind = Kind.person, double? lat, double? lon, int heard = 5}) =>
+    Contact(key: key(n), name: name, kind: kind, routeLength: 0, lat: lat, lon: lon, heard: seconds(ago(heard)));
+Message direct(String text, int minutes, {bool mine = false, Sent state = Sent.delivered, String who = 'Robin'}) =>
+    Message(who: mine ? 'Jordan' : who, text: text, at: ago(minutes), stamp: minutes, mine: mine, state: mine ? state : Sent.no, ack: 7);
+
+final mesh = MeshRadio.instance;
+
+/// Answers as a radio does: MeshCore's protocol, and HopCell's own part of it.
+class PretendRadio extends Pipe {
+  late StreamController<Uint8List> _out = StreamController.broadcast(sync: true);
+  Completer<void> _ended = Completer();
+  final sent = <List<int>>[];
+  bool empty = false, hopcell = true, helps = true;
+  int wait = 60000; // how long an answer to a text may take
+  final texts = <String>[];
+  final held = <List<int>>[]; // messages waiting in the radio
+  final refused = <int>{}; // commands it doesn't know
+  String name = 'Jordan';
+  final people = [
+    person(1, 'Robin', lat: 51.04, lon: -104.02),
+    person(2, 'Sam Field', lat: 50.98, lon: -103.92, heard: 50),
+    person(3, 'Alex', heard: 3000),
+    person(4, 'Ridge', kind: Kind.repeater, lat: 51.08, lon: -103.9),
+    person(5, 'Hilltop', kind: Kind.repeater, lat: 51.0, lon: -104.1),
+    person(6, 'Notice board', kind: Kind.room, heard: 90),
+  ];
+  final groups = [
+    Channel(0, 'Public', Channel.everyone),
+    Channel(1, '#hiking', Channel.secretOf('#hiking')),
+    Channel(8, 'Public', Uint8List.fromList(List.filled(16, 0x57))),
+    Channel(9, 'Family', Uint8List.fromList(List.filled(16, 3))),
+  ];
+
+  void open() {
+    _out = StreamController.broadcast(sync: true);
+    _ended = Completer();
+  }
+
+  @override
+  Stream<Uint8List> get frames => _out.stream;
+  @override
+  Future<void> get ended => _ended.future;
+  @override
+  Future<void> close() async {
+    if (!_ended.isCompleted) _ended.complete();
+  }
+
+  void say(List<int> f) => _out.add(Uint8List.fromList(f));
+  void text(int code, String s) => say([code, ...utf8.encode(s)]);
+  Iterable<List<int>> get own => sent.where((f) => f[0] >= 0xC0);
+
+  @override
+  Future<void> send(Uint8List data) async {
+    if (_ended.isCompleted) throw const SocketException.closed();
+    sent.add(data);
+    scheduleMicrotask(() {
+      if (refused.contains(data[0])) return say([1, 1]);
+      if (data[0] < 0xC0) return _meshcore(data);
+      switch (data[0]) {
+        case 0xC1:
+          final line = utf8.decode(data.sublist(1));
+          if (line == 'requests') {
+            text(0xD1, 'K7QF-2M9X  key ${'a1' * 32}  tag ${'b2' * 16}  "Sam"  ""');
+            text(0xD1, '1 waiting');
+          }
+          if (line.startsWith('emergency')) text(0xD1, helps ? 'Calling for help. 2 admins. This does not call 911.' : 'You need a network key first.');
+          if (line == 'join') text(0xD1, 'Asking the nearest tower now. Your code is K7QF-2M9X');
+        case 0xC4:
+          for (final (m, q, rssi, snr, age, id, name) in [
+            (1, 3, -66, 112, 2, 'aabbccddeeff', 'Hilltop'),
+            (1, 1, -91, 20, 9, 'aabbccddee01', ''),
+            (2, 3, -78, 38, 4, '3f', 'Water tower repeater'),
+            (2, 1, -118, -14, 41, '9c', ''),
+            (3, 3, -52, 127, 1, 'phone', 'This phone'),
+          ]) {
+            say([0xDA, m, q, rssi & 255, snr & 255, age, 0, ...utf8.encode(id), 0, ...utf8.encode(name)]);
+          }
+        case 0xC7:
+          _devices();
+        case 0xCC || 0xCD || 0xC9:
+          _files(data);
+          if (data[0] == 0xCD) return;
+      }
+
+      say([0xDF, data[0], 1]);
+    });
+  }
+
+  void _meshcore(Uint8List f) {
+    switch (f[0]) {
+      case 22:
+        say([13, 10, 50, 16, ...List.filled(16, 0), ...fixedText(hopcell ? 'HopCell radio' : 'Some board', 40), ...fixedText('1', 20)]);
+      case 1:
+        say([5, 1, 20, 22, ...key(99), ...le32(empty ? 0 : 51010000), ...le32(empty ? 0 : -104000000), 0, 1, 0, 0, ...le32(910525), ...le32(62500), 7, 5, ...utf8.encode(name)]);
+      case 4:
+        final all = empty ? <Contact>[] : people;
+        say([2, ...le32(all.length)]);
+        for (final c in all) {
+          say([3, ...c.frame.skip(1)]);
+        }
+        say([4, 0, 0, 0, 0]);
+      case 8:
+        name = utf8.decode(f.sublist(1));
+        say([0]);
+      case 10:
+        say(held.isEmpty ? [10] : held.removeAt(0));
+      case 20:
+        say([12, 0xA0, 0x0F]);
+      case 30:
+        final c = people.where((c) => hex(c.key) == hex(f.sublist(1))).firstOrNull;
+        say(c == null ? [1, 2] : [3, ...c.frame.skip(1)]);
+      case 31:
+        final c = empty ? null : groups.where((c) => c.number == f[1]).firstOrNull;
+        say([18, f[1], ...(c ?? Channel(f[1], '', Uint8List(16))).frame.skip(2)]);
+      case 2:
+        texts.add(utf8.decode(f.sublist(13)));
+        say([6, 0, 1, 2, 3, 4, ...le32(wait)]);
+      case 3:
+        texts.add(utf8.decode(f.sublist(7)));
+        say([0]);
+      case 26:
+        say([6, 0, 0, 0, 0, 0, ...le32(1000)]);
+        say(f.length > 40 ? [0x86, 0, ...f.sublist(1, 7)] : [0x85, 1, ...f.sublist(1, 7)]);
+      case 27:
+        say([6, 0, 0, 0, 0, 0, ...le32(1000)]);
+        say([0x87, 0, ...f.sublist(1, 7), 0xA0, 0x0F, 2, 0, 0x90, 0xFF, 0xA6, 0xFF, ...le32(1200), ...le32(800), ...le32(400), ...le32(90000)]);
+      default:
+        say([0]);
+    }
+  }
+
+  // A file going to the radio, and one waiting there for the phone.
+  bool takesFiles = true;
+  List<int> _token = [];
+  int _size = 0;
+  final uploaded = <int>[];
+  Uint8List waiting = Uint8List(0);
+  int skip = 0; // parts to lose
+  void offer(int id, String name) => say([0xDD, ...List.filled(8, id), ...key(1), 255, 0, 0, 0, 0x60, waiting.length & 255, waiting.length >> 8 & 255, waiting.length >> 16, 0, ...utf8.encode(name)]);
+
+  void _files(Uint8List f) {
+    if (f[0] == 0xCC) {
+      _token = f.sublist(1, 9);
+      _size = f[42] | f[43] << 8 | f[44] << 16;
+      uploaded.clear();
+    } else if (f[0] == 0xCD) {
+      uploaded.addAll(f.sublist(5));
+      if (uploaded.length == _size) say([0xD7, ..._token, ...List.filled(8, takesFiles ? 0x77 : 0)]);
+    } else if (f.length == 14) {
+      var at = f[9] | f[10] << 8 | f[11] << 16;
+      for (var i = 0; i < f[13] && at < waiting.length; i++, at += 150) {
+        if (skip > 0 && --skip == 0) continue;
+        say([0xDE, ...f.sublist(1, 9), at & 255, at >> 8 & 255, at >> 16, 0, ...waiting.sublist(at, at + 150 > waiting.length ? waiting.length : at + 150)]);
+      }
+    }
+  }
+
+  void _devices() {
+    for (final d in [
+      'led|Light (LED)|pin||led 47',
+      'beeper|Beeper|pin||beeper 48',
+      'emergency|Emergency button|pin||emergency 21',
+      'talk|Talk button|pin||',
+      'switch|Rotary switch|position 1,position 2,position 3,position 4||switch 38 39 40 41',
+      'battery|Battery voltage (lithium-ion)|pin|divider|battery 1 200',
+      'lora|LoRa radio (MeshCore KISS modem)|receive,send||lora 17 18',
+      'bme280|Temperature, humidity and pressure (BME280)|data,clock||bme280 8 9',
+    ]) {
+      say([0xD8, 0, ...utf8.encode(d)]);
+    }
+    say([0xD8, 0xFF, ...utf8.encode('1,2,7,8,9,15,16,17,18,21,38,39,40,41,42,47,48')]);
+    for (final (n, type, to, words) in [(1, 1, 'Public', 'I made it to camp'), (2, 1, 'Public', 'Running late'), (3, 2, 'Family', 'Please come and get me'), (4, 4, 'Public', 'Testing over LoRa')]) {
+      say([0xD8, n, type, ...utf8.encode(to), 0, ...utf8.encode(words)]);
+    }
+  }
+
+  void status({required bool tower, bool connected = true}) {
+    say([0xD0, 1, (connected ? 1 : 0) | 2 | 4 | 8 | 16 | 64, tower ? 0xFF : 5, 87, 2, 0, 0, 0, 0xA0, 0x0F, 0, ...utf8.encode('Hilltop'), 0, ...utf8.encode('4 C, 61% humidity')]);
+  }
+}
+
+
+void _nothing(int _) {}
+
+final radio = PretendRadio();
+final link = HopCellLink.instance;
+
+/// Connects the app to the pretend radio, in this test's own clock.
+Future<void> connect([WidgetTester? t]) async {
+  await mesh.disconnect();
+  radio.open();
+  link.listen();
+  await mesh.start(radio, const LastRadio('network', 'pretend:5000', 'HopCell Jordan'));
+  if (t != null) await t.pump(const Duration(seconds: 5));
+}
+
+/// Every test ends without a radio, and without clocks that still run.
+Future<void> leave(WidgetTester t) async {
+  await t.pumpWidget(const SizedBox());
+  await mesh.disconnect();
+  await t.pump(const Duration(seconds: 100));
+}
+
+Widget app(Widget home, {bool dark = false, double text = 1}) => MaterialApp(
+  debugShowCheckedModeBanner: false,
+  theme: hopTheme(dark ? Look.night : Look.day),
+  localizationsDelegates: GlobalMaterialLocalizations.delegates,
+  supportedLocales: const [Locale('en', 'CA')],
+  builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(text)), child: w!),
+  home: home,
+);
+
+void main() {
+  final folder = Directory.systemTemp.createTempSync('hopcell');
+
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    PackageInfo.setMockInitialValues(appName: 'HopCell', packageName: 'io.github.bclml.hopcell', version: '1.0.0', buildNumber: '1', buildSignature: '');
+    final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    m.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => folder.path);
+    m.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (_) async => null);
+    for (final (family, file) in [('Barlow', 'Barlow'), ('Barlow Semi Condensed', 'BarlowSemiCondensed')]) {
+      final f = FontLoader(family);
+      for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+        f.addFont(Future.value(ByteData.sublistView(File('fonts/$file-$w.ttf').readAsBytesSync())));
+      }
+      await f.load();
+    }
+    final icons = File('${Platform.environment['FLUTTER_ROOT']}/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf');
+    if (icons.existsSync()) await (FontLoader('MaterialIcons')..addFont(Future.value(ByteData.sublistView(icons.readAsBytesSync())))).load();
+    addFontLicence();
+  });
+
+  void meter(int registration, bool key, int method, int bars, int rssi) => radio.say([0xDB, registration, key ? 1 : 0, method, bars, rssi & 255]);
+
+  /// [ready]: what the radio says before the screen opens. Null: no radio.
+  Future<void> open(WidgetTester tester, Widget screen, String picture, {void Function()? ready, Future<void> Function()? then, bool dark = false, bool on = true, Size size = const Size(1080, 2160), double text = 1}) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 2.6;
+    addTearDown(tester.view.reset);
+    if (on) {
+      await connect(tester);
+      radio.status(tower: false);
+      meter(0, true, 1, 4, -71);
+      ready?.call();
+    }
+    await tester.pumpWidget(app(screen, dark: dark, text: text));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    if (then != null) await then();
+    expect(tester.takeException(), isNull);
+    await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/$picture.png'));
+    // Scroll to the end, to build everything.
+    final list = find.byType(Scrollable);
+    if (list.evaluate().isNotEmpty) await tester.drag(list.first, const Offset(0, -3000), warnIfMissed: false);
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+    await leave(tester);
+  }
+
+  for (final tower in [false, true]) {
+    final kind = tower ? 'tower' : 'radio';
+    void ready() => radio.status(tower: tower);
+    testWidgets('$kind access', (t) => open(t, const AccessScreen(), '$kind-access', ready: ready));
+    testWidgets('$kind pins', (t) => open(t, const DevicesScreen(), '$kind-pins', ready: ready));
+    testWidgets('$kind updates', (t) => open(t, const UpdatesScreen(), '$kind-updates', ready: ready));
+    testWidgets('$kind settings', (t) => open(t, const HopShell(tab: 4), '$kind-settings', ready: ready));
+  }
+  testWidgets('placement test', (t) => open(t, const PlacementScreen(), 'placement', ready: () => radio.status(tower: true), then: () async => expect(link.heard.length, 5)));
+  testWidgets('requests', (t) => open(t, const RequestsScreen(), 'requests', then: () async => expect(find.text('Code K7QF-2M9X'), findsOneWidget)));
+
+  void talked() {
+    mesh.saved.conversations.clear();
+    mesh.saved.of(hex(key(1)))
+      ..unread = 1
+      ..messages.addAll([
+        direct('Are you up at the lake yet?', 42),
+        direct('Just got here. Water is calm, no wind.', 40, mine: true),
+        direct('Nice. We leave in ten minutes, and it is about an hour from the junction if the road is dry.', 38),
+        direct('Map: https://example.com/lake.', 37),
+        direct('See you at the launch', 3, mine: true, state: Sent.sent),
+        direct('Bring the blue rope', 2, mine: true, state: Sent.failed),
+      ]);
+    mesh.saved.of(radio.groups[3].id)
+      ..unread = 2
+      ..messages.addAll([direct('Supper is at six', 70, who: 'Sam Field'), direct('@[Sam Field] We will be there', 66), direct('Me too', 65, mine: true)]);
+    mesh.saved.of(radio.groups[2].id).messages.add(direct('Road is open past the bridge', 12, who: 'Alex'));
+    link.recordings
+      ..clear()
+      ..add(Recording(id: '01', idBytes: Uint8List(8), from: key(1), place: 255, seconds: 8, emergency: false, mine: false, sent: ago(4), sound: Uint8List(3), have: 3))
+      ..add(Recording(id: '02', idBytes: Uint8List(8), from: key(2), place: 9, seconds: 14, emergency: false, mine: false, sent: ago(6), sound: Uint8List(3), have: 3, state: 3));
+    link.files
+      ..clear()
+      ..add(SmallFile(id: 'f1', idBytes: Uint8List(8), from: key(1), place: 255, name: 'Trail map.pdf', mine: false, sent: ago(36), content: Uint8List(83000), have: 83000, seen: true))
+      ..add(SmallFile(id: 'f2', idBytes: Uint8List(8), from: key(2), place: 9, name: 'Route.gpx', mine: false, sent: ago(7), content: Uint8List(21000), have: 21000, seen: true));
+  }
+
+  void forget() {
+    mesh.saved.conversations.clear();
+    link.recordings.clear();
+    link.files.clear();
+  }
+
+  // Every tab and conversation: day, night, and on a small phone with large letters.
+  Widget shell(int tab) => HopShell(tab: tab);
+  for (final (kind, dark, size, text) in [('', false, const Size(1080, 2160), 1.0), ('-dark', true, const Size(1080, 2160), 1.0), ('-large', false, const Size(840, 1500), 1.6)]) {
+    group('design$kind', () {
+      tearDown(forget);
+      Future<void> show(WidgetTester t, Widget w, String name, {bool on = true, Future<void> Function()? then}) {
+        talked();
+        return open(t, w, '$name$kind', dark: dark, size: size, text: text, on: on, ready: () => radio.say([0xD9, ...key(1), 1, 1]), then: then);
+      }
+
+      testWidgets('connect', (t) => show(t, FindRadioScreen(power: Stream.value(true), look: () => Stream.fromIterable([FoundRadio('AA:01', 'HopCell Jordan', -58), FoundRadio('AA:02', 'HopCell Hilltop', -79), FoundRadio('AA:03', 'MeshCore-3F9A', -88)])), 'connect', on: false, then: () async => expect(find.text('HopCell Hilltop'), findsOneWidget)));
+      testWidgets('contacts', (t) => show(t, shell(0), 'contacts', then: () async {
+        expect(find.text('Robin'), findsOneWidget);
+        expect(find.text('Family'), findsNothing);
+      }));
+      testWidgets('channels', (t) => show(t, shell(1), 'channels', then: () async {
+        expect(find.text('Family'), findsOneWidget);
+        expect(find.text('MeshCore Public'), findsOneWidget);
+        expect(find.text('Robin'), findsNothing);
+      }));
+      testWidgets('talk', (t) => show(t, shell(2), 'talk'));
+      testWidgets('map', (t) => show(t, const Scaffold(body: MapTab(ground: SizedBox.expand()), bottomNavigationBar: HopNav(tab: 3, onPick: _nothing)), 'map'));
+      testWidgets('settings', (t) => show(t, shell(4), 'settings', then: () async => expect(find.text('Settings'), findsNWidgets(2))));
+      testWidgets('conversation', (t) => show(t, ConversationScreen(person: radio.people.first), 'conversation'));
+      testWidgets('channel', (t) => show(t, ConversationScreen(group: radio.groups[3]), 'channel', then: () async => expect(find.text('@Sam Field We will be there'), findsOneWidget)));
+      testWidgets('repeater', (t) => show(t, RemoteScreen(radio.people[3]), 'repeater', then: () async {
+        await t.tap(find.text('Status'));
+        await t.pump(const Duration(seconds: 1));
+        expect(find.text('Battery'), findsOneWidget);
+      }));
+      testWidgets('LoRa settings', (t) => show(t, Builder(builder: (_) => mesh.self == null ? const SizedBox() : const LoraScreen()), 'lora'));
+      testWidgets('position', (t) => show(t, const PlaceScreen(), 'position'));
+      testWidgets('QR code', (t) => show(t, CardScreen(title: 'Robin', link: radio.people.first.link, about: 'Scan it.'), 'qr'));
+    });
+  }
+
+  testWidgets('five separate tabs', (t) async {
+    talked();
+    await connect(t);
+    await t.pumpWidget(app(const HopShell()));
+    await t.pump(const Duration(seconds: 1));
+    for (final (name, row) in [('Channels', 'Family'), ('Contacts', 'Robin'), ('Settings', 'Network access')]) {
+      await t.tap(find.descendant(of: find.byType(HopNav), matching: find.text(name)));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text(row).hitTestable(), findsOneWidget);
+    }
+    for (final name in ['Contacts', 'Channels', 'Talk', 'Map', 'Settings']) {
+      expect(find.descendant(of: find.byType(HopNav), matching: find.text(name)), findsOneWidget);
+    }
+    await leave(t);
+    forget();
+  });
+  testWidgets('the app itself starts', (t) async {
+    await t.pumpWidget(const HopCellApp());
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(HopNav), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await leave(t);
+  });
+  testWidgets('no radio, nothing saved', (t) async {
+    forget();
+    radio.empty = true;
+    await connect(t);
+    await mesh.disconnect();
+    for (var i = 0; i < 5; i++) {
+      await open(t, i == 3 ? const Scaffold(body: MapTab(ground: SizedBox.expand())) : shell(i), 'empty-$i', on: false, then: i != 2 ? null : () async => expect(find.text('Connect a HopCell radio to talk.'), findsOneWidget));
+    }
+    radio.empty = false;
+  });
+  testWidgets('HaLow and LoRa are told apart', (t) async {
+    await connect(t);
+    radio.status(tower: false);
+    expect(RadioLink.all().map((x) => x.ok), [true, true]);
+    radio.status(tower: false, connected: false);
+    expect(RadioLink.all().map((x) => x.ok), [false, true]);
+    expect(RadioLink.all().first.words, 'no tower in range');
+    link.isHopCell = false;
+    expect(RadioLink.all().map((x) => x.ok), [false, true]);
+    expect(RadioLink.all().first.words, 'this radio has none');
+    await leave(t);
+  });
+
+  group('contacts, channels and messages', () {
+    setUp(() {
+      forget();
+      radio.texts.clear();
+      radio.sent.clear();
+      radio.held.clear();
+      radio.wait = 60000;
+    });
+    tearDown(() {
+      radio.hopcell = true;
+      radio.refused.clear();
+      forget();
+    });
+    String state(Contact c) => mesh.saved.of(c.id).messages.last.state.name;
+
+    testWidgets('a radio\'s contacts and channels are read', (t) async {
+      await connect(t);
+      expect(mesh.contacts.map((c) => c.name), ['Robin', 'Sam Field', 'Alex', 'Ridge', 'Hilltop', 'Notice board']);
+      expect(mesh.channels.map((c) => c.number), [0, 1, 8, 9]);
+      expect(mesh.channels[1].isHashtag, isTrue);
+      expect(mesh.myName, 'Jordan');
+      expect(mesh.millivolts, 4000);
+      expect(mesh.loading, isFalse);
+      expect(link.isHopCell, isTrue);
+      await leave(t);
+    });
+    testWidgets('a MeshCore radio works too, and is not taken for a HopCell one', (t) async {
+      radio.hopcell = false;
+      await connect(t);
+      expect(link.isHopCell, isFalse);
+      expect(radio.own, isEmpty);
+      expect(mesh.contacts.length, 6);
+      await t.pumpWidget(app(const HopShell(tab: 1)));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('#hiking'), findsOneWidget);
+      await leave(t);
+    });
+    testWidgets('a message is written, counted and sent', (t) async {
+      await connect(t);
+      await t.pumpWidget(app(ConversationScreen(person: radio.people.first)));
+      await t.pump(const Duration(seconds: 1));
+      await t.enterText(find.byType(TextField), 'é' * 67);
+      await t.pump();
+      expect(find.text('-1'), findsOneWidget);
+      await t.tap(find.byTooltip('Send'));
+      expect(radio.texts, isEmpty);
+      await t.enterText(find.byType(TextField), 'On my way');
+      await t.pump();
+      await t.tap(find.byTooltip('Send'));
+      await t.pump(const Duration(seconds: 1));
+      expect(radio.texts, ['On my way']);
+      expect(find.textContaining('Sent, not delivered yet'), findsOneWidget);
+      radio.say([0x82, 1, 2, 3, 4, 0, 0, 0, 0]);
+      await t.pump(const Duration(seconds: 1));
+      expect(find.textContaining('Delivered'), findsOneWidget);
+      await leave(t);
+    });
+    testWidgets('over LoRa it is tried three times, then called not delivered', (t) async {
+      await connect(t);
+      radio.wait = 2000;
+      radio.sent.clear();
+      await mesh.write(mesh.contacts.first, 'Hello');
+      expect(state(mesh.contacts.first), 'sent');
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(seconds: 5));
+      expect(radio.texts, ['Hello', 'Hello', 'Hello']);
+      final tries = radio.sent.where((f) => f[0] == 2).toList();
+      expect(tries.map((f) => f[2]), [0, 1, 2]);
+      expect(tries.map((f) => hex(f.sublist(3, 7))).toSet().length, 1); // the same time, so the other radio knows it is the same text
+      expect(radio.sent.where((f) => f[0] == 13).length, 1);
+      expect(state(mesh.contacts.first), 'failed');
+      radio.say([0x82, 1, 2, 3, 4, 0, 0, 0, 0]); // it arrived after all
+      expect(state(mesh.contacts.first), 'delivered');
+      await leave(t);
+    });
+    testWidgets('one the radio refuses is marked, and can be sent again', (t) async {
+      await connect(t);
+      radio.refused.add(2);
+      await t.pumpWidget(app(ConversationScreen(person: radio.people.first)));
+      await t.pump(const Duration(seconds: 1));
+      await t.enterText(find.byType(TextField), 'Hello');
+      await t.pump();
+      await t.tap(find.byTooltip('Send'));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.textContaining('Tap to send again'), findsOneWidget);
+      radio.refused.clear();
+      await t.pump(const Duration(seconds: 5));
+      await t.tap(find.text('Hello'));
+      await t.pump(const Duration(seconds: 1));
+      expect(radio.texts, ['Hello']);
+      expect(mesh.saved.of(radio.people.first.id).messages.length, 1);
+      await leave(t);
+    });
+    testWidgets('waiting messages are fetched, sorted and counted once', (t) async {
+      final told = <String>[];
+      mesh.onMessage = (id, who, text) => told.add('$who: $text');
+      final at = le32(seconds(ago(30)));
+      radio.held.addAll([
+        [16, 0, 0, 0, ...key(1).sublist(0, 6), 0, 0, ...at, ...utf8.encode('Hi')],
+        [16, 0, 0, 0, ...key(1).sublist(0, 6), 0, 0, ...at, ...utf8.encode('Hi')], // the same one again
+        [17, 0, 0, 0, 9, 0, 0, ...at, ...utf8.encode('Sam Field: Supper: at six')],
+        [16, 0, 0, 0, ...key(6).sublist(0, 6), 0, 2, ...at, ...key(2).sublist(0, 4), ...utf8.encode('Trail closed')],
+        [16, 0], // damaged
+      ]);
+      await connect(t);
+      expect(told, ['Robin: Hi', 'Sam Field: Supper: at six', 'Sam Field: Trail closed']);
+      expect(mesh.unread(hex(key(1))), 1);
+      mesh.open = hex(key(1));
+      expect(mesh.unread(hex(key(1))), 0);
+      radio.held.add([16, 0, 0, 0, ...key(1).sublist(0, 6), 0, 0, ...le32(seconds(now)), ...utf8.encode('Still there?')]);
+      radio.say([0x83]);
+      await t.pump(const Duration(seconds: 1));
+      expect(mesh.saved.of(hex(key(1))).messages.length, 2);
+      expect(mesh.unread(hex(key(1))), 0); // it is on screen
+      expect(told.length, 3);
+      mesh.open = null;
+      mesh.onMessage = null;
+      await leave(t);
+    });
+    testWidgets('a reply names who it is for', (t) async {
+      talked();
+      await connect(t);
+      await t.pumpWidget(app(ConversationScreen(group: radio.groups[3])));
+      await t.pump(const Duration(seconds: 1));
+      await t.longPress(find.text('Supper is at six'));
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      await t.tap(find.text('Reply to Sam Field'));
+      await t.pump(const Duration(seconds: 1));
+      await t.enterText(find.byType(TextField), 'Good');
+      await t.pump();
+      await t.tap(find.byTooltip('Send'));
+      await t.pump(const Duration(seconds: 1));
+      expect(radio.texts, ['@[Sam Field] Good']);
+      await leave(t);
+    });
+    testWidgets('contacts can be added, named a favourite and deleted', (t) async {
+      await connect(t);
+      radio.say([0x8A, ...person(20, 'Kim').frame.skip(1)]);
+      await t.pump(const Duration(seconds: 1));
+      expect(mesh.heard.values.single.name, 'Kim');
+      await mesh.put(mesh.heard.values.single);
+      expect(mesh.heard, isEmpty);
+      await mesh.favourite(mesh.contact(hex(key(20)))!, true);
+      expect(mesh.contact(hex(key(20)))!.favourite, isTrue);
+      expect(radio.sent.where((f) => f[0] == 9).length, 2);
+      await t.pumpWidget(app(const HopShell()));
+      await t.pump(const Duration(seconds: 1));
+      await t.longPress(find.text('Kim'));
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      for (final s in ['Not a favourite any more', 'Share', 'Delete']) {
+        expect(find.text(s), findsOneWidget);
+      }
+      await t.tap(find.text('Not a favourite any more'));
+      await t.pump(const Duration(seconds: 1));
+      expect(mesh.contact(hex(key(20)))!.favourite, isFalse);
+      await leave(t);
+    });
+    testWidgets('people open a conversation, and repeaters their own page', (t) async {
+      await connect(t);
+      await t.pumpWidget(app(Builder(builder: (c) => Column(children: [for (final p in [0, 3]) TextButton(onPressed: () => openContact(c, radio.people[p]), child: Text('$p'))]))));
+      for (final (p, screen) in [('0', ConversationScreen), ('3', RemoteScreen)]) {
+        await t.tap(find.text(p));
+        await t.pump(const Duration(seconds: 1));
+        await t.pump(const Duration(seconds: 1));
+        expect(find.byType(screen), findsOneWidget);
+        t.state<NavigatorState>(find.byType(Navigator)).pop();
+        await t.pump(const Duration(seconds: 1));
+        await t.pump(const Duration(seconds: 1));
+      }
+      await leave(t);
+    });
+    testWidgets('a new channel takes the first free place, and never one of HopCell\'s', (t) async {
+      await connect(t);
+      final c = await mesh.addChannel('#lake', Channel.secretOf('#lake'));
+      expect(c.number, 2);
+      expect((await mesh.addChannel('#lake', Channel.secretOf('#lake'))).number, 2); // already there
+      for (var i = 3; i < 8; i++) {
+        expect((await mesh.addChannel('#n$i', Channel.secretOf('#n$i'))).number, i);
+      }
+      await expectLater(mesh.addChannel('#full', Channel.secretOf('#full')), throwsA(isA<RadioRefused>()));
+      await leave(t);
+    });
+    testWidgets('signing in to a repeater', (t) async {
+      await connect(t);
+      expect(await mesh.signIn(radio.people[3], 'hello'), (true, true));
+      expect(await mesh.signIn(radio.people[3], 'wrong password'), (false, false));
+      final s = (await mesh.askStatus(radio.people[3]))!;
+      expect([s.millivolts, s.waiting, s.noise, s.rssi, s.received, s.uptime], [4000, 2, -112, -90, 1200, 90000]);
+      await leave(t);
+    });
+    testWidgets('changing the radio\'s name', (t) async {
+      await connect(t);
+      await mesh.rename('Lee');
+      expect(mesh.myName, 'Lee');
+      radio.name = 'Jordan';
+      await leave(t);
+    });
+    testWidgets('a dropped connection is noticed', (t) async {
+      await connect(t);
+      mesh.saved.app['stay'] = true;
+      await radio.close();
+      await t.pump(const Duration(seconds: 1));
+      expect(mesh.isOn, isFalse);
+      expect(link.isHopCell, isFalse);
+      mesh.saved.app['stay'] = false;
+      await leave(t);
+    });
+  });
+
+  group('kept on the phone', () {
+    test('messages, contacts and choices are there after a restart', () async {
+      final a = Saved(), text = Message(mine: true, who: 'Jordan', text: 'Hé 👋', at: ago(5), stamp: 9, state: Sent.delivered, ack: 5);
+      a.of('test').messages.addAll([text, Message(mine: true, who: 'Jordan', text: 'x', at: ago(1), stamp: 10, state: Sent.waiting)]);
+      a.of('test').unread = 3;
+      a.app['notify'] = false;
+      a.changed('test');
+      a.changed('app');
+      await a.write();
+      final b = Saved();
+      await b.load();
+      expect(b.of('test').unread, 3);
+      expect(b.of('test').messages.first.text, 'Hé 👋');
+      expect(b.of('test').messages.first.state, Sent.delivered);
+      expect(b.of('test').messages.last.state, Sent.failed); // the app stopped before it was sent
+      expect(b.app['notify'], isFalse);
+      await b.remove('test');
+      final c = Saved();
+      await c.load();
+      expect(c.conversations.containsKey('test'), isFalse);
+    });
+    test('a damaged file loses only itself, and is kept', () async {
+      final a = Saved();
+      a.of('good').messages.add(direct('Hi', 1));
+      a.changed('good');
+      await a.write();
+      final bad = File('${folder.path}/hopcell_messages/bad.json')..writeAsStringSync('{"unre');
+      final b = Saved(), said = <String>[];
+      b.onProblem = said.add;
+      await b.load();
+      expect(b.of('good').messages.length, 1);
+      expect(said, isNotEmpty);
+      expect(File('${bad.path}.damaged').existsSync(), isTrue);
+    });
+    test('no more than 2000 in one conversation', () async {
+      final a = Saved();
+      a.of('many').messages.addAll([for (var i = 0; i < 2100; i++) direct('$i', 1)]);
+      a.changed('many');
+      await a.write();
+      expect(a.of('many').messages.length, 2000);
+      expect(a.of('many').messages.last.text, '2099');
+    });
+  });
+
+  group('codes and links', () {
+    test('a contact\'s link is read back', () {
+      final c = person(7, 'Zoë & co', kind: Kind.room), r = ShareCard.read(c.link)! as ContactCard;
+      expect((r.name, r.kind, hex(r.key)), ('Zoë & co', Kind.room, c.id));
+    });
+    test('a channel\'s link is read back', () {
+      final c = Channel(3, 'Family', key(3).sublist(0, 16)), r = ShareCard.read(' ${c.link} ')! as ChannelCard;
+      expect((r.name, hex(r.secret)), ('Family', '03' * 16));
+    });
+    test('a key alone, and a signed card', () {
+      expect(ShareCard.read('AB' * 32), isA<ContactCard>());
+      expect((ShareCard.read('meshcore://${'ab' * 110}')! as SignedCard).card.length, 110);
+    });
+    test('anything else is refused', () {
+      for (final s in ['', 'hello', 'https://example.com', 'meshcore://', 'meshcore://contact/add?name=x', 'meshcore://contact/add?public_key=12&name=x', 'meshcore://channel/add?secret=${'03' * 16}', 'meshcore://contact/add?name=%', 'zz' * 32]) {
+        expect(ShareCard.read(s), isNull, reason: s);
+      }
+    });
+    test('the well-known channel secrets', () {
+      expect(Channel(0, 'Public', Channel.everyone).isPublic, isTrue);
+      expect(hex(Channel.secretOf('#test')), '9cd8fcf22a47333b591d96a2b848b73f');
+    });
+    test('names are cut between letters', () => expect(utf8.decode(shortText('é' * 20, 31)), 'é' * 15));
+    test('a name can\'t add a command of its own', () {
+      expect(safeInCommand(r'Sam"; rm -rf ~ #`x`$(y)' '\n'), 'Sam rm -rf  xy');
+      expect(safeInCommand('--help'), 'help');
+      expect(safeInCommand('Zoë 2'), 'Zoë 2');
+      expect(safeInCommand(r'$$'), 'member');
+    });
+  });
+
+  group('cable and network', () {
+    test('frames are found in a stream, whatever is around them', () {
+      final got = <List<int>>[], s = FrameSplitter(got.add);
+      final bytes = [1, 2, 0x3E, 3, 0, 7, 8, 9, ...utf8.encode('boot\n'), 0x3E, 0xFF, 0xFF, 0x3E, 1, 0, 5, 0x3E, 2, 0, 4];
+      for (final b in bytes) {
+        s.add([b]);
+      }
+      expect(got, [[7, 8, 9], [5]]);
+      s.add([6]);
+      expect(got.last, [4, 6]);
+      expect(FrameSplitter.wrap(Uint8List(300)).sublist(0, 3), [0x3C, 44, 1]);
+    });
+    test('a radio on the network', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final heard = <int>[];
+      late Socket other;
+      server.listen((s) {
+        other = s;
+        s.listen(heard.addAll, onError: (Object _) {});
+        s.add([0x3E, 2, 0, 5, 6]);
+      });
+      final p = await NetworkPipe.open('127.0.0.1', server.port);
+      expect(await p.frames.first.timeout(const Duration(seconds: 5)), [5, 6]);
+      await p.send(Uint8List.fromList([22, 3]));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(heard, [0x3C, 2, 0, 22, 3]);
+      other.destroy();
+      await p.ended.timeout(const Duration(seconds: 5));
+      await expectLater(p.send(Uint8List(1)), throwsA(isA<SocketException>()));
+      await server.close();
+    });
+  });
+
+  group('emergency', () {
+    for (final works in [true, false]) {
+      testWidgets(works ? 'says it went out' : 'never says it went out when it did not', (t) async {
+        t.view.physicalSize = const Size(1080, 2400);
+        t.view.devicePixelRatio = 2.6;
+        addTearDown(t.view.reset);
+        radio.helps = works;
+        await connect(t);
+        radio.status(tower: false);
+        await t.pumpWidget(app(shell(2)));
+        await t.pump(const Duration(seconds: 1));
+        final g = await t.startGesture(t.getCenter(find.textContaining('mergency').last));
+        for (var i = 0; i < 40; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        await g.up();
+        await t.pump(const Duration(seconds: 1));
+        expect(find.textContaining('Calling for help'), works ? findsOneWidget : findsNothing);
+        expect(find.textContaining('NOT SENT'), works ? findsNothing : findsOneWidget);
+        await leave(t);
+        radio.helps = true;
+      });
+    }
+  });
+
+  group('files', () {
+    final link = HopCellLink.instance;
+    setUpAll(() async {
+      await connect();
+      await Future<void>.delayed(const Duration(seconds: 5)); // it says hello first
+    });
+    tearDownAll(mesh.disconnect);
+    setUp(() {
+      radio.status(tower: false);
+      link.files.clear();
+      radio.sent.clear();
+      radio.takesFiles = true;
+    });
+    final content = Uint8List.fromList(List.generate(maxFile, (i) => i * 7 + i ~/ 251 & 255));
+    test('one is sent whole, and its progress is shown', () async {
+      expect(await link.sendFile(255, key(1), 'map.pdf', content), isNull);
+      expect(radio.uploaded, content);
+      expect(link.files.single.state, 5);
+      expect(link.sendingFile, isNull);
+      radio.say([0xD4, ...List.filled(8, 0x77), 2]);
+      expect(link.files.single.state, 2);
+    });
+    test('it says why one can not go', () async {
+      expect(await link.sendFile(255, key(1), '../map', content), isNotNull);
+      expect(await link.sendFile(255, key(1), 'map', Uint8List(maxFile + 1)), isNotNull);
+      radio.takesFiles = false;
+      expect(await link.sendFile(255, key(1), 'map', content), contains('Not sent'));
+      radio.status(tower: false, connected: false);
+      expect(await link.sendFile(255, key(1), 'map', content), contains('tower in range'));
+      expect(link.files, isEmpty);
+    });
+    test('one is received, even when a part is lost, and confirmed once saved', () async {
+      radio.waiting = content;
+      radio.skip = 40;
+      radio.offer(5, 'photo.jpg');
+      for (var i = 0; i < 200 && !radio.sent.any((f) => f[0] == 0xC9 && f.length == 9); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      final f = link.files.single;
+      expect(f.content, content);
+      expect(f.name, 'photo.jpg');
+      expect(link.unseenFiles(255, hex(key(1))), 1);
+      expect(radio.sent.where((f) => f[0] == 0xC9 && f.length == 9).length, 1);
+      expect(File('${folder.path}/hopcell_files/${'05' * 8}.file').existsSync(), isTrue);
+      radio.offer(5, 'photo.jpg'); // offered again: not fetched twice
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(link.files.length, 1);
+      expect(radio.sent.last.length, 9);
+    });
+    test('a voice message is confirmed once it is saved, and again when it is offered again', () async {
+      link.recordings.clear();
+      final sound = List.generate(300, (i) => i & 255);
+      Future<void> offer(bool parts) async {
+        radio.say([0xD2, ...List.filled(8, 6), ...key(1), 255, 0, 9, 0, 0, 0, 0, 0x60, 300 & 255, 1, 0, 0]);
+        for (var at = 0; parts && at < 300; at += 150) {
+          radio.say([0xD3, ...List.filled(8, 6), at & 255, at >> 8, 0, 0, ...sound.sublist(at, at + 150)]);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+
+      int confirmed() => radio.sent.where((f) => f[0] == 0xCE && f.length == 9).length;
+      await offer(true);
+      expect(link.recordings.single.sound, sound);
+      expect(File('${folder.path}/hopcell_recordings/${'06' * 8}.rec').existsSync(), isTrue);
+      expect(confirmed(), 1);
+      await offer(false);
+      expect(confirmed(), 2);
+      expect(link.recordings.length, 1);
+      link.recordings.clear();
+    });
+    test('names are made safe', () {
+      expect(cleanFileName('/a/b/../c.txt'), 'c.txt');
+      expect(cleanFileName('..hidden'), 'hidden');
+      expect(cleanFileName('a\u202Egpj.exe'), 'agpj.exe');
+      expect(cleanFileName('a:b?.txt'), 'a_b_.txt');
+      expect(cleanFileName(''), 'file');
+      final long = cleanFileName('${'é' * 80}.jpeg');
+      expect(long, endsWith('.jpeg'));
+      expect(utf8.encode(long).length, lessThanOrEqualTo(maxFileName));
+      expect(goodFileName(long), isTrue);
+    });
+    test('a saved copy never replaces another', () async {
+      final d = folder.createTempSync();
+      final f = SmallFile(id: 'x', idBytes: Uint8List(8), from: key(1), place: 255, name: 'a.txt', mine: false, sent: now, content: Uint8List.fromList([1, 2]), have: 2);
+      expect(await saveCopy(f, into: d), 'a.txt');
+      expect(await saveCopy(f, into: d), 'a (2).txt');
+      expect(File('${d.path}/a (2).txt').readAsBytesSync(), [1, 2]);
+      expect(await saveCopy(f, into: Directory('${d.path}/none')), isNull);
+    });
+    test('a photo is made small, and loses its place', () {
+      final p = img.Image(width: 1600, height: 1200);
+      for (final x in p) {
+        x.setRgb(x.x * 13 ^ x.y * 7, x.x * x.y, x.y * 31);
+      }
+      p.exif.imageIfd['Software'] = 'secret place';
+      final big = img.encodeJpg(p, quality: 95);
+      expect(latin1.decode(big).contains('secret place'), isTrue);
+      final small = shrinkPhoto(big)!;
+      expect(small.length, lessThanOrEqualTo(maxFile));
+      expect(latin1.decode(small).contains('secret place'), isFalse);
+      expect(img.decodeJpg(small), isNotNull);
+      expect(shrinkPhoto(Uint8List.fromList([1, 2, 3])), isNull);
+    });
+  });
+  testWidgets('nothing happens to one until it is tapped', (t) async {
+    final link = HopCellLink.instance;
+    link.files.add(SmallFile(id: 'f1', idBytes: Uint8List(8), from: key(1), place: 255, name: 'Trail map.pdf', mine: false, sent: ago(1), content: Uint8List(83000), have: 83000));
+    await open(t, ConversationScreen(person: radio.people.first), 'file', then: () async {
+      await t.tap(find.text('Trail map.pdf'));
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('Save to Downloads'), findsOneWidget);
+    });
+    expect(link.unseenFiles(255, hex(key(1))), 0);
+    link.files.clear();
+  });
+  testWidgets('Public has no file button', (t) async {
+    await connect(t);
+    for (final (screen, n) in [(ConversationScreen(group: radio.groups[1]), 0), (ConversationScreen(group: radio.groups[0]), 0), (ConversationScreen(group: radio.groups[2]), 1), (ConversationScreen(person: radio.people.first), 1)]) {
+      await t.pumpWidget(MaterialApp(theme: hopTheme(Look.day), home: screen));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byTooltip('Send a photo or file'), n == 0 ? findsNothing : findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    }
+    await leave(t);
+    });
+  group('updating the app', () {
+    final u = AppUpdate.instance;
+    final apk = Uint8List.fromList(List.generate(300000, (i) => i * 31 & 255));
+    final opened = <String>[];
+    var tag = 'v1.0.2', body = apk, stop = false;
+    final asked = <String?>[];
+    setUp(() {
+      AppUpdate.pause = const Duration(milliseconds: 20);
+      opened.clear();
+      asked.clear();
+      body = apk;
+      stop = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('hopcell/update'), (c) async {
+        opened.add(c.arguments as String);
+        return null;
+      });
+      AppUpdate.client = () => MockClient.streaming((r, _) async {
+        if (r.url.host == 'api.github.com') {
+          return http.StreamedResponse(Stream.value(utf8.encode(jsonEncode({
+            'tag_name': tag,
+            'assets': [{'name': 'hopcell.apk', 'size': apk.length, 'digest': 'sha256:${sha256.convert(apk)}', 'browser_download_url': 'https://github.com/bclml/hopcell/releases/download/$tag/hopcell.apk'}],
+          }))), 200);
+        }
+        final range = r.headers['Range'];
+        asked.add(range);
+        final from = range == null ? 0 : int.parse(range.substring(6, range.length - 1));
+        Stream<List<int>> parts() async* {
+          for (var i = from; i < body.length; i += 10000) {
+            if (stop && i >= 100000) throw const SocketException('lost');
+            yield body.sublist(i, i + 10000);
+          }
+        }
+        return http.StreamedResponse(parts(), range == null ? 200 : 206);
+      });
+    });
+    tearDownAll(() async {
+      AppUpdate.client = http.Client.new;
+      u.newer = null;
+    });
+    test('a newer version is downloaded, checked and handed to the installer', () async {
+      tag = 'v1.0.2';
+      await u.check();
+      expect(u.newer, '1.0.2');
+      await u.install();
+      expect(u.wrong, isNull);
+      expect(File(opened.single).readAsBytesSync(), apk);
+      await u.install(); // the person said no the first time: not downloaded twice
+      expect(opened.length, 2);
+      expect(asked.length, 1);
+    });
+    test('a lost download goes on by itself, from where it was', () async {
+      tag = 'v1.0.3';
+      await u.check();
+      stop = true;
+      unawaited(Future.delayed(const Duration(milliseconds: 60), () => stop = false));
+      await u.install();
+      expect(u.wrong, isNull);
+      expect(asked.first, isNull);
+      expect(asked.skip(1), everyElement('bytes=100000-'));
+      expect(asked.length, greaterThan(1));
+      expect(File(opened.single).readAsBytesSync(), apk);
+    });
+    test('it stops when nothing arrives any more, and goes on when asked again', () async {
+      tag = 'v1.0.31';
+      await u.check();
+      stop = true;
+      await u.install();
+      expect(u.wrong, contains('stopped'));
+      expect(opened, isEmpty);
+      stop = false;
+      await u.install();
+      expect(asked.last, 'bytes=100000-');
+      expect(File(opened.single).readAsBytesSync(), apk);
+    });
+    test('a changed file is never installed', () async {
+      tag = 'v1.0.4';
+      await u.check();
+      body = Uint8List(apk.length);
+      await u.install();
+      expect(opened, isEmpty);
+      expect(u.wrong, contains('damaged'));
+      body = apk;
+      await u.install();
+      expect(opened.length, 1);
+    });
+    test('the same or an older version is not offered, and old downloads are removed', () async {
+      for (final t in ['v1.0.0', 'v0.9.9']) {
+        tag = t;
+        await u.check();
+        expect(u.newer, isNull);
+      }
+      expect(Directory('${folder.path}/update').existsSync(), isFalse);
+      expect(AppUpdate.isNewer('1.0.10', '1.0.9'), isTrue);
+    });
+  });
+  testWidgets('every tab has the dot, and it flashes', (t) => open(t, const HopShell(), 'dot', then: () async {
+    radio.say([0x88, 1]);
+    await t.pump();
+    expect(t.state<DataDotState>(find.byType(DataDot).first).lit, isTrue);
+  }));
+  testWidgets('the dot flashes once for each thing received, and not otherwise', (t) async {
+    final frames = StreamController<Uint8List>.broadcast(sync: true);
+    await t.pumpWidget(MaterialApp(theme: hopTheme(Look.day), home: DataDot(frames: frames.stream)));
+    bool lit() => t.state<DataDotState>(find.byType(DataDot)).lit;
+    for (final quiet in [24, 0xD0, 0xDB, 0xDF, 0x82]) {
+      frames.add(Uint8List.fromList([quiet, 1]));
+      expect(lit(), isFalse);
+    }
+    frames.add(Uint8List.fromList([0x88, 1]));
+    expect(lit(), isTrue);
+    await t.pump(const Duration(milliseconds: 200));
+    expect(lit(), isFalse);
+    await t.pump(const Duration(seconds: 3));
+    expect(lit(), isFalse);
+    await t.pumpWidget(const SizedBox());
+    unawaited(frames.close());
+  });
+  testWidgets('recordings', (t) => open(t, const RecordingsScreen(), 'recordings'));
+  testWidgets('ready-made messages', (t) => open(t, const ReadyScreen(), 'messages'));
+  testWidgets('command line', (t) => open(t, const CommandScreen(), 'commands'));
+  testWidgets('report', (t) => open(t, const ReportScreen(), 'report'));
+
+  Widget bar() => const Scaffold(body: Align(alignment: Alignment.topRight, child: Padding(padding: EdgeInsets.all(24), child: SignalPill())));
+  Future<void> tapPill(WidgetTester t) async {
+    await t.tap(find.byType(SignalPill));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+  }
+
+  testWidgets('bars, registered', (t) => open(t, bar(), 'signal-registered', then: () async {
+    await tapPill(t);
+    expect(find.text('Registered'), findsOneWidget);
+    expect(find.text('Ask for a key'), findsNothing);
+  }));
+  void unregistered() {
+    radio.status(tower: false, connected: false);
+    meter(6, false, 2, 2, -112);
+  }
+
+  testWidgets('bars, not registered', (t) => open(t, bar(), 'signal-not-registered', ready: unregistered, then: () async {
+    await tapPill(t);
+    expect(find.text('Not registered'), findsOneWidget);
+    expect(find.text('Ask for a key'), findsOneWidget);
+  }));
+  testWidgets('ask for a key', (t) => open(t, bar(), 'ask', ready: unregistered, then: () async {
+    await tapPill(t);
+    await t.tap(find.text('Ask for a key'));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.textContaining('K7QF-2M9X'), findsOneWidget);
+  }));
+
+  testWidgets('a long command goes in parts, in order', (t) async {
+    await connect(t);
+    radio.sent.clear();
+    final line = 'setup ${'ab' * 300}';
+    await link.command(line);
+    expect(radio.sent.every((f) => f.length <= 161), isTrue);
+    expect(radio.sent.sublist(0, radio.sent.length - 1).every((f) => f[0] == 0xCB), isTrue);
+    expect(radio.sent.last[0], 0xC1);
+    expect(utf8.decode([for (final f in radio.sent) ...f.skip(1)]), line);
+    await leave(t);
+  });
+  testWidgets('damaged frames are ignored', (t) async {
+    await connect(t);
+    for (final code in [for (var i = 0; i < 0x20; i++) i, for (var i = 0x80; i < 0x92; i++) i, for (var i = 0xC0; i < 0xE0; i++) i]) {
+      for (var n = 0; n < 60; n++) {
+        radio.say([code, ...List.filled(n, n * 7 & 255)]);
+      }
+    }
+    await leave(t);
+    forget();
+  });
+}
