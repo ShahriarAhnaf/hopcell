@@ -380,7 +380,7 @@ extern "C" void app_main() {
     mbedtls_sha256(p.data, p.size, p.hash.data(), 0);
     modem.keep_updated(p);
   }
-  modem.on_board = [](const std::string& s) { print(s); };
+  modem.on_board = [&](const std::string& s) { print(s); };
   settings->lora_board = [&] { return modem.board(); };
   settings->lora_stats = [&] { return modem.stats(); };
   lora_answers = [&] { return modem.working(); };
