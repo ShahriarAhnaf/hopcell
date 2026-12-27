@@ -23,6 +23,7 @@ constexpr const char* here_key = "HopCell box here";
 constexpr const char* order_key = "HopCell box order";
 constexpr const char* alert_key = "HopCell box alert";
 constexpr const char* order_mark = "HopCell box order";
+constexpr const char* recover_mark = "HopCell box recover";
 
 Bytes to_sign(const PublicKey& box, const Arr<16>& code, const std::string& line) {
   Writer w;
@@ -68,6 +69,16 @@ void drop(std::vector<KeyHolder>& v, const PublicKey& k) {
 }
 }  // namespace
 
+std::string RecoveryCode::make() {
+  Arr<size> c;
+  random_bytes(c.data(), c.size());
+  return to_hex(c.data(), c.size());
+}
+std::optional<SigningKey> RecoveryCode::key(const std::string& code) {
+  const auto c = exactly<size>(from_hex(code));
+  return c ? std::optional<SigningKey>(SigningKey::from_seed(hash("HopCell box recovery", bytes_of(*c)))) : std::nullopt;
+}
+
 // --- Saving ---
 
 bool Box::load() {
@@ -99,6 +110,13 @@ bool Box::load() {
     owners_ = owners;
     name_ = name;
     ports_ = ports;
+  }
+  if (const auto c = storage_.get("boxcode"); c && c->size() == 64) {
+    Reader r(*c);
+    Recovery x;
+    x.key = r.arr<32>();
+    x.made_by = r.arr<32>();
+    recovery_ = x;
   }
   if (const auto u = storage_.get("uses")) {
     Reader r(*u);
@@ -251,7 +269,7 @@ void Box::alert(const std::vector<KeyHolder>& to, const std::string& said, const
 
 void Box::tick(uint32_t seconds) {
   seconds_ = seconds;
-  codes_.erase(std::remove_if(codes_.begin(), codes_.end(), [&](const Code& c) { return seconds_ - c.at > code_lasts; }), codes_.end());
+  for (auto* all : {&codes_, &lost_}) all->erase(std::remove_if(all->begin(), all->end(), [&](const Code& c) { return seconds_ - c.at > code_lasts; }), all->end());
   answered_.erase(std::remove_if(answered_.begin(), answered_.end(), [&](const Answered& a) { return seconds_ - a.at > 60; }), answered_.end());
   alerts_.erase(std::remove_if(alerts_.begin(), alerts_.end(), [&](const Alert& a) { return seconds_ >= a.until; }), alerts_.end());
   for (size_t i = 0; i < max_ports; i++) if (ports_[i].use == Use::sensor) sensor_alert(i);
@@ -292,6 +310,8 @@ std::vector<std::string> Box::order(const std::string& line, const PublicKey& wh
 void Box::receive(const Id& from, const Bytes& body) {
   Reader r(body);
   const auto step = BoxStep(r.u8());
+  if (step == BoxStep::lost) return lost(from, r);
+  if (step == BoxStep::recover) return recover(from, r, body);
   if (step != BoxStep::find && step != BoxStep::ask && step != BoxStep::order && step != BoxStep::heard) return;
   const auto who = someone(from);  // looked up every time, so removing somebody works at once
   if (!who || !send) return;
@@ -365,7 +385,13 @@ void Box::receive(const Id& from, const Bytes& body) {
 
   std::string said;
   for (const auto& l : order(line, *who)) said += (said.empty() ? "" : "\n") + l;
-  Answered a{from, same, {}, seconds_};
+  answer(from, *who, code, same, said);
+}
+
+void Box::answer(const Id& to, const PublicKey& who, const Arr<16>& code, const Arr<32>& same, const std::string& said) {
+  const auto k = key_with(key_, who, order_key, code);
+  if (!k) return;
+  Answered a{to, same, {}, seconds_};
   size_t at = 0;
   do {
     const size_t n = std::min(part_size, said.size() - at);
@@ -376,14 +402,73 @@ void Box::receive(const Id& from, const Bytes& body) {
     w.u8(uint8_t(BoxStep::result));
     w.arr(code);
     w.u8(uint8_t(a.parts.size()));
-    w.raw(seal(*k, uint32_t(2 + a.parts.size()), between(key_.pub, *who), in));
+    w.raw(seal(*k, uint32_t(2 + a.parts.size()), between(key_.pub, who), in));
     a.parts.push_back(w.out);
     at += n;
     if (last) break;
   } while (at < said.size());
-  for (const Bytes& p : a.parts) send(from, p);
+  for (const Bytes& p : a.parts) send(to, p);
   if (answered_.size() >= 4) answered_.pop_front();
   answered_.push_back(std::move(a));
+}
+
+// --- When the owner's radio is lost ---
+
+void Box::lost(const Id& from, Reader& r) {
+  const auto tag = r.arr<8>();
+  if (!r.done() || damaged_ || !recovery_ || owners_.empty() || !send || (lost_at_ && seconds_ - lost_at_ < 2)) return;
+  lost_at_ = seconds_ ? seconds_ : 1;
+  Code c{from, {}, seconds_};
+  random_bytes(c.code.data(), c.code.size());
+  lost_.push_back(c);
+  if (lost_.size() > 8) lost_.pop_front();
+  Writer w;
+  w.u8(uint8_t(BoxStep::code));
+  w.arr(tag);
+  w.arr(c.code);
+  send(from, w.out);
+}
+
+void Box::recover(const Id& from, Reader& r, const Bytes& body) {
+  const auto code = r.arr<16>();
+  const auto who = r.arr<32>();
+  const Bytes sealed = r.rest();
+  if (!r.ok() || !send || permanent_id(who) != from) return;
+  const auto same = hash("HopCell box order", body);
+  for (const Answered& a : answered_)
+    if (a.who == from && a.order == same) { for (const Bytes& p : a.parts) send(from, p); return; }
+  const auto c = std::find_if(lost_.begin(), lost_.end(), [&](const Code& x) { return x.who == from && x.code == code; });
+  if (c == lost_.end() || seconds_ - c->at > code_lasts || !recovery_ || damaged_) return;
+  const auto k = key_with(key_, who, order_key, code);
+  const auto plain = k ? open(*k, 1, between(key_.pub, who), sealed) : std::nullopt;
+  if (!plain || plain->size() < 64) return;
+  lost_.erase(c);  // one try for each
+  Signature sig;
+  std::copy(plain->begin(), plain->begin() + 64, sig.begin());
+  const std::string name(plain->begin() + 64, plain->end());
+  const bool good = verify(recovery_->key, recover_mark, to_sign(key_.pub, code, to_hex(who.data(), who.size()) + name), sig) && take_back({who, clean(name, max_name)});
+  answer(from, who, code, same, good ? "It is yours again. The code is used up, so make a new one." : "That is not the newest code of this tower.");
+}
+
+// The new radio takes the place of the one that made the code. Everything else stays as it was.
+bool Box::take_back(const KeyHolder& now_owner) {
+  if (!recovery_ || now_owner.key == key_.pub || !exchange_key_of(now_owner.key)) return false;
+  const auto before = owners_;
+  drop(owners_, recovery_->made_by);
+  drop(owners_, now_owner.key);
+  if (owners_.size() >= max_owners) { owners_ = before; return false; }
+  owners_.insert(owners_.begin(), now_owner);
+  if (!save()) { owners_ = before; return false; }
+  forget_code();
+  codes_.clear();
+  use("Taken back with its recovery code, by " + holder(now_owner.key));
+  alert(owners_, "Taken back with its recovery code, by " + holder(now_owner.key), &now_owner.key);
+  return true;
+}
+
+void Box::forget_code() {
+  recovery_.reset();
+  storage_.put("boxcode", {});
 }
 
 // --- Commands ---
@@ -395,7 +480,7 @@ bool Box::open_to_all(const std::string& line) {
                         "join", "text", "public", "group", "emergency", "packets", "packet"})
     if (word == w) return true;
   // These only look when nothing follows them.
-  for (const char* w : {"device", "devices", "lora", "channel", "uplink", "updates", "message", "messages", "talk", "net", "near", "follow", "board", "log", "speed", "quiet", "history", "relay", "own"})
+  for (const char* w : {"device", "devices", "lora", "channel", "uplink", "updates", "message", "messages", "talk", "net", "near", "follow", "alone", "board", "log", "speed", "quiet", "history", "relay", "own"})
     if (word == w && rest.empty()) return true;
   // Sending a ready-made message is using the radio, not changing it.
   return word == "message" && rest.size() > 5 && rest.compare(rest.size() - 5, 5, " send") == 0;
@@ -407,6 +492,13 @@ bool Box::usb_command(const std::string& line) {
   if (word == "wipe") {
     if (rest != "everything") say("This erases everything here: owner, network, relays and messages. It starts again as new, with a new key. Type: wipe everything");
     else if (on_wipe) on_wipe();
+    return true;
+  }
+  if (word == "recover") {
+    const auto k = RecoveryCode::key(first_word(rest));
+    const auto h = holder_from(rest);
+    if (!k || !h) say("Use: recover <code> <your new radio's key> <your name>");
+    else say(!damaged_ && recovery_ && k->pub == recovery_->key && take_back(*h) ? "It is yours again. The code is used up, so make a new one." : "That is not the newest code of this tower.");
     return true;
   }
   if (word != "claim") return false;
@@ -428,6 +520,7 @@ void Box::describe(const PublicKey* who) {
   say("box|" + box_name() + "|" + (tower ? "tower" : "radio") + "|" + std::to_string(version) + "|" + (claimed() ? "locked" : "free") + "|" + (owner ? "owner" : "") + "|" + (health ? health() : "|") + "|" + std::to_string(seconds_));
   if (!who) return;
   if (owner) for (const auto& o : owners_) say("owner|" + to_hex(o.key.data(), 32) + "|" + o.name);
+  if (owner && tower) say(std::string("recovery|") + (recovery_ ? "1" : "0"));
   static const char* const uses[] = {"off", "relay", "sensor"};
   static const char* const modes[] = {"switch", "pulse", "timed"};
   for (size_t i = 0; i < max_ports; i++) {
@@ -448,7 +541,7 @@ bool Box::command(const std::string& line, const PublicKey* who) {
   const bool owner = who && owned_by(*who);
   if (!claimed()) { say("Lock it to its owner first. That is done over USB, so nobody else can."); return true; }
   if (word == "own") {
-    if (owner) own(rest); else say("Only the owner can do that.");
+    if (owner) own(rest, *who); else say("Only the owner can do that.");
     return true;
   }
   const auto n = number(first_word(rest));
@@ -462,12 +555,25 @@ bool Box::command(const std::string& line, const PublicKey* who) {
   return true;
 }
 
-void Box::own(std::string rest) {
+void Box::own(std::string rest, const PublicKey& who) {
   const std::string what = first_word(rest);
   const auto before = owners_;
   if (what == "name") {
     name_ = clean(rest, max_name);
     if (save()) say("Name saved.");
+  } else if (what == "code") {
+    if (!tower) { say("Only a tower has one."); return; }
+    // The older one stops working. Nobody can ask for this one again.
+    const std::string code = RecoveryCode::make();
+    const Recovery x{RecoveryCode::key(code)->pub, who};
+    Writer w;
+    w.arr(x.key);
+    w.arr(x.made_by);
+    if (!storage_.put("boxcode", w.out)) { say("NOT SAVED: the memory may be full or damaged."); return; }
+    recovery_ = x;
+    use("New recovery code, by " + holder(who));
+    alert(owners_, "New recovery code, by " + holder(who), &who);
+    say("code|" + to_hex(key_.pub.data(), 32) + "|" + code + "|" + box_name());
   } else if (what == "backup") {
     const auto h = holder_from(rest);
     if (!h || h->key == key_.pub) { say("Use: own backup <the other radio's key> <name>"); return; }
@@ -485,6 +591,7 @@ void Box::own(std::string rest) {
     drop(owners_, *k);
     if (!save()) { owners_ = before; return; }
     codes_.clear();
+    forget_code();
     use("No longer an owner: " + gone);
     say(gone + " is no longer an owner.");
   } else if (what == "give") {
@@ -496,6 +603,7 @@ void Box::own(std::string rest) {
     for (Port& p : ports_) p.may.clear();
     if (!save()) { owners_ = before; ports_ = ports; return; }
     codes_.clear();
+    forget_code();
     alerts_.clear();
     uses_.clear();
     all_off();
@@ -507,11 +615,12 @@ void Box::own(std::string rest) {
     for (Port& p : ports_) p.may.clear();
     if (!save()) { owners_ = before; ports_ = ports; return; }
     codes_.clear();
+    forget_code();
     alerts_.clear();
     all_off();
     say("Unlocked. The relays are off and stay off until it is locked to someone again.");
   } else {
-    say("Use: own name, own backup, own remove, own give, or own unlock");
+    say("Use: own name, own code, own backup, own remove, own give, or own unlock");
   }
 }
 
@@ -633,6 +742,12 @@ void BoxUser::order(const PublicKey& box, const std::string& line) {
   o.box = box;
   o.id = permanent_id(box);
   o.line = line;
+  std::string rest = line;
+  if (first_word(rest) == "recover") {  // recover <code> <name>: never sent as it is
+    o.recovery = RecoveryCode::key(first_word(rest));
+    o.line = clean(rest, Box::max_name);
+    if (!o.recovery) { if (on_answer) on_answer(box, State::done, "That is not a recovery code."); return; }
+  }
   random_bytes(o.tag.data(), o.tag.size());
   orders_.push_back(o);
   push(orders_.back());
@@ -644,7 +759,7 @@ void BoxUser::push(Order& o) {
   Bytes b = o.sent;
   if (!o.has_code) {
     Writer w;
-    w.u8(uint8_t(BoxStep::ask));
+    w.u8(uint8_t(o.recovery ? BoxStep::lost : BoxStep::ask));
     w.arr(o.tag);
     b = w.out;
   }
@@ -725,12 +840,13 @@ void BoxUser::receive(const Id& from, const Bytes& body) {
       if (!r.done() || tag != o.tag || o.has_code) return;
       const auto k = key_with(key_, o.box, order_key, code);
       if (!k) return;
-      const Signature sig = sign(key_, order_mark, to_sign(o.box, code, o.line));
+      const Signature sig = o.recovery ? sign(*o.recovery, recover_mark, to_sign(o.box, code, to_hex(key_.pub.data(), 32) + o.line)) : sign(key_, order_mark, to_sign(o.box, code, o.line));
       Writer in, w;
       in.arr(sig);
       in.raw(bytes(o.line));
-      w.u8(uint8_t(BoxStep::order));
+      w.u8(uint8_t(o.recovery ? BoxStep::recover : BoxStep::order));
       w.arr(code);
+      if (o.recovery) w.arr(key_.pub);  // the tower doesn't know this radio yet
       w.raw(seal(*k, 1, between(o.box, key_.pub), in.out));
       o.code = code;
       o.sent = w.out;

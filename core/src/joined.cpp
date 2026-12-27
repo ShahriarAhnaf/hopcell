@@ -19,11 +19,17 @@ int order_of(const Bytes& p) {
   switch (Paper(p[0])) {
     case Paper::end: return 0;
     case Paper::join: return 1;
-    case Paper::proposal: return 2;
-    case Paper::vote: return 3;
-    case Paper::ask: return 4;
-    default: return 5;
+    case Paper::admins: return 2;
+    case Paper::proposal: return 3;
+    case Paper::vote: return 4;
+    case Paper::ask: return 5;
+    default: return 6;
   }
+}
+// "5 networks, 9 towers and 40 people"
+std::string size_words(int networks, int towers, int people) {
+  const auto part = [](int n, const char* one, const char* many) { return std::to_string(n) + (n == 255 ? "+ " : " ") + (n == 1 ? one : many); };
+  return networks ? part(networks, "network", "networks") + ", " + part(towers, "tower", "towers") + " and " + part(people, "person", "people") : "";
 }
 }  // namespace
 
@@ -127,13 +133,17 @@ std::string Node::describe(const Proposal& p) const {
       return "Voice messages up to " + std::to_string(p.a) + " seconds, " + (p.b ? "files up to " + std::to_string(p.b) + " kB" : std::string("no files")) + ", messages kept for " + std::to_string(p.c) + (p.c == 1 ? " hour" : " hours");
     case Matter::rules:
       return "Votes last " + std::to_string(p.a) + (p.a == 1 ? " day" : " days") + ", " + std::to_string(p.b) + "% must agree and " + std::to_string(p.c) + "% must vote";
+    case Matter::merge: {
+      const std::string size = size_words(p.a, p.b, p.c);
+      return "Join with " + printable(p.name) + (size.empty() ? "" : " (" + size + ")");
+    }
   }
   return "";
 }
 
 // --- Towers: meeting other networks ---
 
-bool TowerNode::may_visit() const { return started_ && tower_ && may_transmit() && now() && !emergency_open() && battery_ > 40; }
+bool TowerNode::may_visit() const { return started_ && tower_ && may_transmit() && now() && !emergency_open() && battery_ > 40 && !pact_.alone(); }
 
 void TowerNode::visit(const Peer& everyone) {
   visiting_ = true;
@@ -151,7 +161,9 @@ Bytes TowerNode::meet_packet(bool answer, const PublicKey* to) const {
   w.u8(answer);
   w.arr(*owner_);
   w.blob(tower_->credential.encode());
-  const auto papers = to ? pact_.between(*to) : std::vector<Bytes>{};
+  auto papers = to ? pact_.between(*to) : std::vector<Bytes>{};
+  const auto most = [](size_t n) { return uint8_t(std::min<size_t>(n, 255)); };
+  papers.push_back({uint8_t(Paper::size), most(pact_.networks().size()), most(std::max<size_t>(pact_.towers().size(), 1)), most(people_.size())});
   w.u8(uint8_t(papers.size()));
   for (const Bytes& p : papers) w.blob(p);
   return w.out;
@@ -180,19 +192,22 @@ void TowerNode::on_meet(const Peer& from, const Bytes& body) {
     if (answer) { visited_ = network; visiting_ = false; }
     return;
   }
-  if (check_credential(owner, *card, now()) != Result::ok) return;
+  if (pact_.alone() || check_credential(owner, *card, now()) != Result::ok) return;
 
   auto n = std::find_if(near_.begin(), near_.end(), [&](const Near& x) { return x.owner == owner; });
   if (n == near_.end()) {
     if (near_.size() >= max_near) near_.erase(std::min_element(near_.begin(), near_.end(), [](const Near& a, const Near& b) { return a.seen < b.seen; }));
-    near_.push_back({owner, {}, "", 0, {}});
+    near_.push_back({owner, {}, "", 0, {}, {}});
     n = near_.end() - 1;
     if (!pact_.knows(network) && on_news) on_news("A tower of another network is in reach: " + printable(card->pass.name) + ". You can ask its owner to join your networks.");
   }
   n->tower = card->pass.id();
   n->name = card->pass.name;
   n->seen = now();
-  for (const Bytes& p : papers) if (take_paper(p)) spread_paper(p, from);
+  for (const Bytes& p : papers) {
+    if (p.size() == 4 && p[0] == uint8_t(Paper::size)) n->size = {p[1], p[2], p[3]};
+    else if (take_paper(p)) spread_paper(p, from);
+  }
   if (!answer) {
     send_(from, meet_packet(true, &owner));
   } else if (!visited_) {  // now it is known who this is, so give them what they should have
@@ -217,12 +232,12 @@ int TowerNode::wants_to_meet(const Id& network) const {
 
 void TowerNode::save_near() {
   Writer w;
-  for (const Near& n : near_) { w.arr(n.owner); w.arr(n.tower); w.text(n.name); w.u32(n.seen); w.arr(n.given); }
-  save("near", w.out);
+  for (const Near& n : near_) { w.arr(n.owner); w.arr(n.tower); w.text(n.name); w.u32(n.seen); w.arr(n.given); for (uint8_t v : {n.size.networks, n.size.towers, n.size.people}) w.u8(v); }
+  save("near8", w.out);
 }
 void TowerNode::load_near() {
   near_.clear();
-  if (const auto raw = storage_.get("near")) {
+  if (const auto raw = storage_.get("near8")) {
     Reader r(*raw);
     while (r.ok() && !r.done() && near_.size() < max_near) {
       Near n;
@@ -231,6 +246,9 @@ void TowerNode::load_near() {
       n.name = r.text(Pass::max_name);
       n.seen = r.u32();
       n.given = r.arr<8>();
+      n.size.networks = r.u8();
+      n.size.towers = r.u8();
+      n.size.people = r.u8();
       if (r.ok()) near_.push_back(n);
     }
   }
@@ -240,9 +258,19 @@ void TowerNode::load_near() {
   }
   const auto f = storage_.get("follow");
   follows_ = !f || f->size() != 1 || (*f)[0];
+  const auto a = storage_.get("alone");
+  pact_.alone(a && a->size() == 1 && (*a)[0]);
 }
 
-// The owner's radio needs to know whom it can ask.
+// Whoever owns this tower can take it out of the joined networks, or back in, without asking anyone.
+void TowerNode::alone(bool yes) {
+  if (yes == pact_.alone() || !save("alone", {uint8_t(yes)})) return;
+  pact_.alone(yes);
+  if (yes) visiting_ = false;
+  pact_tick();
+}
+
+// The admins' radios need to know whom they can ask.
 void TowerNode::send_near(Links::iterator to) {
   if (is_tower(*to) || !ours(pass_of(*to)) || pass_of(*to).level != Level::admin) return;
   for (const Near& n : near_) {
@@ -253,6 +281,8 @@ void TowerNode::send_near(Links::iterator to) {
     w.text(n.name);
     w.u32(n.seen);
     send_inside(to, w.out);
+    // On its own, because older radios expect nothing after the date.
+    send_inside(to, {uint8_t(Inside::pact), uint8_t(PactStep::near_size), n.size.networks, n.size.towers, n.size.people});
   }
 }
 
@@ -406,7 +436,7 @@ void RadioNode::set_owner(const PublicKey& o) {
 void RadioNode::watch_votes() {
   pact_.on_settled = [this](const Pact::Case& c) {
     const bool mine = c.proposal.subject && c.proposal.subject->pass.key == key_.pub;
-    if (issuer_ || mine) say_news(std::string(c.outcome == Verdict::passed ? "Voted yes: " : "Voted no: ") + describe(c.proposal) + ".");
+    if (signer() || mine) say_news(std::string(c.outcome == Verdict::passed ? "Voted yes: " : "Voted no: ") + describe(c.proposal) + ".");
   };
 }
 void RadioNode::say_news(const std::string& text) { print_("news|" + field(text)); }
@@ -429,6 +459,98 @@ std::optional<Issuer> RadioNode::signer() const {
   return Issuer{key_, *owner_, radio_.credential->pass};
 }
 
+// The owner votes with the owner's key. Every other admin votes with their own radio's.
+const SigningKey* RadioNode::voter() const { return issuer_ ? &issuer_->key : signer() ? &key_ : nullptr; }
+
+// The owner's radio tells everyone who the admins are, so that each of them can vote.
+void RadioNode::list_admins(const PublicKey* gone) {
+  if (!issuer_ || !now()) return;
+  using Entry = Admins::Entry;
+  const Admins* before = pact_.admins(*owner_);
+  auto all = before ? before->all : std::vector<Entry>{};
+  bool changed = false;
+  const auto active = [&](const Seat& s) { return std::find_if(all.begin(), all.end(), [&](const Entry& e) { return e.seat == s && !e.until; }); };
+  const auto ends = [&](const Seat& s) { const auto e = active(s); if (e != all.end()) { e->until = std::max(now(), e->since + 1); changed = true; } };
+  // This radio has the owner's vote, and no second one. The same goes for a spare radio with the owner's key.
+  const auto spare = [&](const Seat& s) { return std::any_of(all.begin(), all.end(), [&](const Entry& e) { return e.seat == s && e.since == e.until; }); };
+  const Seat own = seat_of(key_.pub);
+  if (!spare(own)) { ends(own); all.push_back({own, now(), now()}); changed = true; }
+  if (gone) ends(seat_of(*gone));
+  for (const auto& p : people_) {
+    const Pass& x = p.second.pass;
+    if (!pact_.home(x)) continue;
+    const Seat s = seat_of(x.key);
+    if (x.level != Level::admin || !trusted(p.second)) { ends(s); continue; }
+    if (spare(s) || active(s) != all.end()) continue;
+    // A key from before they were removed doesn't bring them back.
+    if (std::any_of(all.begin(), all.end(), [&](const Entry& e) { return e.seat == s && e.until >= x.issued; })) continue;
+    if (size_t(std::count_if(all.begin(), all.end(), [](const Entry& e) { return !e.until; })) >= Admins::max_active) continue;
+    all.push_back({s, now(), 0});
+    changed = true;
+  }
+  if (changed) issue_paper(pact_.list_admins(issuer_->key, all, now()));
+}
+
+bool RadioNode::start_vote(const Proposal& p) {
+  const SigningKey* k = voter();
+  const Bytes paper = k ? pact_.propose(*k, p, now()) : Bytes{};
+  if (!issue_paper(paper)) return false;
+  issue_paper(pact_.vote(*k, Pact::proposal_of(paper)->id(), true, now()));
+  return true;
+}
+
+Proposal RadioNode::merge_with(const PublicKey& other) const {
+  Proposal p;
+  p.matter = Matter::merge;
+  p.other = other;
+  for (const auto& n : near_) {
+    if (n.owner != other) continue;
+    p.name = "the network of " + n.tower;
+    p.a = n.size.networks;
+    p.b = n.size.towers;
+    p.c = n.size.people;
+  }
+  for (const auto& a : pact_.asks()) if (a.asker == other) p.name = a.asker_name;
+  if (p.name.empty()) p.name = network_name(network_id(other));
+  return p;
+}
+
+// In a group of three networks or more, its admins decide on joining others. After that the owner's
+// radio signs, because only it can.
+void RadioNode::do_merges() {
+  if (!issuer_ || !pact_.needs_vote() || seconds_ < merged_at_) return;
+  merged_at_ = seconds_ + 30;
+  const auto asks = pact_.asks();
+  for (const Agreement& a : asks) {
+    const bool out = a.asker == *owner_;
+    const PublicKey& other = out ? a.other : a.asker;
+    if (pact_.knows(network_id(other))) continue;  // a direct link inside the group: the two owners' own business
+    const auto* c = pact_.merge(*owner_, other);
+    if (!c) {
+      // Not again within a week of a no.
+      const bool lately = std::any_of(pact_.cases().begin(), pact_.cases().end(), [&](const auto& x) {
+        const auto& p = x.second.proposal;
+        return p.matter == Matter::merge && p.other == other && x.second.outcome == Verdict::failed && now() < x.second.closed + 7 * 86400;
+      });
+      if (lately) issue_paper(pact_.finish(issuer_->key, other, now()));
+      else if (issue_paper(pact_.propose(issuer_->key, merge_with(other), now()))) say_news("Your admins now vote on joining with " + (out ? network_name(network_id(other)) : a.asker_name) + ".");
+    } else if (c->outcome == Verdict::failed) {
+      issue_paper(pact_.finish(issuer_->key, other, now()));
+    } else if (c->outcome == Verdict::passed && !out) {
+      if (issue_paper(pact_.accept(issuer_->key, net_name_, other))) say_news("Your admins agreed. You are joined with " + a.asker_name + " now.");
+    }
+  }
+  std::vector<PublicKey> agreed;
+  for (const auto& x : pact_.cases()) {
+    const auto& p = x.second.proposal;
+    if (p.matter != Matter::merge || p.home != short_of(network_id(*owner_)) || x.second.outcome != Verdict::passed || now() > x.second.closed + 30 * 86400) continue;
+    if (pact_.agreement(p.other) || pact_.knows(network_id(p.other)) || pact_.merge(*owner_, p.other) != &x.second) continue;
+    if (std::any_of(asks.begin(), asks.end(), [&](const Agreement& a) { return a.asker == p.other || a.other == p.other; })) continue;
+    agreed.push_back(p.other);
+  }
+  for (const auto& other : agreed) if (issue_paper(pact_.ask(issuer_->key, net_name_, other, now()))) say_news("Your admins agreed. The other network is asked now.");
+}
+
 void RadioNode::pact_tick() {
   if (!owner_ || !now()) return;
   renew_own_key();
@@ -443,6 +565,7 @@ void RadioNode::pact_tick() {
     if (link_ && !trusted(link_->session().peer)) { print_("This tower is no longer joined to your network."); stop(0); }
   }
   asking_.erase(std::remove_if(asking_.begin(), asking_.end(), [&](const Asking& a) { return seconds_ - a.seen > 3 * papers_every; }), asking_.end());
+  if (link_) { if (seconds_ % 5 == 0) list_admins(); do_merges(); }
   if (pact_.unsaved() && seconds_ - pact_saved_ >= 5) save_pact();
   if (!link_ || seconds_ < papers_at_) return;
   papers_at_ = seconds_ + papers_every;
@@ -460,8 +583,15 @@ void RadioNode::on_pact(Reader& r) {
     n.seen = r.u32();
     if (!r.done() || !pact_.home(link_->session().peer.pass)) return;
     const auto old = std::find_if(near_.begin(), near_.end(), [&](const NearNetwork& x) { return x.owner == n.owner; });
-    if (old != near_.end()) *old = n;
-    else if (near_.size() < TowerNode::max_near) near_.push_back(n);
+    if (old != near_.end()) near_.erase(old);
+    if (near_.size() >= TowerNode::max_near) near_.erase(near_.begin());
+    near_.push_back(n);  // the last one, for its size
+  } else if (step == PactStep::near_size) {
+    TowerNode::Size s;
+    s.networks = r.u8();
+    s.towers = r.u8();
+    s.people = r.u8();
+    if (r.done() && !near_.empty() && pact_.home(link_->session().peer.pass)) near_.back().size = s;
   } else if (step == PactStep::waiting) {
     AccessRequest q;
     q.key = r.arr<32>();
@@ -485,7 +615,7 @@ void RadioNode::paper_news(const Bytes& paper) {
     const bool about_me = p->subject && p->subject->pass.key == key_.pub;
     if (now() >= p->ends()) return;
     if (about_me) say_news("The joined networks are voting. " + describe(*p) + ". The reason given: " + p->reason);
-    else if (issuer_ && p->by != *owner_) say_news("Vote started by " + network_name(network_id(p->by)) + ": " + describe(*p) + (p->reason.empty() ? "" : ". " + p->reason));
+    else if (signer()) say_news("Vote started by " + home_name(p->home) + ": " + describe(*p) + (p->reason.empty() ? "" : ". " + p->reason));
     return;
   }
   if (!issuer_) return;
@@ -511,6 +641,12 @@ std::optional<Credential> RadioNode::person_or_tower(const std::string& who) con
   for (const auto& t : pact_.towers()) if (matches(t.second.pass)) return t.second;
   for (const auto& c : pact_.cases()) if (c.second.proposal.subject && matches(c.second.proposal.subject->pass)) return c.second.proposal.subject;
   return std::nullopt;
+}
+
+std::string RadioNode::home_name(const Short& home) const {
+  if (home == short_of(network_id(*owner_))) return issuer_ ? printable(net_name_) : "your own network";
+  for (const auto& n : pact_.networks()) if (short_of(n.first) == home) return network_name(n.first);
+  return "network " + to_hex(home.data(), 4);
 }
 
 // network remove|ban|unban|revoke|restore <code> <reason>
@@ -548,6 +684,13 @@ void RadioNode::give_notice(Action a, std::string rest) {
     for (const Out& o : out) { w.arr(o.id); w.arr(o.tag); w.text(o.name); }
     save("banned", w.out);
   }
+  if (issuer_ && (a == Action::remove || a == Action::ban))
+    if (const auto p = people_.find(them.id); p != people_.end()) {
+      const PublicKey key = p->second.pass.key;
+      people_.erase(p);
+      here_.erase(them.id);
+      list_admins(&key);  // no vote any more
+    }
   const Bytes raw = n->encode();
   notices_.push_back(raw);
   if (notices_.size() > max_carried_notices) notices_.pop_front();
@@ -652,10 +795,10 @@ void RadioNode::show_networks() {
   const Id own = network_id(*owner_);
   const auto line = [&](const std::string& s) { print_("net|" + s); };
   line("begin");
-  line("me|" + hex_of(own) + "|" + field(net_name_) + "|" + (issuer_ ? "1" : "0") + "|" + std::to_string(pact_.networks().size()) + "|" + std::to_string(int(level())) + "|" + std::to_string(now()));
+  line("me|" + hex_of(own) + "|" + field(net_name_) + "|" + (issuer_ ? "1" : "0") + "|" + std::to_string(pact_.networks().size()) + "|" + std::to_string(int(level())) + "|" + std::to_string(now()) + "|" + (pact_.needs_vote() ? "1" : "0"));
   for (const auto& n : pact_.networks()) if (n.first != own) line("with|" + hex_of(n.first) + "|" + field(network_name(n.first)) + "|" + (pact_.agreement(n.second) ? "1" : "0"));
-  for (const auto& n : near_) line("near|" + hex_of(network_id(n.owner)) + "|" + field(n.tower) + "|" + std::to_string(n.seen) + "|" + (pact_.knows(network_id(n.owner)) ? "1" : "0"));
-  if (issuer_)
+  for (const auto& n : near_) line("near|" + hex_of(network_id(n.owner)) + "|" + field(n.tower) + "|" + std::to_string(n.seen) + "|" + (pact_.knows(network_id(n.owner)) ? "1" : "0") + "|" + size_words(n.size.networks, n.size.towers, n.size.people));
+  if (signer())
     for (const auto& a : pact_.asks()) {
       const bool out = a.asker == *owner_;
       const Id other = network_id(out ? a.other : a.asker);
@@ -668,11 +811,12 @@ void RadioNode::show_networks() {
     const auto& c = x.second;
     const auto& p = c.proposal;
     const auto yes = std::count_if(c.votes.begin(), c.votes.end(), [](const Vote& v) { return v.yes; });
-    std::string mine = issuer_ && p.may_vote(own) ? "can" : "none";
-    for (const Vote& v : c.votes) if (v.by == *owner_) mine = v.yes ? "yes" : "no";
-    line("vote|" + hex_of(x.first) + "|" + std::to_string(int(p.matter)) + "|" + field(describe(p)) + "|" + field(p.reason) + "|" + field(p.by == *owner_ ? net_name_ : network_name(network_id(p.by))) + "|" +
+    const SigningKey* k = voter();
+    std::string mine = k && pact_.votes_for(p, k->pub) ? "can" : "none";
+    for (const Vote& v : c.votes) if (k && v.by == k->pub) mine = v.yes ? "yes" : "no";
+    line("vote|" + hex_of(x.first) + "|" + std::to_string(int(p.matter)) + "|" + field(describe(p)) + "|" + field(p.reason) + "|" + field(home_name(p.home)) + "|" +
          std::to_string(p.at) + "|" + std::to_string(p.ends()) + "|" + std::to_string(yes) + "|" + std::to_string(c.votes.size() - size_t(yes)) + "|" + std::to_string(p.voters()) + "|" +
-         std::to_string((p.members.size() * p.rules.least + 99) / 100) + "|" + std::to_string(int(c.outcome)) + "|" + mine + "|" + (p.subject ? hex_of(p.subject->pass.id()) : ""));
+         std::to_string(p.least()) + "|" + std::to_string(int(c.outcome)) + "|" + mine + "|" + (p.subject ? hex_of(p.subject->pass.id()) : ""));
   }
   const auto& r = pact_.rules();
   const auto& m = pact_.limits();
@@ -685,32 +829,46 @@ void RadioNode::show_networks() {
 void RadioNode::net_command(std::string rest) {
   const std::string what = first_word(rest);
   if (what.empty()) { show_networks(); return; }
-  if (!issuer_) { print_("Only the network's owner can do that, with the radio that holds its key."); return; }
+  const bool joining = what == "ask" || what == "accept" || what == "refuse";
+  if (!issuer_ && !(joining && pact_.needs_vote()) && what != "yes" && what != "no" && what != "vote") { print_("Only the network's owner can do that, with the radio that holds its key."); return; }
+  if (!voter()) { print_("Only an admin can do that."); return; }
   if (!now()) { print_("Set the time first."); return; }
   const std::string waits = link_ ? "" : " NO TOWER: it goes out once this radio is near one.";
   bool good = false;
-  if (what == "ask" || what == "accept" || what == "refuse" || what == "end") {
+  if (what == "leave") {
+    int n = 0;
+    for (const Bytes& p : pact_.leave(issuer_->key, now())) n += issue_paper(p);
+    print_(n ? "Your network is on its own again." + waits : "Your network isn't joined with any other.");
+  } else if (joining || what == "end") {
     const std::string id = first_word(rest);
     std::optional<PublicKey> other;
     for (const auto& n : near_) if (hex_of(network_id(n.owner)) == id) other = n.owner;
     for (const auto& n : pact_.networks()) if (hex_of(n.first) == id) other = n.second;
     for (const auto& a : pact_.asks()) for (const auto& k : {a.asker, a.other}) if (hex_of(network_id(k)) == id && k != *owner_) other = k;
     if (!other || *other == *owner_) { print_("No network near here has that ID. Type: net"); return; }
-    if (what == "ask") {
-      if (pact_.agreement(*other)) { print_("You already joined that network."); return; }
+    if (joining && pact_.agreement(*other)) { print_("You already joined that network."); return; }
+    const bool together = joining && pact_.needs_vote() && !pact_.knows(network_id(*other));
+    if (!together && !issuer_) { print_("Only the network's owner can do that, with the radio that holds its key."); return; }
+    if (together) {
+      const auto* c = pact_.merge(*owner_, *other);
+      if (c && c->outcome != Verdict::failed) { print_(c->outcome == Verdict::counting ? "The admins are voting on that. Type: net" : "The admins agreed already. The owner's radio does the rest."); return; }
+      if (what == "refuse") { print_("The admins decide that together. Vote no."); return; }
+      good = start_vote(merge_with(*other));
+      print_(good ? "The vote has started, with your yes." + waits : "That vote can't be started. There can be 3 open at a time for each network, and 32 networks together.");
+    } else if (what == "ask") {
       good = issue_paper(pact_.ask(issuer_->key, net_name_, *other, now()));
       print_(good ? "Asked. The other owner decides." + waits : "Not asked. Too many requests are waiting.");
     } else if (what == "accept") {
       good = issue_paper(pact_.accept(issuer_->key, net_name_, *other));
-      print_(good ? "Your networks are joined." + waits : "Not joined. There is no request from them, or 16 networks are joined already.");
+      print_(good ? "Your networks are joined." + waits : "Not joined. There is no request from them, or 32 networks are joined already.");
     } else {
       good = issue_paper(pact_.finish(issuer_->key, *other, now()));
       print_(good ? (what == "end" ? "Ended." : "Refused.") + waits : "Not done.");
     }
   } else if (what == "yes" || what == "no") {
     const auto id = exactly<16>(from_hex(rest));
-    good = id && issue_paper(pact_.vote(issuer_->key, *id, what == "yes", now()));
-    print_(good ? "Voted " + what + "." + waits : "Not counted. It is over, or you already voted, or it is about your own network.");
+    good = id && issue_paper(pact_.vote(*voter(), *id, what == "yes", now()));
+    print_(good ? "Voted " + what + "." + waits : "Not counted. It is over, or you already voted, or you have no vote on it.");
   } else if (what == "vote") {
     Proposal p;
     const std::string about = first_word(rest);
@@ -735,13 +893,12 @@ void RadioNode::net_command(std::string rest) {
       return;
     }
     if (!pact_.joined()) { print_("There is nobody to vote with yet. Join another network first."); return; }
-    if (p.subject && pact_.home(p.subject->pass)) { print_("That is your own network's. No vote is needed for it."); return; }
-    const Bytes paper = pact_.propose(issuer_->key, p, now());
-    good = issue_paper(paper);
-    if (good) issue_paper(pact_.vote(issuer_->key, Pact::proposal_of(paper)->id(), true, now()));
-    print_(good ? "The vote has started, with your yes." + waits : "That vote can't be started. Check the numbers. You can have 3 open at a time, and a reason is up to 60 characters.");
+    if (p.subject && p.subject->pass.role == Role::tower && pact_.home(p.subject->pass)) { print_("That is your own network's tower. No vote is needed for it."); return; }
+    if (p.subject && p.subject->pass.key == key_.pub) { print_("That is this radio."); return; }
+    good = start_vote(p);
+    print_(good ? "The vote has started, with your yes." + waits : "That vote can't be started. Check the numbers. There can be 3 open at a time for each network, and a reason is up to 60 characters.");
   } else {
-    print_("Use: net, net ask|accept|refuse|end <network>, net yes|no <vote>, net vote");
+    print_("Use: net, net ask|accept|refuse|end <network>, net leave, net yes|no <vote>, net vote");
   }
 }
 

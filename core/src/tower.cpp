@@ -1125,6 +1125,9 @@ bool TowerNode::run(const std::string& word, const std::string& given) {
   } else if (word == "follow") {
     if (rest == "on" || rest == "off") follow(rest == "on");
     print_(std::string("This tower ") + (follows_ ? "uses the channel that the joined networks vote for" : "keeps its own channel, and can't link to towers on another one") + ". Use: follow on, or follow off");
+  } else if (word == "alone") {
+    if (rest == "on" || rest == "off") alone(rest == "on");
+    print_(std::string("This tower ") + (pact_.alone() ? "is out of the joined networks, and serves only its own network" : "is in the joined networks, if its network joined any") + ". Use: alone on, or alone off");
   } else if (word == "near") {
     for (const Near& n : near_) print_("near|" + to_hex(network_id(n.owner).data(), 16) + "|" + printable(n.name) + "|" + std::to_string(n.seen) + "|" + (pact_.knows(network_id(n.owner)) ? "1" : "0"));
     print_(std::to_string(near_.size()) + " other networks met");

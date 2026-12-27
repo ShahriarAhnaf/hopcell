@@ -35,7 +35,16 @@ struct Port {
 };
 
 // What boxes and people's radios say to each other.
-enum class BoxStep : uint8_t { find = 1, here = 2, ask = 3, code = 4, order = 5, result = 6, alert = 7, heard = 8 };
+enum class BoxStep : uint8_t { find = 1, here = 2, ask = 3, code = 4, order = 5, result = 6, alert = 7, heard = 8, lost = 9, recover = 10 };
+
+// A tower's recovery code, for an owner who lost their radio. The tower gives it once, to its owner,
+// and keeps only the public half of the key that it makes, so nobody can read the code out of it. A
+// new radio proves that it has the code by signing. The code itself is never sent to take a tower back.
+struct RecoveryCode {
+  static constexpr size_t size = 20;
+  static std::string make();
+  static std::optional<SigningKey> key(const std::string& code);
+};
 
 class Box {
  public:
@@ -88,6 +97,7 @@ class Box {
   struct Answered { Id who; Arr<32> order; std::vector<Bytes> parts; uint32_t at; };
   struct Alert { Id to; PublicKey key; Arr<16> salt; Bytes body; uint32_t next, until; int tries; };
   struct Used { Time at; std::string text; };
+  struct Recovery { PublicKey key{}, made_by{}; };
 
   void say(const std::string& s) { print_(s); }
   bool save();
@@ -100,7 +110,12 @@ class Box {
   void all_off();
   void set_relay(size_t i, bool on);
   void press(size_t i, bool on, const PublicKey& who);
-  void own(std::string rest);
+  void own(std::string rest, const PublicKey& who);
+  bool take_back(const KeyHolder& now_owner);
+  void forget_code();
+  void lost(const Id& from, Reader& r);
+  void recover(const Id& from, Reader& r, const Bytes& body);
+  void answer(const Id& to, const PublicKey& who, const Arr<16>& code, const Arr<32>& order, const std::string& said);
   void port_command(size_t i, std::string rest);
   void describe(const PublicKey* who);
   void alert(const std::vector<KeyHolder>& to, const std::string& text, const PublicKey* except);
@@ -113,7 +128,9 @@ class Box {
   std::vector<KeyHolder> owners_;
   std::string name_;
   std::array<Port, max_ports> ports_;
-  std::deque<Code> codes_;
+  std::deque<Code> codes_, lost_;                      // lost_: for whoever says they have the recovery code
+  std::optional<Recovery> recovery_;
+  uint32_t lost_at_ = 0;
   std::deque<Answered> answered_;
   std::deque<Alert> alerts_;
   std::deque<Used> uses_;
@@ -146,7 +163,7 @@ class BoxUser {
   std::function<void(const PublicKey& box, const std::string& name, const Arr<16>& id, Time at, const std::string& text)> on_alert;
 
  private:
-  struct Order { PublicKey box; Id id; Arr<8> tag; std::string line; Arr<16> code{}; Bytes sent; std::map<uint8_t, std::string> parts; int last = -1; int tries = 0; uint32_t next = 0; bool has_code = false; };
+  struct Order { PublicKey box; Id id; Arr<8> tag; std::string line; Arr<16> code{}; Bytes sent; std::map<uint8_t, std::string> parts; int last = -1; int tries = 0; uint32_t next = 0; bool has_code = false; std::optional<SigningKey> recovery{}; };
   void finish(size_t i, State s, const std::string& text);
   bool save();
   void push(Order& o);

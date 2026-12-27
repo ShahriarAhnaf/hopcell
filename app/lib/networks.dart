@@ -1,4 +1,4 @@
-// Small networks that join together: your own network, the towers nearby, and what the owners vote about.
+// Small networks that join together: your own network, the towers nearby, and what the admins vote about.
 // The radio does the work (core/src/joined.cpp). This shows it, and asks the questions.
 import 'dart:async';
 import 'dart:convert';
@@ -19,7 +19,7 @@ final _link = HopCellLink.instance;
 final _radio = _link.radio;
 final _nets = Networks.instance;
 
-const netFirmware = 7;
+const netFirmware = 8;
 const halowChannels = {44: '44, 8 MHz wide', 37: '37, 1 MHz wide', 39: '39, 1 MHz wide', 41: '41, 1 MHz wide', 43: '43, 1 MHz wide', 45: '45, 1 MHz wide', 47: '47, 1 MHz wide', 49: '49, 1 MHz wide'};
 
 class NetMember {
@@ -43,8 +43,9 @@ class NetReport {
   String id = '', name = '';
   bool owner = false;
   int level = 0;
+  bool together = false; // joining another network needs a vote of all admins
   final joined = <(String id, String name, bool direct)>[];
-  final near = <(String id, String tower, bool joined)>[];
+  final near = <(String id, String tower, bool joined, String size)>[];
   final asks = <(String id, String name, bool mine)>[];
   final waiting = <(String code, String name, String note)>[];
   final members = <NetMember>[];
@@ -53,6 +54,11 @@ class NetReport {
   (int seconds, int kb, int hours) limits = (30, 100, 24);
   int channel = 0;
   DateTime? channelFrom;
+
+  bool get admin => owner || level == 5;
+
+  /// The vote about joining with a network, if there is one.
+  NetVote? mergeWith(String name) => name.isEmpty ? null : votes.where((v) => v.open && v.matter == 7 && (v.about == 'Join with $name' || v.about.startsWith('Join with $name ('))).firstOrNull;
 
   String nameOf(String network) => network == id ? name : joined.where((n) => n.$1 == network).firstOrNull?.$2 ?? 'Another network';
 
@@ -75,11 +81,12 @@ class NetReport {
               ..id = w[2]
               ..name = w[3].isEmpty ? 'Your network' : w[3]
               ..owner = w[4] == '1'
-              ..level = int.parse(w[6]);
+              ..level = int.parse(w[6])
+              ..together = w[8] == '1';
           case 'with':
             r.joined.add((w[2], w[3], w[4] == '1'));
           case 'near':
-            r.near.add((w[2], w[3], w[5] == '1'));
+            r.near.add((w[2], w[3], w[5] == '1', w[6]));
           case 'ask':
             r.asks.add((w[2], w[3], w[4] == 'out'));
           case 'wait':
@@ -374,19 +381,35 @@ class NetworksScreen extends StatelessWidget {
     if (level != null && c.mounted) await _order(c, level == 0 ? 'Refuse ${q.$2}' : 'Let ${q.$2} in', level == 0 ? 'network decline ${q.$1}' : 'network allow ${q.$1} $level');
   }
 
-  Future<void> _asked(BuildContext c, (String, String, bool) a) async {
-    if (a.$3) return say(c, 'Their owner has to agree. You will be told.');
+  Future<void> _asked(BuildContext c, NetReport r, (String, String, bool) a) async {
+    if (a.$3) return say(c, 'They have to agree. You will be told.');
+    if (r.together) {
+      final v = r.mergeWith(a.$2);
+      if (v != null) return goTo(c, VoteScreen(v.id));
+      if (await sure(c, 'Vote about ${a.$2}?', 'Three or more networks are joined, so all admins decide together. This starts the vote, with your yes.', 'Start the vote') && c.mounted) await _order(c, 'Start a vote', 'net accept ${a.$1}');
+      return;
+    }
+    if (!r.owner) return say(c, 'The owner of your network answers this one.');
     final yes = await _choose<bool>(c, 'Join with ${a.$2}?', {true: 'Yes, join our networks', false: 'No'}, about: 'Everyone on both networks can then write to each other, and your towers pass on each other\'s messages. You keep your own key, and you can end it at any time.');
     if (yes != null && c.mounted) await _order(c, yes ? 'Join with ${a.$2}' : 'Refuse ${a.$2}', 'net ${yes ? 'accept' : 'refuse'} ${a.$1}');
   }
 
-  Future<void> _ask(BuildContext c, (String, String, bool) n) async {
-    if (await sure(c, 'Ask to join?', 'You ask the owner of ${n.$2} to join your networks. Nothing changes until they agree.', 'Ask') && c.mounted) await _order(c, 'Ask the owner of ${n.$2}', 'net ask ${n.$1}');
+  Future<void> _ask(BuildContext c, NetReport r, (String, String, bool, String) n) async {
+    final size = n.$4.isEmpty ? '' : 'Theirs has ${n.$4}. ';
+    if (r.together) {
+      if (await sure(c, 'Vote about joining them?', '${size}Three or more networks are joined here, so all admins decide together. This starts the vote, with your yes. If it passes, your owner\'s radio asks them.', 'Start the vote') && c.mounted) await _order(c, 'Start a vote', 'net ask ${n.$1}');
+      return;
+    }
+    if (await sure(c, 'Ask to join?', '${size}You ask the owner of ${n.$2} to join your networks. If three or more networks are joined there, all their admins vote. Nothing changes until they agree.', 'Ask') && c.mounted) await _order(c, 'Ask the owner of ${n.$2}', 'net ask ${n.$1}');
+  }
+
+  Future<void> _leave(BuildContext c) async {
+    if (await sure(c, 'Leave the joined networks?', 'It ends every link of your own network at once, without a vote. Your towers and people stay yours. To join again, the others have to agree again.', 'Leave') && c.mounted) await _order(c, 'Leave the joined networks', 'net leave');
   }
 
   @override
   Widget build(BuildContext context) => _NetPage('Networks', (c, r) {
-    final l = Look.of(c), admin = r.owner || r.level == 5, open = r.votes.where((v) => v.open).toList(), over = r.votes.where((v) => !v.open).toList();
+    final l = Look.of(c), admin = r.admin, open = r.votes.where((v) => v.open).toList(), over = r.votes.where((v) => !v.open).toList();
     final near = r.near.where((n) => !n.$3 && !r.asks.any((a) => a.$1 == n.$1)).toList();
     Widget row(IconData i, String t, String about, VoidCallback? f) => PanelRow(leading: Icon(i, color: l.ink), title: t, about: about, trailing: f == null ? null : Icon(Icons.chevron_right, color: l.soft), onTap: f);
     Widget member(NetVote v) => row(Icons.how_to_vote_outlined, v.about, voteWords(v), () => goTo(c, VoteScreen(v.id)));
@@ -416,23 +439,24 @@ class NetworksScreen extends StatelessWidget {
       ],
       if (r.asks.isNotEmpty) ...[
         _head(c, 'Networks that ask to join'),
-        Panel(children: [for (final a in r.asks) row(a.$3 ? Icons.outgoing_mail : Icons.handshake_outlined, a.$3 ? 'You asked ${r.near.where((n) => n.$1 == a.$1).firstOrNull?.$2 ?? 'a network'}' : a.$2, a.$3 ? 'Waiting for their owner' : 'Tap to answer', () => unawaited(_asked(c, a)))]),
+        Panel(children: [for (final a in r.asks) row(a.$3 ? Icons.outgoing_mail : Icons.handshake_outlined, a.$3 ? 'You asked ${r.near.where((n) => n.$1 == a.$1).firstOrNull?.$2 ?? 'a network'}' : a.$2, a.$3 ? 'Waiting for them' : r.mergeWith(a.$2) != null ? 'The admins are voting. Tap to see it' : r.together ? 'All admins decide. Tap to start the vote' : r.owner ? 'Tap to answer' : 'Waiting for your owner', () => unawaited(_asked(c, r, a)))]),
       ],
       if (open.isNotEmpty) ...[_head(c, 'Votes'), Panel(children: [for (final v in open) member(v)])],
-      if (r.owner && near.isNotEmpty) ...[
+      if ((r.owner || admin && r.together) && near.isNotEmpty) ...[
         _head(c, 'Towers of others nearby'),
-        Panel(children: [for (final n in near) row(Icons.cell_tower, n.$2, 'Tap to ask its owner', () => unawaited(_ask(c, n)))]),
+        Panel(children: [for (final n in near) row(Icons.cell_tower, n.$2, '${n.$4.isEmpty ? '' : '${n.$4}. '}${r.together ? 'Tap to start a vote' : 'Tap to ask its owner'}', () => unawaited(_ask(c, r, n)))]),
       ],
       if (r.joined.isNotEmpty) ...[
         _head(c, 'Joined with yours'),
         Panel(children: [for (final n in r.joined) row(Icons.hub_outlined, n.$2, n.$3 ? 'Agreed with you' : 'Through another network', () => goTo(c, NetworkScreen(n.$1)))]),
         _head(c, 'What everyone shares'),
         Panel(children: [
-          row(Icons.graphic_eq, 'HaLow channel', r.channel == 0 ? 'No vote yet: every tower has its own' : '${halowChannels[r.channel] ?? r.channel}${r.channelFrom != null && r.channelFrom!.isAfter(DateTime.now()) ? ', from ${shortTime(c, r.channelFrom!)}' : ''}', r.owner ? () => unawaited(_newChannel(c)) : null),
-          row(Icons.balance, 'Limits', 'Voice ${r.limits.$1} s, files ${r.limits.$2 == 0 ? 'off' : '${r.limits.$2} KB'}, kept ${r.limits.$3} h', r.owner ? () => unawaited(_newLimits(c, r)) : null),
-          row(Icons.rule, 'Voting rules', '${r.rules.$1} ${r.rules.$1 == 1 ? 'day' : 'days'}, ${r.rules.$2}% to decide, ${r.rules.$3}% must vote', r.owner ? () => unawaited(_newRules(c, r)) : null),
+          row(Icons.graphic_eq, 'HaLow channel', r.channel == 0 ? 'No vote yet: every tower has its own' : '${halowChannels[r.channel] ?? r.channel}${r.channelFrom != null && r.channelFrom!.isAfter(DateTime.now()) ? ', from ${shortTime(c, r.channelFrom!)}' : ''}', admin ? () => unawaited(_newChannel(c)) : null),
+          row(Icons.balance, 'Limits', 'Voice ${r.limits.$1} s, files ${r.limits.$2 == 0 ? 'off' : '${r.limits.$2} KB'}, kept ${r.limits.$3} h', admin ? () => unawaited(_newLimits(c, r)) : null),
+          row(Icons.rule, 'Voting rules', '${r.rules.$1} ${r.rules.$1 == 1 ? 'day' : 'days'}, ${r.rules.$2}% to decide, ${r.rules.$3}% must vote', admin ? () => unawaited(_newRules(c, r)) : null),
         ]),
-        if (r.owner) _words(c, 'Tap one to start a vote about it.'),
+        if (admin) _words(c, 'Tap one to start a vote about it. Every admin has one vote.'),
+        if (r.owner) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 0), child: OutlinedButton(onPressed: () => unawaited(_leave(c)), child: const Text('Leave the joined networks'))),
       ],
       if (over.isNotEmpty) ...[_head(c, 'Decided'), Panel(children: [for (final v in over) member(v)])],
       if (_nets.news.isNotEmpty) ...[_head(c, 'News'), Panel(children: [for (final (at, text) in _nets.news.take(10)) PanelRow(title: text, about: shortTime(c, at), onTap: () => unawaited(showDialog<void>(context: c, builder: (d) => AlertDialog(content: Text(text), actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('Close'))]))))])],
@@ -441,7 +465,7 @@ class NetworksScreen extends StatelessWidget {
 
   Future<void> _start(BuildContext c, String what) async {
     if (!c.mounted) return;
-    final why = await _reason(c, 'Why? Every owner sees it');
+    final why = await _reason(c, 'Why? Every admin sees it');
     if (why != null && c.mounted) await _order(c, 'Start a vote', 'net vote $what $why');
   }
 
@@ -464,7 +488,7 @@ class NetworksScreen extends StatelessWidget {
     if (d == null || !c.mounted) return;
     final p = await _choose(c, 'How many must agree', {for (final n in const [51, 60, 67, 75, 80, 90, 100]) n: '$n%${n == r.rules.$2 ? ' (now)' : ''}'});
     if (p == null || !c.mounted) return;
-    final m = await _choose(c, 'How many must vote', {for (final n in const [50, 60, 75, 100]) n: 'At least $n% of the owners${n == r.rules.$3 ? ' (now)' : ''}'});
+    final m = await _choose(c, 'How many must vote', {for (final n in const [50, 60, 75, 100]) n: 'At least $n% of the admins${n == r.rules.$3 ? ' (now)' : ''}'});
     if (m != null && c.mounted) await _start(c, 'rules $d $p $m');
   }
 }
@@ -490,28 +514,30 @@ class NetworkScreen extends StatelessWidget {
   const NetworkScreen(this.id, {super.key});
 
   Future<void> _tap(BuildContext c, NetReport r, NetMember m) async {
-    final own = m.network == r.id, admin = r.owner || r.level == 5;
-    if (own) {
-      if (!admin || (m.tower && !r.owner)) return;
+    final own = m.network == r.id, others = r.joined.isNotEmpty;
+    if (!r.admin) return;
+    if (own && m.tower && !r.owner) return;
+    if (own || !m.tower && !m.out) {
       final what = await _choose(c, m.name, {
-        'remove': m.tower ? 'Take it off my network' : 'Remove from my network',
-        'ban': 'Ban: this device can\'t come back',
-        if (!m.tower) 'revoke': 'No more emergency voice',
-        if (!m.tower) 'restore-voice': 'Allow emergency voice again',
-      }, about: m.tower ? 'One of your own towers.' : 'Someone on your own network.');
+        if (own) 'remove': m.tower ? 'Take it off my network' : 'Remove from my network',
+        'ban': m.tower ? 'Ban: this device can\'t come back' : 'Ban from our own towers, now',
+        if (!m.tower && others) 'everywhere': 'Ban from the whole network, by a vote',
+        if (own && !m.tower) 'revoke': 'No more emergency voice',
+        if (own && !m.tower) 'restore-voice': 'Allow emergency voice again',
+      }, about: m.tower ? 'One of your own towers.' : own ? 'Someone on your own network.${others ? ' A ban from our own towers needs no vote. A ban from the towers of all joined networks does.' : ''}' : 'On ${r.nameOf(m.network)}. A ban from our own towers needs no vote. A ban from the towers of all joined networks does.');
       if (what == null || !c.mounted) return;
+      if (what == 'everywhere') return _vote(c, 'ban', m);
       final why = await _reason(c, 'Why?');
       if (why != null && c.mounted) await _order(c, '${what == 'ban' ? 'Ban' : what == 'remove' ? 'Remove' : 'Change'} ${m.name}', 'network $what ${m.id} $why');
       return;
     }
-    if (!r.owner) return;
     final what = await _choose(c, m.name, {
-      if (m.out) 'back': 'Start a vote to let it back in' else if (m.tower) 'tower': 'Start a vote to remove this tower' else 'ban': 'Start a vote to ban them from every tower',
-    }, about: 'On ${r.nameOf(m.network)}. ${m.tower ? 'Only the owners together can remove it. Its own owner is told, but has no vote.' : 'Only their own network can remove them. All owners together can ban them everywhere.'}');
-    if (what == null || !c.mounted) return;
-    final why = await _reason(c, 'Why? Every owner sees it');
-    if (why != null && c.mounted) await _order(c, 'Start a vote about ${m.name}', 'net vote $what ${m.id} $why');
+      if (m.out) 'back': 'Start a vote to let ${m.tower ? 'it' : 'them'} back in' else 'tower': 'Start a vote to remove this tower',
+    }, about: 'On ${r.nameOf(m.network)}. ${m.tower ? 'Only the admins together can remove it. Its own owner is told, but has no vote.' : 'All admins together decide.'}');
+    if (what != null && c.mounted) await _vote(c, what, m);
   }
+
+  Future<void> _vote(BuildContext c, String what, NetMember m) => _voteAbout(c, what, m.id, m.name);
 
   Future<void> _backIn(BuildContext c) async {
     final out = {for (final l in await _link.ask('network banned')) if (l.trim().split('|') case ['banned', final id, final name]) id: name};
@@ -530,23 +556,28 @@ class NetworkScreen extends StatelessWidget {
   Widget build(BuildContext context) => _NetPage(_nets.now?.nameOf(id) ?? 'Network', (c, r) {
     final l = Look.of(c), own = id == r.id, direct = r.joined.any((n) => n.$1 == id && n.$3);
     final towers = r.members.where((m) => m.network == id && m.tower).toList(), people = r.members.where((m) => m.network == id && !m.tower).toList();
-    final may = own ? r.owner || r.level == 5 : r.owner;
+    bool may(NetMember m) => own && m.tower ? r.owner : r.admin;
     Widget row(NetMember m) => PanelRow(
       leading: Icon(m.tower ? Icons.cell_tower : Icons.person_outline, color: m.out ? l.red : l.ink),
       title: m.name,
       about: m.out ? 'Voted out' : m.code.isEmpty ? '' : 'Code ${m.code}',
-      trailing: may ? Icon(Icons.more_vert, color: l.soft) : null,
-      onTap: may ? () => unawaited(_tap(c, r, m)) : null,
+      trailing: may(m) ? Icon(Icons.more_vert, color: l.soft) : null,
+      onTap: may(m) ? () => unawaited(_tap(c, r, m)) : null,
     );
     return [
       _head(c, 'Towers'),
       towers.isEmpty ? _words(c, 'None heard yet.') : Panel(children: [for (final m in towers) row(m)]),
       _head(c, 'People'),
       people.isEmpty ? _words(c, 'Nobody heard yet.') : Panel(children: [for (final m in people) row(m)]),
-      if (own && r.owner) Padding(padding: const EdgeInsets.fromLTRB(16, 20, 16, 0), child: OutlinedButton(onPressed: () => unawaited(_backIn(c)), child: const Text('Let someone back in'))),
+      if (r.owner) Padding(padding: const EdgeInsets.fromLTRB(16, 20, 16, 0), child: OutlinedButton(onPressed: () => unawaited(_backIn(c)), child: const Text('Let someone back in'))),
       if (!own && direct && r.owner) Padding(padding: const EdgeInsets.fromLTRB(16, 20, 16, 0), child: OutlinedButton(onPressed: () => unawaited(_end(c, r.nameOf(id))), child: const Text('End our link'))),
     ];
   });
+}
+
+Future<void> _voteAbout(BuildContext c, String what, String id, String name) async {
+  final why = await _reason(c, 'Why? Every admin sees it');
+  if (why != null && c.mounted) await _order(c, 'Start a vote about $name', 'net vote $what $id $why');
 }
 
 /// One vote: what it is about, how it stands, and your own answer.
@@ -564,7 +595,7 @@ class VoteScreen extends StatelessWidget {
       if (v.reason.isNotEmpty) _words(c, 'Why: ${v.reason}'),
       _words(c, 'Started by ${v.by}'),
       Panel(children: [
-        PanelRow(title: '${v.yes} yes, ${v.no} no', about: 'Of ${v.voters} ${v.voters == 1 ? 'owner who may' : 'owners who may'} vote'),
+        PanelRow(title: '${v.yes} yes, ${v.no} no', about: 'Of ${v.voters} ${v.voters == 1 ? 'admin who may' : 'admins who may'} vote'),
         PanelRow(title: v.open ? timeLeft(v.ends, DateTime.now()) : voteWords(v), about: v.open ? 'At least ${v.needed} must vote, or nothing changes' : ''),
       ]),
       if (v.open && v.mine == 'can')
@@ -576,8 +607,10 @@ class VoteScreen extends StatelessWidget {
             Expanded(child: OutlinedButton(onPressed: () => unawaited(vote('no')), child: const Text('No'))),
           ]),
         ),
+      if (v.state == 1 && (v.matter == 1 || v.matter == 2) && r.admin)
+        Padding(padding: const EdgeInsets.fromLTRB(16, 20, 16, 0), child: OutlinedButton(onPressed: () => unawaited(_voteAbout(c, 'back', v.subject, 'letting back in')), child: const Text('Start a vote to undo it'))),
       if (v.mine == 'yes' || v.mine == 'no') _words(c, 'You voted ${v.mine}.'),
-      if (v.open && v.mine == 'none') _words(c, r.owner ? 'It is about your own network, so you are told, but have no vote.' : 'Only the owners of the networks vote.'),
+      if (v.open && v.mine == 'none') _words(c, r.admin ? 'You have no vote on this one. It is about you or your own tower, or you became an admin after it started.' : 'Only admins vote.'),
     ];
   });
 }

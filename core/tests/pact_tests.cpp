@@ -110,19 +110,20 @@ static void through_others() {
   // Networks that nobody here is joined to don't get in.
   Owners x(2);
   CHECK(!q.take(x.join(0, 1, today), today));
-  // 16 at most.
-  Owners many(18);
-  CHECK(many.all(0, today).networks().size() == 16);
+  // 32 at most.
+  Owners many(34);
+  CHECK(many.all(0, today).networks().size() == 32);
 }
 
 static void counting() {
-  const auto run = [](size_t members, bool outsider, uint8_t percent, uint8_t least, int yes, int no, Time at) {
+  Role subject = Role::tower;
+  const auto run = [&](size_t members, bool outsider, uint8_t percent, uint8_t least, int yes, int no, Time at) {
     Proposal p;
     p.at = today;
     p.rules = {5, percent, least};
     Id out{};
-    for (size_t i = 0; i < members; i++) { Id m{}; m[0] = uint8_t(i + 1); p.members.push_back(m); out = m; }
-    if (outsider) { Credential c; c.pass.network = out; p.subject = c; }
+    for (size_t i = 0; i < members; i++) { Id m{}; m[0] = uint8_t(i + 1); p.members.push_back({short_of(m), {}}); out = m; }
+    if (outsider) { Credential c; c.pass.network = out; c.pass.role = subject; p.subject = c; }
     std::vector<Vote> v;
     for (int i = 0; i < yes + no; i++) { Vote x; x.yes = i < yes; x.at = today + Time(i); x.sig[0] = uint8_t(i); v.push_back(x); }
     Time closed = 0;
@@ -135,6 +136,11 @@ static void counting() {
   CHECK(run(10, false, 80, 50, 0, 7, soon) == V::counting && run(10, false, 80, 50, 0, 8, soon) == V::failed);
   // The tower's own owner has no vote: 8 of 9 is over 80%, 7 of 9 is not.
   CHECK(run(10, true, 80, 50, 8, 0, soon) == V::passed && run(10, true, 80, 50, 7, 0, soon) == V::counting);
+  // About a person, all ten have one.
+  subject = Role::client;
+  CHECK(run(10, true, 80, 50, 7, 0, soon) == V::counting && run(10, true, 80, 50, 8, 0, soon) == V::passed);
+  CHECK(run(2, true, 80, 50, 1, 0, soon) == V::counting && run(2, true, 80, 50, 2, 0, soon) == V::passed);
+  subject = Role::tower;
   // After 5 days, 80% of the answers, if half of all owners voted.
   CHECK(run(10, false, 80, 50, 4, 1, end - 1) == V::counting && run(10, false, 80, 50, 4, 1, end) == V::passed);
   CHECK(run(10, false, 80, 50, 3, 2, end) == V::failed && run(10, false, 80, 50, 4, 0, end) == V::failed);
@@ -208,15 +214,15 @@ static void votes_and_cheats() {
   const auto with = [&](std::function<void(Proposal&)> change) {
     Proposal p = *Pact::proposal_of(cheat.propose(o.k[0], about(Matter::remove_tower, tower), t));
     change(p);
-    p.sig = sign(o.k[0], "HopCell proposal v1", p.body());
+    p.sig = sign(o.k[0], "HopCell proposal v2", p.body());
     return p.encode();
   };
   Pact copy = honest;
   CHECK(copy.take(with([](Proposal&) {}), t));
   // Leaving out those who would say no.
-  for (size_t gone = 1; gone < 5; gone++) CHECK(!honest.take(with([&](Proposal& p) { p.members.erase(std::find(p.members.begin(), p.members.end(), o.id(gone))); }), t));
+  for (size_t gone = 1; gone < 5; gone++) CHECK(!honest.take(with([&](Proposal& p) { p.members.erase(std::find_if(p.members.begin(), p.members.end(), [&](const auto& m) { return m.network == short_of(o.id(gone)); })); }), t));
   // Adding made-up networks that would say yes.
-  CHECK(!honest.take(with([&](Proposal& p) { Owners fake(6); for (size_t i = 0; i < 6; i++) p.members.push_back(fake.id(i)); std::sort(p.members.begin(), p.members.end()); }), t));
+  CHECK(!honest.take(with([&](Proposal& p) { Owners fake(6); for (size_t i = 0; i < 6; i++) p.members.push_back({short_of(fake.id(i)), {}}); std::sort(p.members.begin(), p.members.end(), [](const auto& x, const auto& y) { return x.network < y.network; }); }), t));
   // Easier rules than those in force, a shorter time, nonsense.
   CHECK(!honest.take(with([](Proposal& p) { p.rules.percent = 51; }), t));
   CHECK(!honest.take(with([](Proposal& p) { p.rules.days = 1; }), t));
@@ -232,7 +238,7 @@ static void votes_and_cheats() {
   CHECK(cheat.propose(o.k[0], about(Matter::remove_tower, o.card(3, Role::client, "Bob", today)), t).empty());
   // Signed by somebody who isn't an owner.
   Proposal p = *Pact::proposal_of(cheat.propose(o.k[0], about(Matter::remove_tower, tower), t));
-  p.sig = sign(o.k[1], "HopCell proposal v1", p.body());
+  p.sig = sign(o.k[1], "HopCell proposal v2", p.body());
   CHECK(!honest.take(p.encode(), t));
   // Three open votes for each owner.
   int kept = 0;
@@ -258,6 +264,180 @@ static void votes_and_cheats() {
     if (i % 3 == 0) b.resize(r[1] * 2u % b.size());
     if (honest.take(b, t)) { CHECK(false); break; }
   }
+}
+
+// The admins of a network, as its owner's radio lists them.
+struct Crew {
+  std::vector<SigningKey> k;
+  std::vector<Admins::Entry> all;
+  Crew(size_t n, Time since) { for (size_t i = 0; i < n; i++) { k.push_back(SigningKey::generate()); all.push_back({seat_of(k[i].pub), since, 0}); } }
+};
+
+static void every_admin_votes() {
+  Owners o(3);
+  std::vector<Pact> seen;
+  for (size_t i = 0; i < 3; i++) seen.push_back(o.all(i, today));
+  const auto everyone = [&](const Bytes& b, Time t) { int n = 0; for (auto& p : seen) n += p.take(b, t); return n; };
+  // Network 0 has 4 more admins, network 1 has 2, and network 2 has only its owner: 9 votes.
+  Crew a(4, today), b(2, today);
+  Bytes list = seen[0].list_admins(o.k[0], a.all, today);
+  CHECK(everyone(list, today) == 3 && everyone(seen[1].list_admins(o.k[1], b.all, today), today) == 3);
+  CHECK(everyone(list, today + 9) == 0);
+  // Only a network's owner says who its admins are.
+  Admins forged = *Pact::admins_of(list);
+  forged.at++;
+  forged.sig = sign(o.k[1], "HopCell admins v1", forged.body());
+  CHECK(everyone(forged.encode(), today + 9) == 0);
+  Owners stranger(1);
+  Pact alone;
+  alone.start(stranger.k[0].pub, stranger.k[0].pub);
+  CHECK(everyone(alone.list_admins(stranger.k[0], a.all, today), today) == 0);
+  Crew many(17, today);
+  CHECK(seen[0].list_admins(o.k[0], many.all, today + 9).empty());
+  Time t = today + 2 * day;
+  // Any admin starts one, and each has one vote.
+  const Credential tower = o.card(2, Role::tower, "Hill", today);
+  const Bytes paper = seen[0].propose(a.k[1], about(Matter::remove_tower, tower), t);
+  const auto p = Pact::proposal_of(paper);
+  const Id id = p->id();
+  CHECK(everyone(paper, t) == 3 && p->everyone() == 9 && p->voters() == 8 && p->least() == 5);
+  CHECK(seen[2].vote(o.k[2], id, false, t).empty());      // the owner of the tower has no vote
+  CHECK(seen[0].vote(SigningKey::generate(), id, true, t).empty());
+  const std::vector<SigningKey> yes{a.k[0], a.k[1], a.k[2], a.k[3], o.k[0], b.k[0]};
+  for (const auto& k : yes) CHECK(everyone(seen[0].vote(k, id, true, t), t) == 3);
+  CHECK(seen[0].vote(a.k[0], id, true, t).empty());
+  for (auto& x : seen) CHECK(state(x, id) == Verdict::counting);
+  CHECK(everyone(seen[1].vote(b.k[1], id, true, t), t) == 3);
+  for (auto& x : seen) CHECK(state(x, id) == Verdict::passed);  // 7 of 8
+  // An admin of the tower's own network votes: it is only its owner who doesn't.
+  Crew c(1, t);
+  CHECK(everyone(seen[2].list_admins(o.k[2], c.all, t), t) == 3);
+  t += 2 * day;
+  const Bytes again = seen[1].propose(b.k[0], about(Matter::remove_tower, o.card(2, Role::tower, "Two", today)), t);
+  CHECK(everyone(again, t) == 3 && everyone(seen[2].vote(c.k[0], Pact::proposal_of(again)->id(), false, t), t) == 3);
+  // Whoever becomes an admin later has no say in it, and one who is removed later keeps their vote.
+  Crew d(1, t + 10);
+  auto now = a.all;
+  now[0].until = t + 10;
+  now.push_back(d.all[0]);
+  CHECK(everyone(seen[0].list_admins(o.k[0], now, t + 10), t + 10) == 3);
+  CHECK(seen[0].vote(d.k[0], Pact::proposal_of(again)->id(), true, t + 20).empty());
+  CHECK(everyone(seen[0].vote(a.k[0], Pact::proposal_of(again)->id(), true, t + 20), t + 20) == 3);
+  // The next vote has the new one and not the old one.
+  t += 2 * day;
+  const Bytes next = seen[0].propose(d.k[0], numbers(Matter::limits, 10, 10, 10), t);
+  CHECK(everyone(next, t) == 3 && Pact::proposal_of(next)->voters() == 10);
+  CHECK(seen[0].propose(a.k[0], numbers(Matter::limits, 10, 10, 10), t).empty() && seen[0].vote(a.k[0], Pact::proposal_of(next)->id(), true, t).empty());
+
+  // Leaving admins out, or making some up.
+  const auto with = [&](std::function<void(Proposal&)> change) {
+    Proposal q = *Pact::proposal_of(seen[0].propose(o.k[0], numbers(Matter::limits, 20, 10, 10), t));
+    change(q);
+    q.sig = sign(o.k[0], "HopCell proposal v2", q.body());
+    return q.encode();
+  };
+  const auto of = [&](Proposal& q, size_t n) -> std::vector<Seat>& { for (auto& m : q.members) if (m.network == short_of(o.id(n))) return m.admins; return q.members[0].admins; };
+  Pact honest = seen[1];
+  CHECK(!honest.take(with([&](Proposal& q) { of(q, 1).pop_back(); }), t));
+  CHECK(!honest.take(with([&](Proposal& q) { of(q, 0).push_back(seat_of(SigningKey::generate().pub)); std::sort(of(q, 0).begin(), of(q, 0).end()); }), t));
+  CHECK(!honest.take(with([&](Proposal& q) { of(q, 0).push_back(of(q, 0).back()); }), t));
+  CHECK(!honest.take(with([&](Proposal& q) { q.home = short_of(o.id(1)); }), t));
+  CHECK(honest.take(with([](Proposal&) {}), t));
+  // A vote that one network kept to itself until it was over.
+  const Bytes secret = seen[0].propose(o.k[0], numbers(Matter::limits, 5, 0, 1), t);
+  Pact plotter = seen[0];
+  plotter.take(secret, t);
+  std::vector<Bytes> votes;
+  for (const auto& k : {o.k[0], a.k[1], a.k[2], a.k[3], d.k[0]}) { votes.push_back(plotter.vote(k, Pact::proposal_of(secret)->id(), true, t)); plotter.take(votes.back(), t); }
+  Time x = t;
+  for (; x <= t + 5 * day + hour; x += 300) honest.tick(x);
+  CHECK(honest.take(secret, x));
+  for (const Bytes& v : votes) CHECK(honest.take(v, x));
+  for (const Time end = x + day; x <= end; x += 300) honest.tick(x);
+  CHECK(state(honest, Pact::proposal_of(secret)->id()) == Verdict::failed);
+  // All of it is still there after a restart.
+  Flash f;
+  Pact r;
+  r.start(o.k[1].pub, o.k[1].pub);
+  CHECK(honest.save(f) && r.load(f) && r.papers(false) == honest.papers(false) && r.networks() == honest.networks());
+}
+
+static Proposal joining(const PublicKey& other, uint8_t networks = 0) {
+  Proposal p;
+  p.matter = Matter::merge;
+  p.other = other;
+  p.name = "them";
+  p.a = networks;
+  return p;
+}
+
+// Two groups of three and four networks. Each decides by itself.
+static void merging() {
+  Owners g(3), h(4);
+  std::vector<Pact> one, two;
+  for (size_t i = 0; i < 3; i++) one.push_back(g.all(i, today));
+  for (size_t i = 0; i < 4; i++) two.push_back(h.all(i, today));
+  Time t = today + 9 * day;  // everyone arrived long ago
+  const auto put = [](std::vector<Pact>& all, const Bytes& b, Time at) { int n = 0; for (auto& p : all) n += p.take(b, at); return n; };
+  const auto agree = [&](std::vector<Pact>& all, const Owners& o, size_t yes, const Bytes& paper) {
+    const Id id = Pact::proposal_of(paper)->id();
+    put(all, paper, t);
+    for (size_t i = 0; i < o.k.size(); i++) put(all, all[0].vote(o.k[i], id, i < yes, t), t);
+    return state(all[0], id);
+  };
+  // Two owners alone can't join the groups any more.
+  Pact ask;
+  ask.start(h.k[0].pub, h.k[0].pub);
+  const Bytes q = ask.ask(g.k[0], "One", h.k[0].pub, t);
+  CHECK(ask.take(q, t));
+  const Bytes both = ask.accept(h.k[0], "Two", g.k[0].pub);
+  CHECK(put(one, both, t) == 0 && put(two, both, t) == 0);
+  // Only one group agrees: its side takes it, the other doesn't.
+  CHECK(agree(one, g, 3, one[0].propose(g.k[0], joining(h.k[0].pub, 4), t)) == Verdict::passed);
+  auto early = one;
+  CHECK(put(early, both, t) == 3 && put(two, both, t) == 0);
+  // The other group says no. Nothing joins there, whatever its owner signs.
+  auto refused = two;
+  CHECK(agree(refused, h, 0, refused[0].propose(h.k[0], joining(g.k[0].pub, 3), t)) == Verdict::failed);
+  CHECK(put(refused, both, t) == 0);
+  // It says yes, and all seven are one group, however the papers arrive.
+  t += hour;
+  CHECK(agree(two, h, 4, two[0].propose(h.k[0], joining(g.k[0].pub, 3), t)) == Verdict::passed);
+  CHECK(put(one, both, t) == 3 && put(two, both, t) == 4);
+  for (int again = 0; again < 8; again++)
+    for (auto* from : {&one, &two}) for (const auto& p : (*from)[0].papers(false)) { put(one, p.second, t); put(two, p.second, t); }
+  for (auto& p : one) CHECK(p.networks().size() == 7);
+  for (auto& p : two) CHECK(p.networks().size() == 7);
+  // A vote about one network doesn't let in another, and once a group has arrived it brings nobody else.
+  Owners x(1);
+  Pact y;
+  y.start(x.k[0].pub, x.k[0].pub);
+  t += 8 * day;
+  y.take(y.ask(h.k[0], "Two", x.k[0].pub, t), t);
+  const Bytes more = y.accept(x.k[0], "X", h.k[0].pub);
+  CHECK(put(one, more, t) == 0 && put(two, more, t) == 0);
+  // Nor with a date from when the group was small.
+  Pact z;
+  z.start(x.k[0].pub, x.k[0].pub);
+  z.take(z.ask(h.k[0], "Two", x.k[0].pub, today), today);
+  CHECK(put(one, z.accept(x.k[0], "X", h.k[0].pub), t) == 0);
+  // Any owner still ends their own link alone, and joining again needs a new vote.
+  const Bytes end = one[0].finish(g.k[0], h.k[0].pub, t);
+  CHECK(put(one, end, t) == 3 && put(two, end, t) == 4 && one[1].networks().size() == 3 && two[1].networks().size() == 4);
+  y = Pact();
+  y.start(h.k[0].pub, h.k[0].pub);
+  y.take(y.ask(g.k[0], "One", h.k[0].pub, t + 5), t + 5);
+  CHECK(put(one, y.accept(h.k[0], "Two", g.k[0].pub), t + 5) == 0 && one[0].merge(g.k[0].pub, h.k[0].pub) == nullptr);
+  // Two together don't vote on it. More than 32 can't join.
+  Pact small = Owners(2).all(0, today);
+  CHECK(!small.needs_vote());
+  CHECK(one[0].propose(g.k[0], joining(h.k[0].pub, 30), t).empty() && !one[0].propose(g.k[0], joining(h.k[0].pub, 29), t).empty());
+  // Whoever leaves takes only their own network out.
+  Pact q2 = one[1];
+  const auto papers = one[1].leave(g.k[1], t + 9);
+  CHECK(papers.size() == 2);
+  for (const Bytes& b : papers) q2.take(b, t + 9);
+  CHECK(!q2.joined());
 }
 
 // However the papers arrive, everyone ends up with the same result.
@@ -298,6 +478,11 @@ struct Net {
   std::map<std::string, Box> all;
   Time time() const { return today + air.seconds; }
 
+  // Quiet days, in leaps of 50 minutes.
+  void days(int n) {
+    for (int h = 0; h < n * 24; h++) { air.seconds += 3000; air.run(25); }
+    air.run(200);
+  }
   Node& node(const std::string& n) { Box& b = all[n]; return b.tower ? static_cast<Node&>(*b.tower) : *b.radio; }
   // The last line that starts like this, after giving a command.
   std::string say(const std::string& n, const std::string& line, const std::string& start = "") {
@@ -456,8 +641,8 @@ static void four_networks_vote() {
   n.tower("Dan", "Dantwo");
   n.person("Dan", "Eve");
   n.join("Ana", "Bob");
-  n.join("Bob", "Cat");
   n.join("Cat", "Dan");
+  n.join("Bob", "Cat");  // two pairs: still no vote
   n.all["Dantwo"].tower->link_to("Dantower");
   n.air.run(2 * hour);
   for (const auto& x : names) CHECK(n.shows(x, "|1|4|5|"));
@@ -475,7 +660,7 @@ static void four_networks_vote() {
   CHECK(n.all["Dan"].says.has("news|Vote started by Ananet: Remove the tower Dantwo. blocks messages") && n.all["Dantwo"].news.size() == 1);
   std::string vote = n.say("Dan", "net", "net|vote|").substr(9, 32);
   CHECK(n.say("Dan", "net no " + vote, "Not counted") != "");
-  CHECK(n.say("Eve", "net yes " + vote, "Only the network's owner") != "");
+  CHECK(n.say("Eve", "net yes " + vote, "Only an admin") != "");
   n.node("Bob").command("net yes " + vote);
   n.air.run(20);
   CHECK(n.all["Dantower"].tower->pact().cases().begin()->second.votes.size() == 2);
@@ -504,6 +689,9 @@ static void four_networks_vote() {
   vote = open();
   n.node("Ana").command("net yes " + vote);
   n.node("Cat").command("net yes " + vote);
+  n.air.run(20);
+  CHECK(n.all["Eve"].radio->connected());                  // 3 of 4: Dan, who let Eve in, has a vote too
+  n.node("Dan").command("net yes " + vote);
   n.air.run(60);
   CHECK(!n.all["Eve"].radio->connected());
   n.all["Eve"].flash.data.clear();
@@ -535,6 +723,199 @@ static void four_networks_vote() {
   CHECK(n.all["Anatower"].tower->voted_channel() == 0);     // an hour's notice
   n.air.run(hour);
   CHECK(n.all["Anatower"].tower->voted_channel() == 37 && n.all["Bobtower"].tower->voted_channel() == 0);
+}
+
+// Three networks with more admins, one that wants to join, and a tower that its owner takes out.
+static void groups_join() {
+  Net n;
+  for (const char* x : {"Ana", "Bob", "Cat", "Dan"}) n.owner(x);
+  const auto admin = [&](const std::string& of, const std::string& who) {
+    n.boot(who, false);
+    n.node(who).command("name " + who);
+    n.node(who).command("owner " + n.id_of_owner(of));
+    n.air.home[who] = of + "tower";
+    n.air.run(8);
+    CHECK(n.say(of, "network allow " + request_code(n.node(who).key()) + " 5", "Allowed in") != "");
+    n.air.run(80);
+    CHECK(n.all[who].radio->connected() && n.all[who].radio->level() == Level::admin);
+  };
+  admin("Ana", "Amy");
+  admin("Bob", "Ben");
+  n.join("Ana", "Bob");
+  n.join("Bob", "Cat");
+  n.days(2);
+  CHECK(n.shows("Amy", "|0|3|5|") && n.all["Cat"].radio->pact().needs_vote());
+  // Amy starts a vote. Five may vote: three owners and two admins.
+  CHECK(n.say("Amy", "net vote limits 10 20 6", "The vote has started") != "");
+  n.air.run(20);
+  const auto open = [&](const std::string& who) { for (const auto& c : n.all[who].radio->pact().cases()) if (c.second.outcome == Verdict::counting) return to_hex(c.first.data(), 16); return std::string(); };
+  std::string vote = open("Ben");
+  CHECK(n.shows("Ben", "|1|0|5|3|0|can|") && n.shows("Amy", "|1|0|5|3|0|yes|") && n.shows("Ana", "|1|0|5|3|0|can|"));
+  for (const char* x : {"Ben", "Ana"}) CHECK(n.say(x, "net yes " + vote, "Voted yes") != "");
+  CHECK(n.say("Ben", "net yes " + vote, "Not counted") != "");
+  n.air.run(20);
+  CHECK(n.all["Cat"].radio->pact().limits().voice_seconds == 30);
+  n.node("Cat").command("net yes " + vote);
+  n.air.run(20);
+  for (const char* x : {"Ana", "Bob", "Cat", "Amy", "Ben"}) CHECK(n.all[x].radio->pact().limits().voice_seconds == 10);
+
+  // Dan is on their own and asks Cat. The three decide together.
+  n.days(9);
+  n.meet("Dantower", "Cattower");
+  CHECK(n.shows("Dan", "3 networks, 3 towers and 5 people"));
+  CHECK(n.say("Dan", "net ask " + n.network("Cat"), "Asked") != "");
+  n.air.run(3);
+  n.meet("Dantower", "Cattower");
+  n.air.run(40);
+  vote = open("Amy");
+  CHECK(vote != "" && n.shows("Amy", "Join with Dannet (1 network, 1 tower and 1 person)"));
+  CHECK(n.say("Cat", "net accept " + n.network("Dan"), "The admins are voting") != "" && !n.all["Cattower"].tower->pact().knows(network_id(*n.all["Dan"].radio->owner())));
+  for (const char* x : {"Ana", "Bob", "Cat", "Amy"}) CHECK(n.say(x, "net yes " + vote, "Voted yes") != "");
+  n.air.run(60);
+  CHECK(n.all["Anatower"].tower->pact().networks().size() == 4);
+  n.meet("Dantower", "Cattower");
+  n.all["Dantower"].tower->link_to("Cattower");
+  n.air.run(120);
+  for (const char* x : {"Ana", "Dan", "Ben", "Cat"}) CHECK(n.all[x].radio->pact().networks().size() == 4);
+  n.all["Amy"].says.all.clear();
+  n.node("Dan").command("text Amy: hello all");
+  n.air.run(20);
+  CHECK(n.all["Amy"].says.has("Dan: hello all"));
+
+  // The two bans. On Dan's own towers, at once. On every tower, by a vote that Dan can start about Dan's own people.
+  n.person("Dan", "Eve");
+  n.air.run(60);
+  CHECK(n.say("Ben", "network ban " + n.box("Eve") + " rude", "Banned") != "");
+  n.air.run(50);
+  CHECK(n.all["Eve"].radio->connected() && !n.all["Anatower"].tower->pact().barred(n.node("Eve").key()));
+  n.air.nodes.erase("Dantower");
+  n.air.home["Eve"] = "Bobtower";
+  n.air.run(100);
+  CHECK(!n.all["Eve"].radio->connected());                 // not on Bob's towers, though Dan let Eve in
+  n.air.home["Eve"] = "Anatower";
+  n.air.run(100);
+  CHECK(n.all["Eve"].radio->tower_name() == "Anatower" && n.all["Eve"].radio->connected());  // Ana's still do
+  n.air.nodes["Dantower"] = &n.node("Dantower");
+  n.air.home["Eve"] = "Dantower";
+  n.air.nodes.erase("Anatower");
+  n.air.run(100);
+  n.air.nodes["Anatower"] = &n.node("Anatower");
+  n.all["Dantower"].tower->link_to("Cattower");
+  for (const char* x : {"Bobtower", "Cattower"}) n.all["Anatower"].tower->link_to(x);
+  n.air.run(100);
+  CHECK(n.all["Eve"].radio->connected());
+  CHECK(n.say("Dan", "net vote ban " + n.box("Eve") + " spam", "The vote has started") != "");
+  n.air.run(20);
+  vote = open("Ben");
+  for (const char* x : {"Ana", "Bob", "Cat", "Amy", "Ben"}) n.say(x, "net yes " + vote);
+  n.air.run(60);
+  CHECK(!n.all["Eve"].radio->connected());
+  for (const char* x : {"Anatower", "Bobtower", "Cattower", "Dantower"}) CHECK(n.all[x].tower->pact().barred(n.node("Eve").key()));
+
+  // Bob's admin loses that: no vote any more. A new ordinary key doesn't bring it back.
+  CHECK(n.say("Bob", "network remove " + n.box("Ben") + " moved away", "Removed") != "");
+  n.air.run(60);
+  const Admins* list = n.all["Dan"].radio->pact().admins(*n.all["Bob"].radio->owner());
+  CHECK(list && std::none_of(list->all.begin(), list->all.end(), [](const auto& e) { return !e.until; }));
+
+  // Dan takes the tower out, without a vote. Dan's own radio still uses it.
+  CHECK(n.say("Dantower", "alone on", "This tower is out") != "");
+  n.air.run(100);
+  CHECK(n.all["Dan"].radio->connected() && n.all["Dantower"].tower->connected() == 1);
+  CHECK(!n.all["Dantower"].tower->should_link(network_id(*n.all["Cat"].radio->owner())) && !n.all["Dantower"].tower->may_visit());
+  n.air.home["Cat"] = "Dantower";
+  n.all["Cat"].radio->command("join");
+  n.air.nodes.erase("Cattower");
+  n.air.run(60);
+  CHECK(!n.all["Cat"].radio->connected());
+  n.air.nodes["Cattower"] = &n.node("Cattower");
+  n.air.home["Cat"] = "Cattower";
+  n.boot("Dantower", true);
+  CHECK(n.say("Dantower", "alone", "This tower is out") != "");  // also after a restart
+  CHECK(n.say("Dantower", "alone off", "This tower is in") != "" && n.all["Dantower"].tower->should_link(network_id(*n.all["Cat"].radio->owner())));
+  n.all["Dantower"].tower->link_to("Cattower");
+  n.air.run(120);
+  // Dan's whole network leaves, without a vote. Only an owner can do that.
+  CHECK(n.say("Amy", "net leave", "Only the network's owner") != "");
+  CHECK(n.say("Dan", "net leave", "Your network is on its own again") != "" && n.say("Dan", "net leave", "Your network isn't joined") != "");
+  n.air.run(60);
+  CHECK(n.all["Anatower"].tower->pact().networks().size() == 3 && !n.all["Dantower"].tower->pact().joined());
+
+  // The other way round: the three ask Dan. Their admins vote first, and Dan hears of it only after that.
+  CHECK(n.say("Cat", "net ask " + n.network("Dan"), "The vote has started") != "");
+  n.air.run(20);
+  vote = open("Amy");
+  CHECK(!n.shows("Dan", "net|ask|"));
+  for (const char* x : {"Ana", "Bob", "Amy"}) CHECK(n.say(x, "net yes " + vote, "Voted yes") != "");
+  n.air.run(60);
+  n.meet("Cattower", "Dantower");
+  n.air.run(5);
+  CHECK(n.shows("Dan", "net|ask|" + n.network("Cat") + "|Catnet|in|"));
+  // Dan refuses. Later Dan asks, and they say no: Dan is told, without any owner doing something.
+  CHECK(n.say("Dan", "net refuse " + n.network("Cat"), "Refused") != "");
+  n.air.run(5);
+  n.meet("Dantower", "Cattower");
+  n.air.run(60);
+  CHECK(n.say("Dan", "net ask " + n.network("Cat"), "Asked") != "");
+  n.air.run(5);
+  n.meet("Dantower", "Cattower");
+  n.air.run(60);
+  vote = open("Amy");
+  CHECK(vote != "");
+  for (const char* x : {"Ana", "Bob", "Cat", "Amy"}) CHECK(n.say(x, "net no " + vote, "Voted no") != "");
+  n.air.run(60);
+  n.all["Dan"].says.all.clear();
+  n.meet("Dantower", "Cattower");
+  n.air.run(5);
+  CHECK(n.all["Dan"].says.has("refused, or ended the link") && !n.shows("Dan", "net|ask|") && !n.all["Dantower"].tower->pact().joined());
+}
+
+// What firmware 7 saved: a decision by the owners of two networks still counts.
+static void from_firmware_7() {
+  Owners o(2);
+  const Credential bob = o.card(1, Role::client, "Bob", today);
+  const Time t = today + 2 * hour;
+  Writer body;
+  body.u8(uint8_t(Matter::ban_person));
+  body.arr(o.k[0].pub);
+  body.u32(t);
+  for (uint8_t v : {0, 0, 0, 5, 80, 50}) body.u8(v);
+  body.text("spam");
+  body.blob(bob.encode());
+  body.u8(2);
+  for (const Id& m : {std::min(o.id(0), o.id(1)), std::max(o.id(0), o.id(1))}) body.arr(m);
+  Writer paper;
+  paper.u8(4);
+  paper.raw(body.out);
+  paper.arr(sign(o.k[0], "HopCell proposal v1", body.out));
+  const auto h = hash("HopCell proposal id", body.out);
+  Vote v{o.k[0].pub, {}, true, t, {}, {}};
+  std::copy(h.begin(), h.begin() + 16, v.proposal.begin());
+  v.sig = sign(o.k[0], "HopCell vote v1", v.body());
+  Writer w;
+  w.u8(1);
+  w.u16(1);
+  w.blob(o.join(0, 1, today));
+  w.u16(1);
+  w.blob(paper.out);
+  w.u32(t);
+  w.u32(t);
+  w.u8(1);
+  w.u8(1);
+  w.blob(v.encode());
+  w.u8(0);
+  Flash f;
+  f.put("pact", w.out);
+  Pact p;
+  p.start(o.k[0].pub, o.k[0].pub);
+  CHECK(p.load(f) && p.joined() && p.barred(bob.pass.key) && p.cases().begin()->first == v.proposal && p.cases().begin()->second.votes.size() == 1);
+  // Saved again by this firmware, and never taken from anybody else.
+  CHECK(p.take(p.list_admins(o.k[0], {}, t), t) && p.save(f));
+  Pact q;
+  q.start(o.k[0].pub, o.k[0].pub);
+  CHECK(q.load(f) && q.barred(bob.pass.key) && q.papers(false) == p.papers(false));
+  Pact fresh = o.all(0, today);
+  CHECK(!fresh.take(paper.out, t) && !fresh.barred(bob.pass.key));
 }
 
 static void owner_key() {
@@ -592,7 +973,7 @@ static void letting_people_in() {
   CHECK(n.say("Ana", "network allow " + bob + " 5", "Allowed in") != "" && n.say("Ana", "network decline " + cat, "Declined") != "");
   n.air.run(70);
   CHECK(n.all["Bob"].radio->connected() && n.all["Bob"].radio->level() == Level::admin && !n.all["Cat"].radio->connected());
-  // Bob is an admin now, but doesn't own the network: no votes, no joining, no new admins.
+  // Bob is an admin now, but doesn't own the network: no joining on Bob's own, no new admins.
   n.air.run(60);
   CHECK(n.shows("Bob", "net|wait|" + cat));
   CHECK(n.say("Bob", "network allow " + cat + " 5", "Not allowed in") != "");
@@ -601,6 +982,12 @@ static void letting_people_in() {
   n.air.run(70);
   CHECK(n.all["Cat"].radio->connected() && n.all["Cat"].radio->level() == Level::user);
   CHECK(n.say("Cat", "network allow " + bob, "Only an admin") != "" && !n.shows("Cat", "net|wait|"));
+  // Without any vote, Bob removes and bans people on these towers. Cat comes back only with a new key.
+  CHECK(n.say("Cat", "network remove " + n.box("Bob") + " no", "Only an admin") != "");
+  CHECK(n.say("Bob", "network ban " + n.box("Cat") + " rude", "Banned") != "");
+  n.air.run(50);
+  CHECK(!n.all["Cat"].radio->connected() && n.all["Cat"].radio->registration() == Registration::banned);
+  CHECK(n.say("Ana", "network unban " + n.box("Cat"), "") != "");
 }
 
 // Which towers to visit and join, as the firmware asks once a second.
@@ -738,7 +1125,7 @@ int main(int argc, char** argv) {
   if (!crypto_init()) return 1;
   const std::pair<const char*, void (*)()> tests[] = {
       {"both owners must agree", both_must_agree}, {"joined through others", through_others}, {"counting votes", counting}, {"voting", voting},
-      {"votes and cheats", votes_and_cheats}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
+      {"votes and cheats", votes_and_cheats}, {"every admin votes", every_admin_votes}, {"merging", merging}, {"groups join", groups_join}, {"from firmware 7", from_firmware_7}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
       {"the owner's key", owner_key}, {"strangers", strangers}, {"letting people in", letting_people_in}, {"scouting", scouting}, {"junk", junk}};
   for (const auto& t : tests) {
     if (argc > 1 && std::string(t.first).find(argv[1]) == std::string::npos) continue;

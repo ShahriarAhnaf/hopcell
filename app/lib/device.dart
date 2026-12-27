@@ -101,6 +101,17 @@ class DeviceScreen extends StatelessWidget {
                           final v = await askText(context, 'kHz, bandwidth in Hz, spreading, coding, dBm', start: n);
                           if (v != null && v.isNotEmpty && context.mounted) await _run(context, 'lora ${v.replaceAll(',', ' ')}');
                         }),
+                        row('Joined networks', 'Take this tower out, or put it back in. No vote', () async {
+                          final v = await showModalBottomSheet<String>(context: context, showDragHandle: true, builder: (c) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                            ListTile(title: const Text('In'), subtitle: const Text('It works together with the towers of joined networks'), onTap: () => Navigator.pop(c, 'off')),
+                            ListTile(title: const Text('Out'), subtitle: const Text('It serves only your own network'), onTap: () => Navigator.pop(c, 'on')),
+                          ])));
+                          if (v == null || !context.mounted) return;
+                          final you = await itIsYou(v == 'on' ? 'Take the tower out' : 'Put the tower back in');
+                          if (!context.mounted) return;
+                          if (you == null) return say(context, 'Set a screen lock on this phone first.');
+                          if (you) await _run(context, 'alone $v');
+                        }),
                         row('Battery level', 'If nothing measures it. A low battery switches HaLow off', () => _type(context, 'Battery level (%)', '0 to 100', (v) => _between(v, 0, 100), (v) => 'battery $v')),
                       ] else ...[
                         row('Talk button sends to', 'The button on the radio itself', () => _pick(context, 'Talk button sends to', {

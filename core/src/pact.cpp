@@ -7,9 +7,10 @@ namespace {
 constexpr const char* ask_mark = "HopCell join ask v1";
 constexpr const char* join_mark = "HopCell join yes v1";
 constexpr const char* end_mark = "HopCell join end v1";
-constexpr const char* proposal_mark = "HopCell proposal v1";
+constexpr const char* proposal_mark = "HopCell proposal v2";
+constexpr const char* admins_mark = "HopCell admins v1";
 constexpr const char* vote_mark = "HopCell vote v1";
-constexpr uint8_t saved_version = 1;
+constexpr uint8_t saved_version = 2;
 
 bool in_future(Time t, Time now) { return uint64_t(t) > uint64_t(now) + Pact::slack; }
 
@@ -28,11 +29,15 @@ std::optional<Agreement> read_agreement(Reader& r, bool whole) {
 std::optional<Proposal> read_proposal(const Bytes& b) {
   Reader r(b);
   Proposal p;
-  if (Paper(r.u8()) != Paper::proposal) return std::nullopt;
+  const auto kind = Paper(r.u8());
+  if (kind != Paper::proposal && kind != Paper::proposal_7) return std::nullopt;
+  const bool seven = kind == Paper::proposal_7;
+  if (seven) p.of_7 = b;
   const uint8_t m = r.u8();
-  if (m < 1 || m > uint8_t(Matter::rules)) return std::nullopt;
+  if (m < 1 || m > uint8_t(seven ? Matter::rules : Matter::merge)) return std::nullopt;
   p.matter = Matter(m);
   p.by = r.arr<32>();
+  p.home = seven ? short_of(network_id(p.by)) : r.arr<8>();
   p.at = r.u32();
   p.a = r.u8();
   p.b = r.u8();
@@ -43,7 +48,16 @@ std::optional<Proposal> read_proposal(const Bytes& b) {
   if (!s.empty()) { p.subject = Credential::decode(s); if (!p.subject) return std::nullopt; }
   const size_t n = r.u8();
   if (n > Proposal::max_members) return std::nullopt;
-  for (size_t i = 0; i < n; i++) p.members.push_back(r.arr<16>());
+  if (p.matter == Matter::merge) { p.other = r.arr<32>(); p.name = r.text(Proposal::max_name); }
+  for (size_t i = 0; i < n && r.ok(); i++) {
+    Proposal::Member x;
+    if (seven) x.network = short_of(r.arr<16>());
+    else {
+      x.network = r.arr<8>();
+      for (int k = r.u8(); k > 0 && r.ok(); k--) x.admins.push_back(r.arr<4>());
+    }
+    p.members.push_back(x);
+  }
   p.sig = r.arr<64>();
   if (!r.done()) return std::nullopt;
   return p;
@@ -52,11 +66,15 @@ bool about_someone(Matter m) { return m == Matter::remove_tower || m == Matter::
 
 // What has to be right about a proposal, whoever sends it.
 bool sensible(const Proposal& p) {
-  if (!p.rules.good() || p.members.size() < 2 || !std::is_sorted(p.members.begin(), p.members.end())) return false;
-  if (std::adjacent_find(p.members.begin(), p.members.end()) != p.members.end()) return false;
-  const Id by = network_id(p.by);
+  if (!p.rules.good() || p.members.size() < 2) return false;
+  for (size_t i = 0; i < p.members.size(); i++) {
+    if (i && !(p.members[i - 1].network < p.members[i].network)) return false;
+    const auto& a = p.members[i].admins;
+    if (a.size() > Admins::max_active) return false;
+    for (size_t k = 1; k < a.size(); k++) if (!(a[k - 1] < a[k])) return false;
+  }
   if (about_someone(p.matter) != p.subject.has_value()) return false;
-  if (!p.may_vote(by) || p.voters() < 1) return false;  // starting a vote counts as a yes
+  if (!p.member(p.home) || p.voters() < 1) return false;
   switch (p.matter) {
     case Matter::remove_tower: return p.subject->pass.role == Role::tower;
     case Matter::ban_person: return p.subject->pass.role == Role::client;
@@ -64,12 +82,41 @@ bool sensible(const Proposal& p) {
     case Matter::channel: return canada::allowed_channel(p.a);
     case Matter::limits: return p.a >= 5 && p.a <= 30 && p.b <= 100 && p.c >= 1 && p.c <= 24;
     case Matter::rules: return Rules{p.a, p.b, p.c}.good();
+    case Matter::merge: return p.members.size() >= Pact::big && !p.name.empty() && !p.member(short_of(network_id(p.other)));
   }
   return false;
 }
 }  // namespace
 
+Short short_of(const Id& network) {
+  Short s;
+  std::copy(network.begin(), network.begin() + long(s.size()), s.begin());
+  return s;
+}
+Seat seat_of(const PublicKey& admin) {
+  const Id id = permanent_id(admin);
+  Seat s;
+  std::copy(id.begin(), id.begin() + long(s.size()), s.begin());
+  return s;
+}
+
 // --- The papers ---
+
+Bytes Admins::body() const {
+  Writer w;
+  w.arr(owner);
+  w.u32(at);
+  w.u8(uint8_t(all.size()));
+  for (const Entry& e : all) { w.arr(e.seat); w.u32(e.since); w.u32(e.until); }
+  return w.out;
+}
+Bytes Admins::encode() const {
+  Writer w;
+  w.u8(uint8_t(Paper::admins));
+  w.raw(body());
+  w.arr(sig);
+  return w.out;
+}
 
 Bytes Agreement::ask_body() const {
   Writer w;
@@ -109,18 +156,26 @@ Bytes Ending::encode() const {
   return w.out;
 }
 Bytes Proposal::body() const {
+  if (!of_7.empty()) return Bytes(of_7.begin() + 1, of_7.end() - 64);
   Writer w;
   w.u8(uint8_t(matter));
   w.arr(by);
+  w.arr(home);
   w.u32(at);
   for (uint8_t v : {a, b, c, rules.days, rules.percent, rules.least}) w.u8(v);
   w.text(reason);
   w.blob(subject ? subject->encode() : Bytes{});
   w.u8(uint8_t(members.size()));
-  for (const Id& m : members) w.arr(m);
+  if (matter == Matter::merge) { w.arr(other); w.text(name); }
+  for (const Member& m : members) {
+    w.arr(m.network);
+    w.u8(uint8_t(m.admins.size()));
+    for (const Seat& x : m.admins) w.arr(x);
+  }
   return w.out;
 }
 Bytes Proposal::encode() const {
+  if (!of_7.empty()) return of_7;
   Writer w;
   w.u8(uint8_t(Paper::proposal));
   w.raw(body());
@@ -133,11 +188,20 @@ Id Proposal::id() const {
   std::copy(h.begin(), h.begin() + 16, i.begin());
   return i;
 }
-bool Proposal::may_vote(const Id& network) const {
-  return std::binary_search(members.begin(), members.end(), network) && outsider() != network;
+const Proposal::Member* Proposal::member(const Short& network) const {
+  const auto m = std::lower_bound(members.begin(), members.end(), network, [](const Member& x, const Short& n) { return x.network < n; });
+  return m != members.end() && m->network == network ? &*m : nullptr;
+}
+size_t Proposal::everyone() const {
+  size_t n = 0;
+  for (const Member& m : members) n += 1 + m.admins.size();
+  return n;
 }
 size_t Proposal::voters() const {
-  return members.size() - (outsider() && std::binary_search(members.begin(), members.end(), *outsider()) ? 1 : 0);
+  const Member* theirs = subject ? member(short_of(subject->pass.network)) : nullptr;
+  if (!theirs) return everyone();
+  if (subject->pass.role == Role::tower) return everyone() - 1;
+  return everyone() - (std::binary_search(theirs->admins.begin(), theirs->admins.end(), seat_of(subject->pass.key)) ? 1 : 0);
 }
 Bytes Vote::body() const {
   Writer w;
@@ -160,7 +224,7 @@ Bytes Vote::encode() const {
 Verdict count_votes(const Proposal& p, const std::vector<Vote>& all, Time now, Time* closed) {
   std::vector<Vote> votes = all;
   std::sort(votes.begin(), votes.end(), [](const Vote& x, const Vote& y) { return std::tie(x.at, x.sig) < std::tie(y.at, y.sig); });
-  const size_t may = p.voters(), least = (p.members.size() * p.rules.least + 99) / 100;
+  const size_t may = p.voters(), least = p.least();
   size_t yes = 0, no = 0;
   for (const Vote& v : votes) {
     (v.yes ? yes : no)++;
@@ -224,6 +288,7 @@ bool Pact::may_link(const Id& network) const {
   const auto other = owner_of(network);
   if (!other) return false;
   if (network == own_) return true;
+  if (alone_) return false;
   return !endings_.count(pair_of(*owner_, *other)) || agreement(*other);
 }
 std::string Pact::network_name(const Id& network) const {
@@ -250,6 +315,7 @@ bool Pact::take(const Bytes& paper, Time now) {
     case Paper::end: good = take_ending(paper, now); break;
     case Paper::proposal: good = take_proposal(paper, now); break;
     case Paper::vote: good = take_vote(r, now); break;
+    case Paper::admins: good = take_admins(paper, now); break;
     case Paper::tower: return take_tower(r, now);  // not saved: every tower tells again
     default: return false;
   }
@@ -280,10 +346,43 @@ bool Pact::take_agreement(Reader& r, bool whole, Time now) {
   const bool one = networks_.count(pair.first) != 0, two = networks_.count(pair.second) != 0;
   if (!one && !two) return false;
   if ((one != two && networks_.size() >= max_networks) || (old == agreements_.end() && agreements_.size() >= max_agreements)) return false;
+  if (one != two && !may_attach(*a, now)) return false;
   if (!verify(a->asker, ask_mark, a->ask_body(), a->first) || !verify(a->other, join_mark, a->join_body(), a->second)) return false;
   agreements_[pair] = *a;
+  if (networks_.size() == 1) arrived_[own_] = now;  // this network is the one that arrives
+  if (one != two) {  // who came with a group that is still arriving, arrived with it
+    const Id& known = one ? pair.first : pair.second;
+    const auto with = arrived_.find(known);
+    const Time when = with != arrived_.end() && now < with->second + arriving ? with->second : now;
+    for (const auto& n : reach(*owner_, UINT32_MAX)) if (!networks_.count(n.first)) arrived_[n.first] = when;
+  }
   asks_.erase(std::remove_if(asks_.begin(), asks_.end(), [&](const Agreement& x) { return pair_of(x.asker, x.other) == pair && x.at <= a->at; }), asks_.end());
   return true;
+}
+
+// Joining others is a decision of the whole group, once it is big enough. The other group counts its
+// own votes: its owner signs only after that, and its own towers refuse the agreement otherwise.
+bool Pact::may_attach(const Agreement& a, Time now) const {
+  if (!needs_vote()) return true;
+  const Case* c = merge(a.asker, a.other);
+  if (c && c->outcome == Verdict::passed) return true;
+  const Id x = network_id(a.asker), y = network_id(a.other);
+  const auto with = arrived_.find(networks_.count(x) ? x : y);
+  return with != arrived_.end() && now < with->second + arriving;
+}
+
+const Pact::Case* Pact::merge(const PublicKey& a, const PublicKey& b) const {
+  const Short x = short_of(network_id(a)), y = short_of(network_id(b));
+  const auto e = endings_.find(pair_of(a, b));
+  const Case* best = nullptr;
+  for (const auto& i : cases_) {
+    const Case& c = i.second;
+    const Proposal& p = c.proposal;
+    if (p.matter != Matter::merge || !((p.home == x && p.other == b) || (p.home == y && p.other == a))) continue;
+    if (e != endings_.end() && (c.outcome == Verdict::counting ? p.at : c.closed) <= e->second.at) continue;
+    if (!best || p.at > best->proposal.at) best = &c;
+  }
+  return best;
 }
 
 bool Pact::take_ending(const Bytes& paper, Time now) {
@@ -308,22 +407,26 @@ bool Pact::take_ending(const Bytes& paper, Time now) {
 
 bool Pact::take_proposal(const Bytes& paper, Time now) {
   const auto p = read_proposal(paper);
-  if (!p || in_future(p->at, now) || !sensible(*p)) return false;
+  if (!p || !p->of_7.empty() || in_future(p->at, now) || !sensible(*p)) return false;
   const Id id = p->id();
   if (cases_.count(id)) return false;
   // It must name everyone who was joined by then, so nobody can leave out those who would say no.
   // An hour is allowed for an agreement to get around.
-  for (const auto& n : reach(p->by, p->at > settle ? p->at - settle : 0))
-    if (!std::binary_search(p->members.begin(), p->members.end(), n.first)) return false;
-  // And most of those it names must be known, or somebody could bring votes from networks they made up.
-  const auto known = std::count_if(p->members.begin(), p->members.end(), [&](const Id& m) { return networks_.count(m) != 0; });
-  if (size_t(known) * 2 < p->members.size() || !joined()) return false;
-  if (!std::binary_search(p->members.begin(), p->members.end(), own_) && now < p->ends()) return false;
+  const auto starter = ever(p->home);
+  if (!starter) return false;
+  for (const auto& n : reach(*starter, p->at > settle ? p->at - settle : 0))
+    if (!p->member(short_of(n.first))) return false;
+  // And those it names must be known, or somebody could bring votes from networks they made up. For
+  // a vote of long ago, some may have left since. Their votes don't count here.
+  const auto known = std::count_if(p->members.begin(), p->members.end(), [&](const auto& m) { return ever(m.network).has_value(); });
+  if (size_t(known) * 2 < p->members.size() || (now < p->ends() && size_t(known) < p->members.size()) || !joined()) return false;
+  if (!p->member(short_of(own_)) && now < p->ends()) return false;
   if (!(p->rules == rules_at(p->at)) && !(p->rules == rules_at(p->at > late ? p->at - late : 0))) return false;
   if (now < p->ends()) {
-    const auto open = std::count_if(cases_.begin(), cases_.end(), [&](const auto& c) { return c.second.proposal.by == p->by && c.second.outcome == Verdict::counting; });
+    const auto open = std::count_if(cases_.begin(), cases_.end(), [&](const auto& c) { return c.second.proposal.home == p->home && c.second.outcome == Verdict::counting; });
     if (size_t(open) >= open_each) return false;
   }
+  if (!right_voters(*p) || votes_for(*p, p->by) != p->home) return false;
   if (!verify(p->by, proposal_mark, p->body(), p->sig)) return false;
   if (p->subject) {  // the key it is about must be a real one, or it could name the wrong owner
     const auto owner = owner_of(p->subject->pass.network);
@@ -343,6 +446,54 @@ bool Pact::take_proposal(const Bytes& paper, Time now) {
   return true;
 }
 
+std::optional<PublicKey> Pact::ever(const Short& network) const {
+  for (const auto& n : networks_) if (short_of(n.first) == network) return n.second;
+  for (const auto& a : agreements_) {
+    if (short_of(network_id(a.second.asker)) == network) return a.second.asker;
+    if (short_of(network_id(a.second.other)) == network) return a.second.other;
+  }
+  return std::nullopt;
+}
+const Admins* Pact::admins(const PublicKey& owner) const {
+  const auto a = admins_.find(owner);
+  return a == admins_.end() ? nullptr : &a->second;
+}
+
+// Every admin of back then, and nobody else. Around the time that the list changed, both are fine.
+bool Pact::right_voters(const Proposal& p) const {
+  for (const auto& m : p.members) {
+    const auto owner = ever(m.network);
+    if (!owner) continue;
+    const Admins* list = admins(*owner);
+    if (!list) { if (!m.admins.empty()) return false; continue; }
+    for (const auto& e : list->all)
+      if (e.since != e.until && uint64_t(e.since) + late <= p.at && (!e.until || e.until > p.at) && !std::binary_search(m.admins.begin(), m.admins.end(), e.seat)) return false;
+    for (const Seat& s : m.admins)
+      if (std::none_of(list->all.begin(), list->all.end(), [&](const auto& e) { return e.seat == s && e.since != e.until && e.since <= uint64_t(p.at) + slack && (!e.until || uint64_t(e.until) + late > p.at); })) return false;
+  }
+  return true;
+}
+
+std::optional<Short> Pact::votes_for(const Proposal& p, const PublicKey& who) const {
+  const Short theirs = p.subject ? short_of(p.subject->pass.network) : Short{};
+  const Short own = short_of(network_id(who));
+  if (p.member(own) && ever(own)) return p.subject && p.subject->pass.role == Role::tower && own == theirs ? std::nullopt : std::optional<Short>(own);
+  if (p.subject && p.subject->pass.key == who) return std::nullopt;
+  const Seat seat = seat_of(who);
+  for (const auto& m : p.members) if (std::binary_search(m.admins.begin(), m.admins.end(), seat) && ever(m.network)) return m.network;
+  return std::nullopt;
+}
+
+bool Pact::take_admins(const Bytes& paper, Time now) {
+  const auto a = admins_of(paper);
+  if (!a || in_future(a->at, now) || !ever(short_of(network_id(a->owner)))) return false;
+  const auto old = admins_.find(a->owner);
+  if (old != admins_.end() && old->second.at >= a->at) return false;
+  if (!verify(a->owner, admins_mark, a->body(), a->sig)) return false;
+  admins_[a->owner] = *a;
+  return true;
+}
+
 bool Pact::take_vote(Reader& r, Time now) {
   Vote v;
   v.by = r.arr<32>();
@@ -356,7 +507,10 @@ bool Pact::take_vote(Reader& r, Time now) {
   if (found == cases_.end()) return false;
   Case& c = found->second;
   const Proposal& p = c.proposal;
-  if (!p.may_vote(network_id(v.by)) || uint64_t(v.at) + slack < p.at || v.at >= p.ends()) return false;
+  const auto home = votes_for(p, v.by);
+  if (!home) return false;
+  v.network = *home;
+  if (uint64_t(v.at) + slack < p.at || v.at >= p.ends()) return false;
   // Late votes count while they may still be on their way. After that, a vote with an old date on it
   // could change what was already settled.
   if (now >= std::max({p.ends() + late, c.learned + settle, woke_ + settle})) return false;
@@ -382,7 +536,9 @@ bool Pact::take_tower(Reader& r, Time now) {
 
 // A decision holds for as long as this network is still joined to one of the others that made it.
 bool Pact::in_force(const Case& c) const {
-  return c.outcome == Verdict::passed && std::any_of(c.proposal.members.begin(), c.proposal.members.end(), [&](const Id& m) { return m != own_ && networks_.count(m); });
+  return c.outcome == Verdict::passed && std::any_of(c.proposal.members.begin(), c.proposal.members.end(), [&](const auto& m) {
+    return std::any_of(networks_.begin(), networks_.end(), [&](const auto& n) { return n.first != own_ && short_of(n.first) == m.network; });
+  });
 }
 
 Rules Pact::rules_at(Time t) const {
@@ -402,7 +558,14 @@ void Pact::settle_case(Case& c, Time now) {
   // A vote that ran its full time can still change for a day, by votes that were on their way.
   if (c.outcome != Verdict::counting && (c.closed != ends || now >= std::max({ends + late, c.learned + settle, woke_ + settle}))) return;
   Time closed = 0;
-  const Verdict o = count_votes(c.proposal, c.votes, now, &closed);
+  Verdict o = count_votes(c.proposal, c.votes, now, &closed);
+  // Somebody could keep a vote to themselves, and show it when it is over. So whoever hears of one
+  // only then wants to see a yes from more than one network, unless only one could vote.
+  if (o == Verdict::passed && closed == ends && c.learned >= ends && c.proposal.member(short_of(own_))) {
+    std::set<Short> yes;
+    for (const Vote& v : c.votes) if (v.yes) yes.insert(v.network);
+    if (yes.size() < 2 && c.proposal.members.size() > 2) o = Verdict::failed;
+  }
   if (o == Verdict::counting || o == c.outcome) return;
   // Whoever hears of it late, or was switched off, gets the answers one by one.
   if (closed == ends && (now < woke_ + settle || (c.learned >= ends && now < c.learned + settle))) return;
@@ -418,6 +581,7 @@ void Pact::work_out(Time now) {
   const auto networks = networks_;
   const auto barred = barred_;
   networks_ = reach(*owner_, UINT32_MAX);
+  for (auto a = arrived_.begin(); a != arrived_.end();) a = networks_.count(a->first) ? std::next(a) : arrived_.erase(a);
   if (now) for (auto& c : cases_) settle_case(c.second, now);
   limits_ = {};
   rules_ = rules_at(UINT32_MAX);
@@ -454,12 +618,12 @@ void Pact::tick(Time now) {
   // An old decision that a newer one replaced is no longer needed.
   for (auto c = cases_.begin(); c != cases_.end();) {
     const Case& old = c->second;
-    const bool replaced = old.outcome == Verdict::passed && now > old.closed + 60 * 86400 && std::any_of(cases_.begin(), cases_.end(), [&](const auto& x) {
+    const bool replaced = old.outcome == Verdict::passed && now > old.closed + 60 * 86400 && (old.proposal.matter == Matter::merge || std::any_of(cases_.begin(), cases_.end(), [&](const auto& x) {
       const Case& n = x.second;
       if (n.outcome != Verdict::passed || n.closed <= old.closed) return false;
       if (old.proposal.subject) return n.proposal.subject && n.proposal.subject->pass.key == old.proposal.subject->pass.key;
       return n.proposal.matter == old.proposal.matter;
-    });
+    }));
     if (replaced) { c = cases_.erase(c); changed_ = again = true; } else ++c;
   }
   for (auto t = towers_.begin(); t != towers_.end();) t = now >= t->second.pass.expires || !knows(t->second.pass.network) ? towers_.erase(t) : std::next(t);
@@ -480,6 +644,7 @@ Result Pact::check(const Credential& c, Time now, const NoticeStore* own) const 
     if (r == Result::ok && own) r = own->refuses(p);
   }
   if (r != Result::ok || p.key == mine_) return r;
+  if (alone_ && !here) return Result::removed;
   // A tower that was voted out only serves its own network. Its own people may still use it.
   if (barred(mine_) && !here) return Result::removed;
   if (barred(p.key) && (own || !here || p.role == Role::client)) return p.role == Role::tower ? Result::removed : Result::banned;
@@ -507,6 +672,27 @@ std::optional<Agreement> Pact::agreement_of(const Bytes& paper) {
   return k == Paper::ask || k == Paper::join ? read_agreement(r, k == Paper::join) : std::nullopt;
 }
 std::optional<Proposal> Pact::proposal_of(const Bytes& paper) { return read_proposal(paper); }
+std::optional<Admins> Pact::admins_of(const Bytes& paper) {
+  Reader r(paper);
+  if (Paper(r.u8()) != Paper::admins) return std::nullopt;
+  Admins a;
+  a.owner = r.arr<32>();
+  a.at = r.u32();
+  const size_t n = r.u8();
+  if (n > Admins::max_entries) return std::nullopt;
+  size_t active = 0;
+  for (size_t i = 0; i < n; i++) {
+    Admins::Entry e;
+    e.seat = r.arr<4>();
+    e.since = r.u32();
+    e.until = r.u32();
+    if (!e.since || (e.until && e.until < e.since) || e.since > a.at || e.until > a.at) return std::nullopt;
+    active += !e.until;
+    a.all.push_back(e);
+  }
+  a.sig = r.arr<64>();
+  return r.done() && active <= Admins::max_active ? std::optional<Admins>(a) : std::nullopt;
+}
 std::optional<Ending> Pact::ending_of(const Bytes& paper) {
   Reader r(paper);
   if (Paper(r.u8()) != Paper::end) return std::nullopt;
@@ -529,7 +715,9 @@ std::map<Pact::Name, Bytes> Pact::papers(bool with_asks) const {
   const auto add = [&](const Bytes& b) { out.emplace(name_of(b), b); };
   for (const auto& a : agreements_) add(a.second.encode());
   for (const auto& e : endings_) add(e.second.encode());
+  for (const auto& a : admins_) add(a.second.encode());
   for (const auto& c : cases_) {
+    if (!c.second.proposal.of_7.empty()) continue;
     add(c.second.proposal.encode());
     for (const Vote& v : c.second.votes) add(v.encode());
   }
@@ -556,10 +744,11 @@ bool Pact::save(Storage& s) {
   if (!changed_) return true;
   Writer w;
   w.u8(saved_version);
-  w.u16(uint16_t(agreements_.size() + endings_.size() + asks_.size()));
+  w.u16(uint16_t(agreements_.size() + endings_.size() + asks_.size() + admins_.size()));
   for (const auto& e : endings_) w.blob(e.second.encode());
   for (const auto& a : agreements_) w.blob(a.second.encode());
   for (const auto& a : asks_) w.blob(a.encode());
+  for (const auto& a : admins_) w.blob(a.second.encode());
   w.u16(uint16_t(cases_.size()));
   for (const auto& x : cases_) {
     const Case& c = x.second;
@@ -572,6 +761,8 @@ bool Pact::save(Storage& s) {
   }
   w.u8(uint8_t(met_.size()));
   for (const auto& m : met_) { w.arr(m.first); w.arr(m.second); }
+  w.u8(uint8_t(arrived_.size()));
+  for (const auto& a : arrived_) { w.arr(a.first); w.u32(a.second); }
   if (!s.put("pact", w.out)) return false;
   changed_ = false;
   return true;
@@ -582,7 +773,8 @@ bool Pact::load(Storage& s) {
   const auto raw = s.get("pact");
   if (!raw || raw->empty()) return true;
   Reader r(*raw);
-  if (r.u8() != saved_version) return false;
+  const uint8_t version = r.u8();
+  if (version < 1 || version > saved_version) return false;
   for (int n = r.u16(); n > 0 && r.ok(); n--) {
     const Bytes b = r.blob(Proposal::max_size);
     if (b.empty()) return false;
@@ -592,12 +784,17 @@ bool Pact::load(Storage& s) {
       const auto e = ending_of(b);
       if (!e) return false;
       endings_[pair_of(e->by, e->other)] = *e;
+    } else if (kind == Paper::admins) {
+      const auto a = admins_of(b);
+      if (!a) return false;
+      admins_[a->owner] = *a;
     } else {
       const auto a = read_agreement(p, kind == Paper::join);
       if (!a) return false;
       if (a->whole) agreements_[pair_of(a->asker, a->other)] = *a; else asks_.push_back(*a);
     }
   }
+  networks_ = reach(*owner_, UINT32_MAX);
   for (int n = r.u16(); n > 0 && r.ok(); n--) {
     const auto p = read_proposal(r.blob(Proposal::max_size));
     if (!p) return false;
@@ -617,11 +814,13 @@ bool Pact::load(Storage& s) {
       y.at = x.u32();
       y.sig = x.arr<64>();
       if (!x.done()) return false;
+      if (const auto home = votes_for(*p, y.by)) y.network = *home;
       c.votes.push_back(y);
     }
     cases_.emplace(p->id(), c);
   }
   for (int n = r.u8(); n > 0 && r.ok(); n--) { const auto k = r.arr<32>(); met_[k] = r.arr<16>(); }
+  if (version > 1) for (int n = r.u8(); n > 0 && r.ok(); n--) { const auto k = r.arr<16>(); arrived_[k] = r.u32(); }
   work_out(0);
   return r.done();
 }
@@ -663,29 +862,64 @@ Bytes Pact::finish(const SigningKey& owner, const PublicKey& other, Time now) co
   e.sig = sign(owner, end_mark, e.body());
   return e.encode();
 }
-Bytes Pact::vote(const SigningKey& owner, const Id& proposal, bool yes, Time now) const {
+std::vector<Bytes> Pact::leave(const SigningKey& owner, Time now) const {
+  std::vector<Bytes> out;
+  for (const auto& n : networks_) if (n.second != owner.pub && agreement(n.second)) out.push_back(finish(owner, n.second, now));
+  for (const auto& a : asks_) if (a.asker == owner.pub) out.push_back(finish(owner, a.other, now));
+  return out;
+}
+Bytes Pact::list_admins(const SigningKey& owner, std::vector<Admins::Entry> all, Time now) const {
+  // The oldest that ended make room.
+  while (all.size() > Admins::max_entries) {
+    auto old = all.end();
+    for (auto e = all.begin(); e != all.end(); ++e) if (e->until && e->since != e->until && (old == all.end() || e->until < old->until)) old = e;
+    if (old == all.end()) return {};
+    all.erase(old);
+  }
+  Admins a;
+  a.owner = owner.pub;
+  a.at = now;
+  if (const Admins* before = admins(owner.pub)) a.at = std::max(now, before->at + 1);
+  for (const auto& e : all) a.at = std::max({a.at, e.since, e.until});
+  a.all = all;
+  a.sig = sign(owner, admins_mark, a.body());
+  const Bytes b = a.encode();
+  return now && admins_of(b) ? b : Bytes{};
+}
+Bytes Pact::vote(const SigningKey& who, const Id& proposal, bool yes, Time now) const {
   const auto c = cases_.find(proposal);
   if (c == cases_.end() || c->second.outcome != Verdict::counting || now >= c->second.proposal.ends()) return {};
-  if (!c->second.proposal.may_vote(network_id(owner.pub))) return {};
-  for (const Vote& v : c->second.votes) if (v.by == owner.pub) return {};
+  if (!votes_for(c->second.proposal, who.pub)) return {};
+  for (const Vote& v : c->second.votes) if (v.by == who.pub) return {};
   Vote v;
-  v.by = owner.pub;
+  v.by = who.pub;
   v.proposal = proposal;
   v.yes = yes;
   v.at = std::max(now, c->second.proposal.at);
-  v.sig = sign(owner, vote_mark, v.body());
+  v.sig = sign(who, vote_mark, v.body());
   return v.encode();
 }
-Bytes Pact::propose(const SigningKey& owner, Proposal p, Time now) const {
-  if (!now || !joined() || owner.pub != owner_) return {};
-  p.by = owner.pub;
+Bytes Pact::propose(const SigningKey& who, Proposal p, Time now) const {
+  if (!now || !joined()) return {};
+  p.by = who.pub;
+  p.home = short_of(own_);
   p.at = now;
   p.rules = rules_;
+  p.of_7.clear();
   p.members.clear();
-  for (const auto& n : networks_) p.members.push_back(n.first);
-  if (p.reason.size() > Proposal::max_reason || !sensible(p)) return {};
-  p.sig = sign(owner, proposal_mark, p.body());
-  return p.encode();
+  for (const auto& n : networks_) {
+    Proposal::Member m;
+    m.network = short_of(n.first);
+    if (const Admins* list = admins(n.second)) for (const auto& e : list->all) if (!e.until) m.admins.push_back(e.seat);
+    std::sort(m.admins.begin(), m.admins.end());
+    m.admins.erase(std::unique(m.admins.begin(), m.admins.end()), m.admins.end());
+    p.members.push_back(m);
+  }
+  if (p.reason.size() > Proposal::max_reason || p.name.size() > Proposal::max_name || !sensible(p) || votes_for(p, who.pub) != p.home) return {};
+  if (p.matter == Matter::merge && networks_.size() + std::max<size_t>(p.a, 1) > max_networks) return {};
+  p.sig = sign(who, proposal_mark, p.body());
+  const Bytes b = p.encode();
+  return b.size() <= Proposal::max_size ? b : Bytes{};
 }
 
 }  // namespace hopcell

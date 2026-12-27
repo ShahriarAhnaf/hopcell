@@ -58,6 +58,7 @@ class BoxReport {
   bool tower = true, locked = false, owner = false;
   int version = 0, seconds = 0;
   int? battery, connected;
+  bool? recovery; // whether a recovery code was made. Null: older firmware
   final owners = <Holder>[];
   final ports = <Port>[];
   final used = <(DateTime, String)>[];
@@ -81,6 +82,8 @@ class BoxReport {
               ..seconds = int.parse(p[8]);
           case 'owner':
             r?.owners.add(Holder(p[1], p[2]));
+          case 'recovery':
+            r?.recovery = p[1] == '1';
           case 'port':
             r?.ports.add(Port(p));
           case 'may':

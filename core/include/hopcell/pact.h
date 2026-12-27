@@ -1,7 +1,7 @@
-// Small networks that joined together, and what their owners vote on (specification 5.11).
+// Small networks that joined together, and what their admins vote on (specification 5.11).
 //
-// Everything here is a signed paper: a request, an agreement, the end of one, a proposal, a vote,
-// or the key of a tower. Every tower and radio keeps the papers and works out the result by itself,
+// Everything here is a signed paper: a request, an agreement, the end of one, a network's list of
+// admins, a proposal, a vote, or the key of a tower. Every tower and radio keeps the papers and works out the result by itself,
 // so no tower is in charge and none can lie about it. A paper may arrive twice, late, or in any order.
 #pragma once
 #include <functional>
@@ -14,7 +14,15 @@ namespace hopcell {
 
 struct Storage;
 
-enum class Paper : uint8_t { ask = 1, join = 2, end = 3, proposal = 4, vote = 5, tower = 6 };
+enum class Paper : uint8_t { ask = 1, join = 2, end = 3, proposal_7 = 4, vote = 5, tower = 6, admins = 7, proposal = 8, size = 9 };
+// proposal_7: of firmware 7, where only owners voted. It is read from memory, and never taken from others.
+// size: how big a tower's joined networks are, for one that comes to visit. Nobody signs it.
+
+// The first part of a network's ID, and of the ID of an admin's radio.
+using Short = Arr<8>;
+using Seat = Arr<4>;
+Short short_of(const Id& network);
+Seat seat_of(const PublicKey& admin);
 
 struct Agreement {
   static constexpr size_t max_name = 24;
@@ -36,7 +44,20 @@ struct Ending {
   Bytes encode() const;
 };
 
-enum class Matter : uint8_t { remove_tower = 1, ban_person = 2, let_back = 3, channel = 4, limits = 5, rules = 6 };
+// Who the admins of a network are, signed by its owner. Those of before stay on it, so that a vote of
+// back then can still be checked.
+struct Admins {
+  static constexpr size_t max_entries = 24, max_active = 16;
+  struct Entry { Seat seat{}; Time since = 0, until = 0; };  // until 0: still is. since == until: the owner's own radio
+  PublicKey owner{};
+  Time at = 0;
+  std::vector<Entry> all;
+  Signature sig{};
+  Bytes body() const;
+  Bytes encode() const;
+};
+
+enum class Matter : uint8_t { remove_tower = 1, ban_person = 2, let_back = 3, channel = 4, limits = 5, rules = 6, merge = 7 };
 
 struct Rules {
   uint8_t days = 5, percent = 80, least = 50;
@@ -46,25 +67,33 @@ struct Rules {
 struct Limits { uint8_t voice_seconds = 30, file_kb = 100, hours = 24; };
 
 struct Proposal {
-  static constexpr size_t max_reason = 60, max_members = 16;
+  static constexpr size_t max_reason = 60, max_members = 32, max_name = 48;
   static constexpr size_t max_size = 1200;
   Matter matter = Matter::rules;
-  PublicKey by{};
+  PublicKey by{};                     // an admin's radio, or an owner's key
+  Short home{};                       // the network they are of
   Time at = 0;
-  uint8_t a = 0, b = 0, c = 0;        // the new values, if it is about any
+  uint8_t a = 0, b = 0, c = 0;        // the new values, if it is about any. A merge: their networks, towers and people
   Rules rules;                        // those in force when it started
   std::string reason;
   std::optional<Credential> subject;  // the tower or person
-  std::vector<Id> members;            // every network that was joined when it started, in order
+  PublicKey other{};                  // a merge: the owner of the network to join with
+  std::string name;                   // and what it is called
+  // Every network that was joined when it started, in order, and its admins. The owner is one more.
+  struct Member { Short network{}; std::vector<Seat> admins; };
+  std::vector<Member> members;
+  Bytes of_7;                         // the paper itself, if it is one of firmware 7
   Signature sig{};
   Bytes body() const;
   Bytes encode() const;
   Id id() const;
   Time ends() const { return at + rules.days * 86400u; }
-  // Its owner is told, and counts for the half, but has no vote.
-  std::optional<Id> outsider() const { return subject ? std::optional<Id>(subject->pass.network) : std::nullopt; }
-  bool may_vote(const Id& network) const;
+  const Member* member(const Short& network) const;
+  // The owner of the tower is told, and counts for the half, but has no vote. Nor has the person it
+  // is about.
+  size_t everyone() const;
   size_t voters() const;
+  size_t least() const { return (everyone() * rules.least + 99) / 100; }
 };
 struct Vote {
   PublicKey by{};
@@ -72,6 +101,7 @@ struct Vote {
   bool yes = false;
   Time at = 0;
   Signature sig{};
+  Short network{};                    // worked out here, not sent
   Bytes body() const;
   Bytes encode() const;
 };
@@ -83,9 +113,11 @@ Verdict count_votes(const Proposal& p, const std::vector<Vote>& votes, Time now,
 class Pact {
  public:
   static constexpr size_t max_networks = Proposal::max_members;
-  static constexpr size_t max_agreements = 40, max_endings = 40, max_asks = 10, max_proposals = 16, max_towers = 64;
-  static constexpr size_t open_each = 3;               // proposals one owner may have open
+  static constexpr size_t max_agreements = 80, max_endings = 60, max_asks = 10, max_proposals = 32, max_towers = 96;
+  static constexpr size_t big = 3;                     // from this many networks on, joining others needs a vote
+  static constexpr size_t open_each = 3;               // proposals the admins of one network may have open
   static constexpr Time slack = 600, ask_lasts = 30 * 86400, settle = 3600, late = 86400;
+  static constexpr Time arriving = 7 * 86400;          // how long a group that joined has to tell who else is in it
 
   struct Case { Proposal proposal; std::vector<Vote> votes; Time learned = 0, closed = 0; Verdict outcome = Verdict::counting; };
 
@@ -108,6 +140,7 @@ class Pact {
   static std::optional<Agreement> agreement_of(const Bytes& paper);  // an ask or a join
   static std::optional<Ending> ending_of(const Bytes& paper);
   static std::optional<Proposal> proposal_of(const Bytes& paper);
+  static std::optional<Admins> admins_of(const Bytes& paper);
   static bool is_ask(const Bytes& paper) { return !paper.empty() && paper[0] == uint8_t(Paper::ask); }
 
   // Whether this key is good here: signed by a joined network, in date, and not voted out. `own` is
@@ -119,6 +152,9 @@ class Pact {
   std::optional<PublicKey> owner_of(const Id& network) const;
   // False if the two owners ended their own link, even if others still connect them.
   bool may_link(const Id& network) const;
+  // Whoever owns a tower can take it out. It then serves its own network only.
+  void alone(bool yes) { if (yes != alone_) { alone_ = yes; changes_++; } }
+  bool alone() const { return alone_; }
   bool barred(const PublicKey& key) const { return barred_.count(key) != 0; }
   // For a barred radio that was erased since, on a tower that has met it before.
   uint32_t changes() const { return changes_; }        // counts up when who is joined or voted out changes
@@ -137,12 +173,22 @@ class Pact {
   const std::map<PublicKey, Credential>& towers() const { return towers_; }
   const Agreement* agreement(const PublicKey& other) const;   // of this network with that one, if it holds
 
+  const Admins* admins(const PublicKey& owner) const;
+  // The network that this key votes for: an owner's key, or that of one of the admins of back then.
+  std::optional<Short> votes_for(const Proposal& p, const PublicKey& who) const;
+  bool needs_vote() const { return networks_.size() >= big; }
+  // The last vote of this group on joining these two, unless they ended it since.
+  const Case* merge(const PublicKey& a, const PublicKey& b) const;
+
   // Making papers, on the radio that holds the owner's key. Empty if it can't be done now.
   Bytes ask(const SigningKey& owner, const std::string& name, const PublicKey& other, Time now) const;
   Bytes accept(const SigningKey& owner, const std::string& name, const PublicKey& asker) const;
   Bytes finish(const SigningKey& owner, const PublicKey& other, Time now) const;  // refuse or end
-  Bytes vote(const SigningKey& owner, const Id& proposal, bool yes, Time now) const;
-  Bytes propose(const SigningKey& owner, Proposal p, Time now) const;
+  std::vector<Bytes> leave(const SigningKey& owner, Time now) const;              // ends every link of this network
+  Bytes list_admins(const SigningKey& owner, std::vector<Admins::Entry> all, Time now) const;
+  // By any admin of this network, with their radio's key, or by the owner with theirs.
+  Bytes vote(const SigningKey& who, const Id& proposal, bool yes, Time now) const;
+  Bytes propose(const SigningKey& who, Proposal p, Time now) const;
 
   std::function<void(const Case&)> on_settled;
 
@@ -155,6 +201,10 @@ class Pact {
   bool take_ending(const Bytes& paper, Time now);
   bool take_proposal(const Bytes& paper, Time now);
   bool take_vote(Reader& r, Time now);
+  bool take_admins(const Bytes& paper, Time now);
+  bool may_attach(const Agreement& a, Time now) const;
+  bool right_voters(const Proposal& p) const;
+  std::optional<PublicKey> ever(const Short& network) const;  // whoever was joined at any time
   bool take_tower(Reader& r, Time now);
   bool in_force(const Case& c) const;
   Rules rules_at(Time t) const;
@@ -169,6 +219,8 @@ class Pact {
   std::map<Pair, Ending> endings_;
   std::vector<Agreement> asks_;
   std::map<Id, Case> cases_;
+  std::map<PublicKey, Admins> admins_;
+  std::map<Id, Time> arrived_;                         // when each network joined, as seen here
   std::map<PublicKey, Credential> towers_;
   std::map<PublicKey, Id> met_;                        // kept for barred radios only
 
@@ -181,7 +233,7 @@ class Pact {
   Time channel_from_ = 0;
   Time woke_ = 0, ticked_ = 0;                         // votes may have been missed before this
   uint32_t changes_ = 0;
-  bool changed_ = false, dirty_ = true;
+  bool changed_ = false, dirty_ = true, alone_ = false;
 };
 
 }  // namespace hopcell

@@ -1,9 +1,12 @@
 // The screens for your own repeaters: relays, sensors, who may use them, and everything else they can do.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'boxes.dart';
 import 'device.dart';
@@ -12,6 +15,7 @@ import 'link.dart';
 import 'look.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
+import 'recovery.dart';
 import 'screens.dart';
 import 'settings.dart';
 
@@ -49,6 +53,97 @@ Future<void> tellBox(BuildContext c, Box b, String line) async {
   if (said == null) return;
   if (c.mounted) say(c, said.isEmpty ? 'Done.' : said.join('\n'));
   if (c.mounted) await _try(c, () => _boxes.look(b.key));
+}
+
+// --- When a radio is lost ---
+
+/// Something slow, with a sign that it is busy.
+Future<T> _slow<T>(BuildContext c, String words, Future<T> Function() f) async {
+  final pages = Navigator.of(c, rootNavigator: true);
+  final box = DialogRoute<void>(context: c, barrierDismissible: false, builder: (_) => PopScope(canPop: false, child: AlertDialog(content: Row(children: [const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 3)), const SizedBox(width: 20), Expanded(child: Text(words))]))));
+  unawaited(pages.push(box));
+  try {
+    return await f();
+  } finally {
+    if (box.isActive) pages.removeRoute(box);
+  }
+}
+
+Future<bool> _itIsMe(BuildContext c, String why) async {
+  final you = await itIsYou(why);
+  if (you == null && c.mounted) say(c, 'Set a screen lock on this phone first. Without one, anyone who picks it up could act for you.');
+  return you == true && c.mounted;
+}
+
+/// Asks the tower for a new code, and saves it in a file that is locked with a password.
+Future<void> saveRecovery(BuildContext c, Box b, {bool again = false}) async {
+  if (!await sure(c, 'Save a recovery code?', 'If you lose your radio, the code gives ${b.name} to your new one. The app locks it with a password that you choose. Whoever has both the file and the password can take the tower, so keep them apart.${again ? '\n\nThe code that you saved before stops working.' : ''}', 'Next') || !c.mounted) return;
+  final first = await askText(c, 'Choose a password', hint: 'At least ${RecoveryCode.leastPassword} characters', button: 'Next', hidden: true);
+  if (first == null || !c.mounted) return;
+  if (first.length < RecoveryCode.leastPassword) return say(c, 'Use at least ${RecoveryCode.leastPassword} characters.');
+  final second = await askText(c, 'Type it again', hint: 'Nobody can get it back for you', button: 'Next', hidden: true);
+  if (second == null || !c.mounted) return;
+  if (first != second) return say(c, 'Those are not the same. Nothing was changed.');
+  if (!await _itIsMe(c, 'Make a recovery code for ${b.name}') || !c.mounted) return;
+  final file = await _try(c, () => _slow(c, 'Making the code and locking it...', () async {
+    final said = await _boxes.order(b.key, 'own code'), code = RecoveryCode.read(said);
+    if (code == null || code.key != b.id) throw BoxProblem(said.isEmpty ? 'The tower gave no code. Try again.' : said.first.startsWith('code|') ? 'That code is damaged. Try again.' : said.first);
+    return code.lock(first);
+  }));
+  if (file == null || !c.mounted) return;
+  final done = await SharePlus.instance.share(ShareParams(files: [XFile.fromData(utf8.encode(file), mimeType: 'application/json')], fileNameOverrides: ['HopCell recovery ${b.name.replaceAll(RegExp(r'[^\w -]'), '')}.json']));
+  if (!c.mounted) return;
+  say(c, done.status == ShareResultStatus.dismissed ? 'You didn\'t save the file. Make the code again: older ones no longer work.' : 'Keep that file and its password in different places.');
+  await _try(c, () => _boxes.look(b.key));
+}
+
+/// Gives a tower to this radio with the file of its lost owner.
+Future<void> openRecovery(BuildContext c) async {
+  final me = _radio.myKey, name = safeInCommand(_radio.myName);
+  if (me == null || name.isEmpty) return say(c, 'Give your radio a name first, under Settings.');
+  String text;
+  try {
+    final f = await openFile();
+    if (f == null) return;
+    if (await f.length() > 5000) throw const FormatException();
+    text = await f.readAsString();
+    if (!RecoveryCode.isOne(text)) throw const FormatException();
+  } catch (_) {
+    if (c.mounted) say(c, 'That is not the recovery file of a tower.');
+    return;
+  }
+  if (!c.mounted) return;
+  final password = await askText(c, 'Its password', button: 'Open', hidden: true);
+  if (password == null || !c.mounted) return;
+  final r = await _slow(c, 'Opening it...', () => RecoveryCode.open(text, password));
+  if (!c.mounted) return;
+  if (r == null) return say(c, 'That is another password, or the file is damaged.');
+  final how = await showDialog<String>(
+    context: c,
+    builder: (d) => AlertDialog(
+      title: Text('Take back ${r.name}?'),
+      content: const Text('It then belongs to this radio, and the lost one can\'t change it any more. Its settings and the people on its lists stay.\n\nThis radio has to be on the network and in reach of a tower. If that doesn\'t work, use the USB cable at the tower.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(d), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(d, 'usb'), child: const Text('By USB')),
+        FilledButton(onPressed: () => Navigator.pop(d, 'air'), child: const Text('Take it back')),
+      ],
+    ),
+  );
+  if (how == null || !c.mounted || !await _itIsMe(c, 'Take back ${r.name}') || !c.mounted) return;
+  if (how == 'usb') {
+    await Clipboard.setData(ClipboardData(text: 'recover ${r.code} ${hex(me)} $name'));
+    if (c.mounted) say(c, 'Copied. Paste this line into the command line of the tower, over USB. Don\'t send it to anyone.');
+    return;
+  }
+  final key = unhex(r.key);
+  final said = await _try(c, () => _boxes.order(key, 'recover ${r.code} $name'));
+  if (said == null || !c.mounted) return;
+  say(c, said.join('\n'));
+  if (!said.join().startsWith('It is yours')) return;
+  // The file held its key, so there is no code to compare.
+  await _try(c, () => _boxes.keep(Box(key, r.name, owner: true), true));
+  await _try(c, _boxes.find);
 }
 
 String _ago(int seconds) => seconds < 120 ? 'just started' : seconds < 7200 ? 'on for ${seconds ~/ 60} minutes' : seconds < 172800 ? 'on for ${seconds ~/ 3600} hours' : 'on for ${seconds ~/ 86400} days';
@@ -118,6 +213,10 @@ class _BoxesScreenState extends State<BoxesScreen> {
               if (on && mine != null) ...[
                 _head(context, 'On this radio'),
                 Panel(children: [PanelRow(leading: Icon(Icons.cable, color: l.ink), title: 'Relays and sensors of ${mine.name}', trailing: Icon(Icons.chevron_right, color: l.soft), onTap: () => goTo(context, BoxScreen(mine)))]),
+              ],
+              if (on && me != null) ...[
+                _head(context, 'Lost your old radio?'),
+                Panel(children: [PanelRow(leading: Icon(Icons.lock_reset, color: l.ink), title: 'Take back a tower', about: 'With its recovery file and password', trailing: Icon(Icons.chevron_right, color: l.soft), onTap: () => unawaited(openRecovery(context)))]),
               ],
               if (me != null) ...[_head(context, 'Lock a repeater to you'), ClaimHelp(line: 'claim ${hex(me)} ${safeInCommand(_radio.myName)}')],
               if (alerts.isNotEmpty) ...[
@@ -281,6 +380,7 @@ class _BoxScreenState extends State<BoxScreen> {
                       if (v != null && v.isNotEmpty && mounted) await _tell('own name ${safeInCommand(v)}');
                     }),
                     act(Icons.key, 'Owners', r.owners.map((o) => o.name.isEmpty ? 'No name' : o.name).join(', '), () => unawaited(_owners(r))),
+                    if (r.recovery != null) act(Icons.lock_reset, 'Recovery code', r.recovery! ? 'Made. Tap to make a new one' : 'Not made yet. Without one, a lost radio is a lost tower', () => unawaited(saveRecovery(context, _b, again: r.recovery!))),
                     if (r.tower) act(Icons.show_chart, 'Battery, sun and signal', 'Every hour of the last week', () => goTo(context, HistoryScreen(name: r.name, ask: (x) => _boxes.order(_b.key, x)))),
                     if (r.tower) act(Icons.tune, 'All tower settings', 'Channel, LoRa, updates, people, log and restart', () => goTo(context, DeviceScreen(name: r.name, ask: (x) => _boxes.order(_b.key, x)))),
                     act(Icons.terminal, 'Command line', 'Everything it can do', () => goTo(context, BoxCommandScreen(_b))),

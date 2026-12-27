@@ -12,6 +12,7 @@ struct SigningKey {  // Ed25519
   PublicKey pub{};
   Arr<64> secret{};
   static SigningKey generate();
+  static SigningKey from_seed(const Arr<32>& seed);
 };
 
 struct ExchangeKey {  // X25519, used once per join

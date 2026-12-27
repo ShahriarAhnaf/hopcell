@@ -13,7 +13,8 @@ import 'screens.dart';
 /// Opens the first screen over the one that is there.
 void findRadio(BuildContext c) => unawaited(Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => const FindRadioScreen())));
 
-int _bars(int rssi) => rssi >= -60 ? 5 : rssi >= -70 ? 4 : rssi >= -80 ? 3 : rssi >= -90 ? 2 : 1;
+/// Words, not bars: the five bars are only ever the signal between a radio and its tower.
+String _distance(int rssi) => rssi >= -65 ? 'close to your phone' : rssi >= -80 ? 'near your phone' : 'far from your phone';
 
 class FindRadioScreen extends StatefulWidget {
   /// Tests give their own.
@@ -224,8 +225,8 @@ class RadioRow extends StatelessWidget {
     return PanelRow(
       leading: HexIcon(hop ? Icons.cell_tower : Icons.settings_input_antenna, color: hop ? null : Look.of(context).soft),
       title: name.isEmpty ? 'Unnamed radio' : name,
-      about: connecting ? 'Connecting...' : hop ? 'HopCell radio or tower' : 'MeshCore radio, LoRa only',
-      trailing: connecting ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.5)) : Semantics(label: '${_bars(rssi)} of 5 bars', child: Bars(_bars(rssi))),
+      about: connecting ? 'Connecting...' : '${hop ? 'HopCell radio or tower' : 'MeshCore radio, LoRa only'}, ${_distance(rssi)}',
+      trailing: connecting ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.5)) : Icon(Icons.chevron_right, color: Look.of(context).soft),
       onTap: onTap,
     );
   }

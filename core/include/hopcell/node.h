@@ -117,7 +117,7 @@ class Node {
   // Passing papers on. Each side tells which it has, and the other sends what is missing.
   static constexpr uint32_t papers_every = 60, papers_again = 5;
   static constexpr size_t papers_at_once = 12;
-  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3, waiting = 4, allow = 5, decline = 6 };
+  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3, waiting = 4, allow = 5, decline = 6, near_size = 7 };
   bool start_pact();
   std::map<Pact::Name, Bytes> papers_for(const Id& network) const;
   std::vector<Bytes> paper_lists(const Id& network) const;
@@ -197,7 +197,8 @@ class TowerNode : public Node {
 
   // Meeting the tower of another network. The firmware joins it as a guest, calls visit() with the
   // address for a first call, and leaves when visiting() is false.
-  struct Near { PublicKey owner{}; Id tower{}; std::string name; Time seen = 0; Pact::Name given{}; };
+  struct Size { uint8_t networks = 0, towers = 0, people = 0; };  // 0: it didn't say. 255: that many or more
+  struct Near { PublicKey owner{}; Id tower{}; std::string name; Time seen = 0; Pact::Name given{}; Size size; };
   static constexpr size_t max_near = 16;
   static constexpr uint32_t visit_lasts = 20;
   bool may_visit() const;                      // false in an emergency, on a low battery, or before setup
@@ -212,6 +213,7 @@ class TowerNode : public Node {
   int voted_channel() const;
   bool follows() const { return follows_; }
   void follow(bool yes);
+  void alone(bool yes);
 
   // How much memory held messages may use. The firmware sets it from what the board has.
   void set_memory(size_t bytes) { memory_ = bytes; }
@@ -461,7 +463,7 @@ class RadioNode : public Node {
   bool post_note(const std::string& text, uint8_t days);
   bool remove_note(const Arr<4>& id);
   // The networks near its tower that haven't joined, for the owner.
-  struct NearNetwork { PublicKey owner{}; std::string tower; Time seen = 0; };
+  struct NearNetwork { PublicKey owner{}; std::string tower; Time seen = 0; TowerNode::Size size; };
   bool is_owner() const { return issuer_.has_value(); }  // it holds the key of its network
   const std::vector<NearNetwork>& near() const { return near_; }
   std::function<void(const BoardNote&)> on_note;
@@ -498,6 +500,12 @@ class RadioNode : public Node {
   void net_command(std::string rest);
   void show_networks();
   bool issue_paper(const Bytes& paper);       // made here
+  bool start_vote(const Proposal& p);          // with this radio's yes
+  Proposal merge_with(const PublicKey& other) const;
+  std::string home_name(const Short& home) const;
+  void do_merges();                            // what the owner's radio does by itself after such a vote
+  void list_admins(const PublicKey* gone = nullptr);
+  const SigningKey* voter() const;             // null if this radio has no vote
   void give_notice(Action a, std::string rest);
   std::optional<Issuer> signer() const;
   std::optional<Credential> person_or_tower(const std::string& who) const;
@@ -521,6 +529,7 @@ class RadioNode : public Node {
   std::optional<Issuer> issuer_;
   HardwareSecret net_secret_{};
   std::string net_name_;
+  uint32_t merged_at_ = 0;
   uint32_t pact_changes_ = 0;
   std::vector<NearNetwork> near_;
   struct Asking { AccessRequest request; uint32_t seen; };

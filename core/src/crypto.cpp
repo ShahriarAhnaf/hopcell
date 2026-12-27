@@ -23,6 +23,12 @@ SigningKey SigningKey::generate() {
   return k;
 }
 
+SigningKey SigningKey::from_seed(const Arr<32>& seed) {
+  SigningKey k;
+  crypto_sign_seed_keypair(k.pub.data(), k.secret.data(), seed.data());
+  return k;
+}
+
 ExchangeKey ExchangeKey::generate() {
   ExchangeKey k;
   crypto_box_keypair(k.pub.data(), k.secret.data());

@@ -645,7 +645,7 @@ class SignalPill extends StatelessWidget {
       final color = !on ? l.soft : !hop || _link.hasKey ? l.ok : l.red;
       final words = !on
           ? 'No radio connected'
-          : [if (!tower) '${!hop ? '' : _link.hasKey ? 'Registered, ' : 'Not registered, '}$many of 5 bars', for (final x in links) '${x.name} ${x.words}'].join('. ');
+          : [if (!tower) '${!hop ? '' : _link.hasKey ? 'Registered, ' : 'Not registered, '}$many of 5 bars from the tower to your radio', for (final x in links) '${x.name} ${x.words}'].join('. ');
       return Tooltip(
         message: words,
         child: Semantics(
@@ -735,7 +735,7 @@ class _SignalSheet extends StatelessWidget {
                 Text(_link.isHopCell ? 'To measure the signal where it stands, use "Test a tower spot" in the Settings tab.' : 'Text goes over LoRa. Voice and network keys need a HopCell radio.'),
                 if (!_link.isHopCell) ...[
                   const SizedBox(height: 12),
-                  Text(_radio.signal.$1 == 0 ? 'Signal: no repeater heard yet' : 'Signal: ${_radio.signal.$1} of 5 (${_radio.signal.$2} dBm), from the nearest LoRa repeater.'),
+                  Text(_radio.signal.$1 == 0 ? 'Signal between your radio and the nearest repeater: none heard yet' : 'Signal between your radio and the nearest repeater: ${_radio.signal.$1} of 5 (${_radio.signal.$2} dBm), over LoRa.'),
                 ],
               ],
             ),
@@ -758,8 +758,8 @@ class _SignalSheet extends StatelessWidget {
               Text(why.$2),
               const SizedBox(height: 12),
               Text(_link.bars == 0
-                  ? 'Signal: none'
-                  : 'Signal: ${_link.bars} of 5${_link.rssi == 0 ? '' : ' (${_link.rssi} dBm)'}, ${_link.meterMethod == 2 ? 'from the nearest LoRa repeater' : 'HaLow, ${_link.status?.tower ?? ''}'}'),
+                  ? 'Signal between your radio and the tower: none'
+                  : 'Signal between your radio and the tower: ${_link.bars} of 5${_link.rssi == 0 ? '' : ' (${_link.rssi} dBm)'}, ${_link.meterMethod == 2 ? 'over LoRa, the nearest repeater' : 'over HaLow, ${_link.status?.tower ?? ''}'}'),
               const SizedBox(height: 12),
               const RadioLinks(),
               const SizedBox(height: 20),

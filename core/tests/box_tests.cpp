@@ -318,6 +318,69 @@ static void handing_over() {
   CHECK(g.opened() == m && g.ask("Cam", "relay 1 on") == "(none)");
 }
 
+// Ana loses her radio. Cam plays the new one, and then somebody who found or copied things.
+static void recovery_code() {
+  Gate g;
+  const auto code_in = [](const std::string& s) { return s.rfind("code|", 0) == 0 ? s.substr(70, 40) : std::string(); };
+  g.ask("Ana", "relay 1 allow " + g.key("Ben") + " Ben");
+  CHECK(g.ask("Ana", "own backup " + g.key("Dot") + " Dot").find("saved") != std::string::npos);
+  // Only an owner gets it, and only once. The tower doesn't keep it.
+  for (const char* who : {"Ben", "Cam"}) CHECK(code_in(g.ask(who, "own code")).empty());
+  g.said.clear();
+  g.p->command("own code");
+  for (const auto& l : g.said) CHECK(l.find("code|") == std::string::npos);
+  const std::string first = code_in(g.ask("Ana", "own code"));
+  CHECK(first.size() == 40 && RecoveryCode::key(first));
+  const std::string report = g.ask("Ana", "box");
+  CHECK(report.find("recovery|1") != std::string::npos && report.find(first) == std::string::npos && g.ask("Ben", "box").find("recovery|") == std::string::npos);
+  const Bytes raw = *from_hex(first);
+  for (const auto& f : g.t.w.tower_flash.data) {
+    CHECK(std::search(f.second.begin(), f.second.end(), raw.begin(), raw.end()) == f.second.end());
+    CHECK(std::search(f.second.begin(), f.second.end(), first.begin(), first.end()) == f.second.end());
+  }
+  // A new one ends the one before. Wrong ones do nothing.
+  const std::string code = code_in(g.ask("Ana", "own code"));
+  CHECK(code != first && g.ask("Cam", "recover " + first + " Ana").find("not the newest") != std::string::npos);
+  CHECK(g.ask("Cam", "recover " + RecoveryCode::make() + " Ana").find("not the newest") != std::string::npos);
+  CHECK(g.ask("Cam", "recover 1234 Ana") == "That is not a recovery code.");
+  CHECK(g.p->box.owned_by(g.t["Ana"].key()) && !g.p->box.owned_by(g.t["Cam"].key()));
+  // The right one works, also after a restart. It never goes over the air.
+  g.boot();
+  g.t.w.air.run(5);
+  g.t.w.air.seen.clear();
+  const uint32_t before = g.t.w.air.seconds;
+  CHECK(g.ask("Cam", "recover " + code + " Ana").find("It is yours again") == 0 && g.t.w.air.seconds - before < 14);
+  for (const auto& i : g.t.w.air.seen) CHECK(std::search(i.data.begin(), i.data.end(), code.begin(), code.end()) == i.data.end());
+  // The lost radio is out. The backup owner and the people on the lists stay.
+  CHECK(g.p->box.owned_by(g.t["Cam"].key()) && !g.p->box.owned_by(g.t["Ana"].key()) && g.p->box.owned_by(g.t["Dot"].key()) && g.p->box.may_use(g.t["Ben"].key(), 0));
+  CHECK(g.ask("Ana", "relay 1 on") == "(none)" && g.ask("Cam", "relay 1 on") == "Front gate: on.");
+  // Used up.
+  CHECK(g.ask("Ana", "recover " + code + " Ana") == "(none)" && !g.p->box.owned_by(g.t["Ana"].key()));
+  // Whoever gives the tower away, or is removed, can't take it back.
+  std::string old = code_in(g.ask("Dot", "own code"));
+  CHECK(old.size() == 40 && g.ask("Cam", "own remove " + g.key("Dot")).find("no longer") != std::string::npos);
+  CHECK(g.ask("Dot", "recover " + old + " Dot") == "(none)" && !g.p->box.owned_by(g.t["Dot"].key()));
+  old = code_in(g.ask("Cam", "own code"));
+  CHECK(old.size() == 40 && g.ask("Cam", "own give " + g.key("Ben") + " Ben") == "It now belongs to Ben.");
+  CHECK(g.ask("Cam", "recover " + old + " Cam") == "(none)" && g.p->box.owned_by(g.t["Ben"].key()));
+  // Over USB, for a tower that no radio reaches.
+  const std::string usb = code_in(g.ask("Ben", "own code"));
+  g.p->usb_command("recover " + old + " " + g.key("Ana") + " Ana");
+  CHECK(!g.p->box.owned_by(g.t["Ana"].key()));
+  g.p->usb_command("recover " + usb + " " + g.key("Ana") + " Ana");
+  CHECK(g.p->box.owned_by(g.t["Ana"].key()) && !g.p->box.owned_by(g.t["Ben"].key()));
+  // Copied from the air and sent again: nothing. Somebody who asks all day doesn't stop the owner.
+  const std::string last = code_in(g.ask("Ana", "own code"));
+  g.t.w.air.seen.clear();
+  CHECK(g.ask("Cam", "recover " + last + " Cam").find("It is yours") == 0);
+  const auto copied = g.t.w.air.seen;
+  CHECK(g.ask("Cam", "own give " + g.key("Ana") + " Ana").find("belongs to Ana") != std::string::npos);
+  g.t.w.air.run(70);
+  for (const auto& i : copied) if (i.to == "tower") g.t.w.tower->receive(i.from, i.data);
+  g.t.w.air.run(5);
+  CHECK(g.p->box.owned_by(g.t["Ana"].key()) && !g.p->box.owned_by(g.t["Cam"].key()));
+}
+
 static void finding_and_alerts() {
   Gate g;
   g.ask("Ana", "own name Barn");
@@ -649,7 +712,7 @@ int main() {
   struct { const char* name; void (*run)(); } tests[] = {
       {"claimed only over USB", only_over_usb}, {"the owner and people who are let in", owner_and_friends}, {"removed with a code in hand", removed_with_a_code_in_hand},
       {"admins and strangers", admins_and_strangers}, {"copied and changed orders", copied_orders}, {"late orders", late_orders}, {"lying about who it is", lying_about_who},
-      {"orders lost on the way", lost_on_the_way}, {"pulses and restarts", pulses_and_restarts}, {"a damaged owner", damaged}, {"handing over", handing_over},
+      {"orders lost on the way", lost_on_the_way}, {"pulses and restarts", pulses_and_restarts}, {"a damaged owner", damaged}, {"handing over", handing_over}, {"recovery code", recovery_code},
       {"finding boxes, and alerts", finding_and_alerts}, {"across towers", across_towers}, {"a locked radio", a_locked_radio}, {"bulletin board", bulletin_board},
       {"link speed", link_speed}, {"MeshCore texts wait", held_meshcore}, {"the quietest channel", quietest_channel}, {"battery and history", battery_and_history}, {"questions for repeaters", questions_for_repeaters}, {"modem numbers", modem_numbers}};
   for (auto& t : tests) {

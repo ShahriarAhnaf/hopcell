@@ -34,6 +34,7 @@ import 'package:hopcell/map_things.dart';
 import 'package:hopcell/map_tools.dart';
 import 'package:hopcell/message_tools.dart';
 import 'package:hopcell/networks.dart';
+import 'package:hopcell/recovery.dart';
 import 'package:hopcell/notices.dart';
 import 'package:hopcell/old.dart';
 import 'package:hopcell/person_tools.dart';
@@ -73,7 +74,7 @@ final mesh = MeshRadio.instance;
 
 /// A repeater that is locked to this radio, as core/src/box.cpp answers.
 class PretendBarn {
-  bool kept = false, light = false, gateOpen = false;
+  bool kept = false, light = false, gateOpen = false, coded = false;
   int silent = 0, board = 0, asks = 0;
   String name = 'Barn hill', third = 'off';
   final orders = <String>[];
@@ -86,7 +87,7 @@ class PretendBarn {
   }
 
   List<String> get report => [
-    'box|$name|tower|6|locked|owner|78|4|93000', 'owner|${'63' * 32}|Jordan',
+    'box|$name|tower|8|locked|owner|78|4|93000', 'recovery|${coded ? 1 : 0}', 'owner|${'63' * 32}|Jordan',
     'port|1|relay|Yard light|switch|1|high|${light ? 1 : 0}|4|||0|1', 'may|1|${may.join('\nmay|1|')}',
     'port|2|relay|Gate|pulse|2|low|0|5|||0|1', 'port|3|$third|${third == 'off' ? 'Relay 3' : 'Tank'}|switch|1|high|${third == 'sensor' ? 1 : 0}|${third == 'off' ? 0 : 6}|Tank is full|Tank is low|30|0',
     'used|${seconds(ago(200))}|Gate: pressed, by Robin', 'used|${seconds(ago(20))}|Yard light: off, by Jordan',
@@ -104,6 +105,10 @@ class PretendBarn {
     if (line.startsWith('relay 1 remove ')) {
       may.clear();
       return ['Removed. Robin can no longer use Yard light.'];
+    }
+    if (line == 'own code') {
+      coded = true;
+      return ['code|${'32' * 32}|${'5a' * 20}|$name'];
     }
     return switch (line) {
       'box' => report,
@@ -133,16 +138,16 @@ PretendBarn barn = PretendBarn();
 class PretendNet {
   static const mine = '11', lakes = '22', far = '33';
   static String id(String s) => s * 16;
-  bool on = false, owner = true, whole = true;
+  bool on = false, owner = true, whole = true, together = false;
   String vote = 'can';
   final heard = <String>[];
   final more = <String>[]; // what else it says about its networks
   static final backup = 'backup|winternet-owner-1|${'ab' * 64}|${'cd' * 32}|Pine Road';
 
   List<String> get report => [
-    'net|begin', 'net|me|${id(mine)}|Pine Road|${owner ? 1 : 0}|3|5|${seconds(now)}',
+    'net|begin', 'net|me|${id(mine)}|Pine Road|${owner ? 1 : 0}|3|5|${seconds(now)}|${together ? 1 : 0}',
     'net|with|${id(lakes)}|Lakes|1', 'net|with|${id(far)}|Far side|0',
-    'net|near|${id('44')}|Mill tower|${seconds(ago(9))}|0', 'net|near|${id(lakes)}|Lake tower|${seconds(ago(9))}|1',
+    'net|near|${id('44')}|Mill tower|${seconds(ago(9))}|0|3 networks, 3 towers and 5 people', 'net|near|${id(lakes)}|Lake tower|${seconds(ago(9))}|1|',
     'net|ask|${id('55')}|Valley|in|${seconds(ago(30))}', 'net|wait|K7QF-2M9X|Sam|From the lake',
     'net|tower|${id('a1')}|Barn hill|${id(mine)}|0', 'net|tower|${id('a2')}|Lake tower|${id(lakes)}|0', 'net|tower|${id('a3')}|Old mill|${id(lakes)}|1',
     'net|person|${id('b1')}|Robin|${id(mine)}|AAAA-BBBB', 'net|person|${id('b2')}|Alex|${id(lakes)}|CCCC-DDDD',
@@ -3227,7 +3232,7 @@ void main() {
       expect(t.widget<Bars>(find.byType(Bars)).bars, 5);
       await t.tap(find.byType(Bars));
       await t.pump(const Duration(seconds: 1));
-      expect(find.textContaining('Signal: 5 of 5'), findsOneWidget);
+      expect(find.textContaining('Signal between your radio and the nearest repeater: 5 of 5'), findsOneWidget);
     });
   });
   test('which repeater a packet came from', () {
@@ -3313,6 +3318,53 @@ void main() {
         await t.pump(const Duration(seconds: 1));
       }
     }
+
+    test('a recovery file opens with its password, and with nothing else', () async {
+      final code = RecoveryCode.read(['code|${'32' * 32}|${'5a' * 20}|Barn hill'])!, file = await code.lock('correct horse 7');
+      for (final secret in ['5a' * 20, '32' * 32, 'Barn', 'horse']) {
+        expect(file.contains(secret), isFalse);
+      }
+      expect(file, isNot(await code.lock('correct horse 7')));
+      final again = (await RecoveryCode.open(file, 'correct horse 7'))!;
+      expect((again.key, again.code, again.name), (code.key, code.code, code.name));
+      expect(await RecoveryCode.open(file, 'correct horse 8'), isNull);
+      final j = jsonDecode(file) as Map<String, dynamic>;
+      for (final k in ['salt', 'nonce', 'locked']) {
+        final v = j[k] as String, other = jsonEncode({...j, k: '${v[0] == '0' ? '1' : '0'}${v.substring(1)}'});
+        expect(await RecoveryCode.open(other, 'correct horse 7'), isNull, reason: k);
+      }
+      for (final bad in ['', '{}', 'hello', '[1]', jsonEncode({...j, 'locked': 'zz'}), jsonEncode({...j, 'locked': 5}), jsonEncode({...j, 'HopCell tower recovery': 2})]) {
+        expect(RecoveryCode.isOne(bad), isFalse, reason: bad);
+      }
+      expect(RecoveryCode.read(['Only the owner can do that.']), isNull);
+    });
+
+    testWidgets('making a recovery code asks for a password twice, and for you', (t) => open(t, BoxScreen(mine()), 'box-recovery', ready: ready, then: () async {
+      await wait(t);
+      Future<void> start(String a, String b) async {
+        await t.scrollUntilVisible(find.text('Recovery code'), 300, scrollable: find.byType(Scrollable).first);
+        await t.tap(find.text('Recovery code'));
+        await wait(t);
+        await t.tap(find.text('Next'));
+        await wait(t);
+        for (final p in [a, b]) {
+          await t.enterText(find.byType(TextField), p);
+          await t.tap(find.text('Next'));
+          await wait(t);
+          if (p.length < 10) return;
+        }
+      }
+      await start('short', '');
+      await wait(t, 5);
+      await start('correct horse 7', 'correct horse 8');
+      await wait(t, 5);
+      expect(barn.orders, isNot(contains('own code')));
+      you = false;
+      await start('correct horse 7', 'correct horse 7');
+      expect(asked.last, 'Make a recovery code for Barn hill');
+      expect(barn.orders, isNot(contains('own code')));
+      expect(find.text('Not made yet. Without one, a lost radio is a lost tower'), findsOneWidget);
+    }));
 
     testWidgets('the list, and a code to compare before the first use', (t) => open(t, const BoxesScreen(), 'box-list', ready: ready, then: () async {
       await wait(t, 8);
@@ -3528,7 +3580,7 @@ void main() {
     bool? you = true;
     setUp(() {
       net = PretendNet()..on = true;
-      radio.version = 7;
+      radio.version = 8;
       you = true;
       asked.clear();
       mesh.saved.app
@@ -3627,7 +3679,7 @@ void main() {
       expect(find.text('Barn hill'), findsNothing);
       await tap(t, find.text('Alex'));
       expect(find.text('Remove from my network'), findsNothing);
-      await tap(t, find.text('Start a vote to ban them from every tower'));
+      await tap(t, find.text('Ban from the whole network, by a vote'));
       await t.enterText(find.byType(TextField).last, 'Spam');
       await tap(t, find.text('Next'));
       await tap(t, find.text('Old mill'));
@@ -3648,6 +3700,52 @@ void main() {
       await tap(t, find.text('Let someone back in'));
       await tap(t, find.text('Max'));
       expect(net.heard, ['network remove ${PretendNet.id('b1')} Moved away', 'network unban ${PretendNet.id('d1')} Allowed back']);
+    }));
+
+    testWidgets('two bans: our own towers at once, every tower by a vote', (t) => open(t, NetworkScreen(PretendNet.id(PretendNet.lakes)), 'net-bans', ready: ready, then: () async {
+      await wait(t);
+      await tap(t, find.text('Alex'));
+      expect(find.text('Remove from my network'), findsNothing);
+      await tap(t, find.text('Ban from our own towers, now'));
+      await t.enterText(find.byType(TextField).last, 'Rude');
+      await tap(t, find.text('Next'));
+      expect(net.heard, ['network ban ${PretendNet.id('b2')} Rude']);
+    }));
+
+    testWidgets('three networks: an admin who isn\'t the owner starts votes, and sees how big the others are', (t) {
+      net
+        ..owner = false
+        ..together = true;
+      return open(t, const NetworksScreen(), 'net-together', ready: ready, then: () async {
+        await wait(t);
+        expect(find.text('Leave the joined networks'), findsNothing); // the owner's own choice
+        await tap(t, find.text('Mill tower'));
+        expect(find.textContaining('3 networks, 3 towers and 5 people'), findsWidgets);
+        await tap(t, find.text('Start the vote'));
+        await tap(t, find.text('Valley'));
+        await tap(t, find.text('Start the vote'));
+        await tap(t, find.text('Limits'));
+        await tap(t, find.text('30 seconds'));
+        await tap(t, find.text('25 KB'));
+        await tap(t, find.text('6 hours'));
+        await t.enterText(find.byType(TextField).last, 'Busy');
+        await tap(t, find.text('Next'));
+        expect(net.heard, ['net ask ${PretendNet.id('44')}', 'net accept ${PretendNet.id('55')}', 'net vote limits 30 25 6 Busy']);
+        // Once it runs, the request leads to the vote.
+        net.more.add('net|vote|${PretendNet.id('c3')}|7|Join with Valley (1 network, 2 towers and 4 people)||Pine Road|${seconds(ago(5))}|${seconds(now) + 4 * 86400}|1|0|4|2|0|can|');
+        await tap(t, find.byTooltip('Look again'));
+        await tap(t, find.text('Valley'));
+        expect(find.text('Of 4 admins who may vote'), findsOneWidget);
+        await tap(t, find.text('No'));
+        expect(net.heard.last, 'net no ${PretendNet.id('c3')}');
+      });
+    });
+
+    testWidgets('leaving needs no vote', (t) => open(t, const NetworksScreen(), 'net-leave', ready: ready, then: () async {
+      await wait(t);
+      await tap(t, find.text('Leave the joined networks'));
+      await tap(t, find.text('Leave'));
+      expect(net.heard, ['net leave']);
     }));
 
     testWidgets('making one', (t) {
@@ -3711,6 +3809,12 @@ void main() {
       expect((link.voiceMost, link.fileMost), (30, maxFile));
       expect(Networks.instance.channel, 37); // a tower's owner is still warned
       forget();
+    });
+
+    test('the size of a network nearby, and whether joining needs a vote', () {
+      expect(NetReport.read(net.report)!.near.first.$4, '3 networks, 3 towers and 5 people');
+      net.together = true;
+      expect(NetReport.read(net.report)!.together, isTrue);
     });
 
     test('half a report is not believed, and a damaged line is left out', () {
