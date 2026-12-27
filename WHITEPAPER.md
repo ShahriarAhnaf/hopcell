@@ -72,6 +72,8 @@ LoRa-only companions don’t need a key, because they use MeshCore and not HaLow
 
 Everyone can start their own small network. When towers come within HaLow reach of each other, both owners are told, and the networks join only if both agree. Either owner can end that link alone.
 
+**Towers announce themselves, so nobody has to connect to find them.** A tower that another tower hears over HaLow shows on the map, and its owner can be asked to join with a tap. Its place also travels over LoRa, once a day at most, so people farther away see it too. Each owner chooses whether to give a tower's place, because everyone who hears it can read it.
+
 **Once three or more networks are joined, every admin has one equal vote.** Joining another network then takes a vote on each side that has three or more, counted separately. Admins also vote on removing a tower, banning a person everywhere, letting either back in, the HaLow channel, usage limits and the voting rules.
 
 A vote ends at once when 80% say yes or 80% say no. Otherwise it ends after 5 days and passes if 80% of the answers are yes. At least half of the admins must have voted.

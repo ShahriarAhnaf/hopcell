@@ -461,10 +461,24 @@ Everyone can make their own small network, and small networks join together as t
 **Joining**
 
 1. Every 6 hours, and when it starts, a tower looks for HaLow towers on every channel. When it finds a new one, it visits it once for up to 20 seconds: each says its name and its network. It doesn't do this in an emergency or below 40% battery.
-2. **Both owners are told** that a tower has come into reach.
+2. **Both owners are told** that a tower has come into reach. The app shows it on the map, if its owner said where it is.
 3. One owner taps **Ask to join**. Their radio signs the request, and their tower hands it over at its next visit.
 4. The other owner accepts or refuses. An accepted request carries **both signatures**, so neither owner can invent one.
 5. The towers that hear each other then link by themselves, if they use the same HaLow channel. A tower joins one other tower; one whose owner chose its link by hand keeps that one.
+
+**Towers announce themselves, without any connection.**
+
+| | Over HaLow | Over LoRa |
+|---|---|---|
+| How | Added to the tower's answer when another device scans, in up to two parts of 255 bytes. Not in its beacons, which would cost airtime all day | An ordinary MeshCore advert of a repeater, which repeaters pass on. A field that MeshCore leaves free marks it as a HopCell tower |
+| What | The tower's name and key, its network, its place, and how many networks, towers and people are joined | The tower's name, key and place |
+| How often | At each scan by others | **Once a day at most**, also after a restart or a new place |
+| Signed by | The tower, with the key that its network's owner or an admin approved | The tower |
+
+- A tower's owner sets its place, or none. **A place is public:** everyone who hears the tower can read it. Without a place, the tower is on the list but not on the map.
+- A tower heard over HaLow can be asked to join. One heard only over LoRa is shown, but can't be asked: joining needs a HaLow link.
+- An announcement is ignored if it is damaged, more than 2 days old, or from a banned tower. A tower not heard for a week is forgotten.
+- A tower that its owner took out of the joined networks announces nothing. Below 40% battery or in an emergency, nothing goes over LoRa.
 
 **Once three or more networks are joined, their admins decide together about the next one.** Each side's votes are counted separately:
 
