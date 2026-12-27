@@ -121,6 +121,11 @@ class Networks extends ChangeNotifier {
   ({String key, String hardware})? tower;
   String? setup;
 
+  void made(String line) {
+    setup = line;
+    notifyListeners();
+  }
+
   bool get works => _radio.isOn && _link.isHopCell && _link.status?.isTower == false && (_link.status?.version ?? 0) >= netFirmware;
 
   /// The channel that was voted for, also while the app is connected to a tower.
@@ -356,7 +361,7 @@ class NetworksScreen extends StatelessWidget {
     final name = await askText(c, 'Name of this tower', max: 24, button: 'Next');
     if (name == null || name.isEmpty || !c.mounted || !await _isYou(c, 'Put $name on your network')) return;
     final line = (await _link.ask('network tower ${t.key} ${t.hardware} ${name.replaceAll('\n', ' ')}', secret: true)).where((l) => l.startsWith('setup ')).firstOrNull;
-    if (line != null) _nets.setup = line;
+    if (line != null) _nets.made(line);
     if (c.mounted) say(c, line == null ? 'The radio didn\'t make its key. Try again.' : 'Ready. Now connect to the tower again, and open Network access there.');
   }
 

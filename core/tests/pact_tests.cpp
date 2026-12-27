@@ -1,5 +1,6 @@
 // Small networks that join together, and their votes: the papers on their own, then whole networks
 // made only with the commands that the app uses.
+#include <random>
 #include "pretend.h"
 #include "hopcell/scout.h"
 
@@ -653,6 +654,40 @@ static void scouting() {
   CHECK(!sa.uplink(37));
 }
 
+// Anyone can send a tower anything. Real packets with something changed get further than plain noise.
+static void junk() {
+  Net n;
+  n.owner("Ana");
+  n.owner("Bob");
+  n.air.run(5);
+  n.join("Ana", "Bob");
+  auto& a = *n.all["Anatower"].tower;
+  const auto before = a.pact().networks();
+  std::mt19937 dice(7);
+  Bytes real{uint8_t(Packet::meet), 1, 0};
+  const auto put = [&](const Bytes& b) { real.insert(real.end(), b.begin(), b.end()); };
+  const PublicKey bob = *n.all["Bob"].radio->owner();
+  put(Bytes(bob.begin(), bob.end()));
+  std::vector<Bytes> papers;
+  for (const auto& p : a.pact().papers(true)) papers.push_back(p.second);
+  CHECK(!papers.empty());
+  for (int i = 0; i < 20000; i++) {
+    Bytes b;
+    if (i % 2) { b = real; for (const Bytes& p : papers) { b.push_back(uint8_t(p.size())); b.push_back(uint8_t(p.size() >> 8)); b.insert(b.end(), p.begin(), p.end()); } }
+    else { b.resize(dice() % 200); for (auto& x : b) x = uint8_t(dice()); if (!b.empty()) b[0] = uint8_t(Packet::meet); }
+    for (unsigned k = 0; k <= dice() % 4 && b.size() > 1; k++) b[1 + dice() % (b.size() - 1)] = uint8_t(dice());
+    if (dice() % 3 == 0) b.resize(dice() % (b.size() + 1));
+    a.receive("stranger" + std::to_string(i % 5), b);
+  }
+  // The signed papers themselves, with one byte changed.
+  Pact copy = a.pact();
+  for (const Bytes& p : papers)
+    for (size_t at = 0; at < p.size(); at++) { Bytes b = p; b[at] ^= uint8_t(1 + dice() % 255); CHECK(!copy.take(b, a.now())); }
+  CHECK(a.pact().networks() == before);
+  n.air.run(40);
+  CHECK(n.all["Ana"].radio->connected());
+}
+
 // A fake tower and a pushy stranger.
 static void strangers() {
   Net n;
@@ -704,7 +739,7 @@ int main(int argc, char** argv) {
   const std::pair<const char*, void (*)()> tests[] = {
       {"both owners must agree", both_must_agree}, {"joined through others", through_others}, {"counting votes", counting}, {"voting", voting},
       {"votes and cheats", votes_and_cheats}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
-      {"the owner's key", owner_key}, {"strangers", strangers}, {"letting people in", letting_people_in}, {"scouting", scouting}};
+      {"the owner's key", owner_key}, {"strangers", strangers}, {"letting people in", letting_people_in}, {"scouting", scouting}, {"junk", junk}};
   for (const auto& t : tests) {
     if (argc > 1 && std::string(t.first).find(argv[1]) == std::string::npos) continue;
     const int before = failures;

@@ -3554,6 +3554,7 @@ void main() {
       }
     }
     Future<void> tap(WidgetTester t, Finder f) async {
+      if (f.evaluate().isEmpty) await t.scrollUntilVisible(f, 300, scrollable: find.byType(Scrollable).first);
       await t.ensureVisible(f.first);
       await wait(t, 1);
       await t.tap(f.first);
@@ -3584,6 +3585,11 @@ void main() {
       await t.pageBack();
       await wait(t);
     }));
+
+    for (final dark in [false, true]) {
+      testWidgets('untouched, ${dark ? 'night' : 'day'}', (t) => open(t, const NetworksScreen(), 'networks${dark ? '-night' : ''}', ready: ready, dark: dark, then: () => wait(t)));
+    }
+    testWidgets('on a small phone with large letters', (t) => open(t, const NetworksScreen(), 'networks-large', ready: ready, size: const Size(832, 1480), text: 2, then: () => wait(t)));
 
     testWidgets('one vote', (t) => open(t, VoteScreen(PretendNet.id('c1')), 'net-vote', ready: ready, then: () => wait(t)));
 
