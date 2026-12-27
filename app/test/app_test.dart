@@ -514,7 +514,7 @@ class PretendRadio extends Pipe {
     for (final (n, type, to, words) in [(1, 1, 'Public', 'I made it to camp'), (2, 1, 'Public', 'Running late'), (3, 2, 'Family', 'Please come and get me'), (4, 4, 'Public', 'Testing over LoRa')]) {
       say([0xD8, n, type, ...utf8.encode(to), 0, ...utf8.encode(words)]);
     }
-    for (var n = 5; n <= 12; n++) {
+    for (var n = 5; n <= 16; n++) {
       say([0xD8, n, 0, 0]); // a real radio tells about its empty places too
     }
   }
@@ -4159,7 +4159,7 @@ void main() {
     testWidgets('a question to a radio that just went away has no answer, and the report still has its log', (t) async {
       await connect(t);
       radio.status(tower: false);
-      expect(link.ready, hasLength(12));
+      expect(link.ready, hasLength(16));
       expect(link.written.map((m) => m.number), [1, 2, 3, 4]);
       radio.gone = true;
       addTearDown(() => radio.gone = false);

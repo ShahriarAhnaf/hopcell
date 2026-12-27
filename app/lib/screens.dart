@@ -801,7 +801,7 @@ class _SignalSheet extends StatelessWidget {
     4 => ('The radio doesn\'t know the time', 'Reconnect the app: it sets the clock.'),
     5 => ('No HopCell tower in range', _link.hasKey ? 'You have a key. The radio connects by itself when a tower is near.' : 'Go closer to a tower to ask for a key.'),
     6 => ('Waiting for an admin', 'Your request was sent. Read your code to an admin, so they know it is you.'),
-    7 => ('This radio is banned', 'Ask the owner or an admin of this network. A ban from all joined networks can only end with a vote.'),
+    7 => ('This radio is banned', 'The owner of that network can undo it. A ban from all joined networks only ends with a vote of the admins.'),
     8 => ('Your key no longer works', 'It expired or was removed. The radio is asking for a new one.'),
     10 => ('The tower has too many requests', 'It tries again by itself. Ask an admin to look at the waiting list.'),
     _ => ('The tower refused this radio', 'Check that you chose the right network and that the time is right.'),

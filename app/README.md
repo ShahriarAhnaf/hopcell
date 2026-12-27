@@ -8,13 +8,16 @@ Get it from the [latest release](https://github.com/bclml/hopcell/releases/lates
 |---|---|
 | `lib/radio/` | The connection, MeshCore's messages, and what the phone saves |
 | `lib/link.dart` | Talks to HopCell radios: voice, files, status |
-| `lib/home.dart` | The tabs: Contacts, Channels, Map and Settings |
-| `lib/contacts.dart`, `channels.dart`, `map.dart`, `settings.dart` | One file for each tab |
+| `lib/home.dart` | The tabs: Contacts, Channels, Map, Tools and Settings |
+| `lib/contacts.dart`, `channels.dart`, `map.dart`, `tools.dart`, `settings.dart` | One file for each tab |
 | `lib/chat.dart` | A conversation |
 | `lib/connect.dart` | Find your radio |
 | `lib/cards.dart` | Sharing contacts and channels by QR code or link |
 | `lib/remote.dart` | Signing in to repeaters and rooms |
 | `lib/screens.dart` | Signal, access, pins, updates and the emergency button |
+| `lib/boxes.dart`, `box_screens.dart`, `tower_backup.dart`, `recovery.dart` | Your own repeaters: relays, sensors, backup and recovery code |
+| `lib/networks.dart` | Your network, joining others, votes and bans |
+| `lib/signal_map.dart`, `tower_tools.dart` | The signal map, and the tools for towers |
 | `lib/voice.dart`, `opus.dart`, `files.dart` | Voice messages and small files |
 | `lib/update.dart` | Updates the app |
 | `lib/look.dart` | Colours, lettering and shapes |

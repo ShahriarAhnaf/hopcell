@@ -45,7 +45,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 4. **A client can have LoRa, HaLow, or both** (1.1). Those with both prefer HaLow and use LoRa as the fallback. People with ordinary MeshCore devices keep using LoRa and lose nothing.
 5. **No existing repeater has to change.** An owner may choose to turn theirs into a tower (4.3).
 6. Clients never relay voice or text for others. The one exception is passing on signed network notices (5.9).
-7. **Voice is sent as recorded messages.** Hold the button, speak, release, and it sends. **Only the owner and admins can talk live, and only during an emergency.** There are no phone-style calls.
+7. **Voice is sent as recorded messages.** Hold the button, speak and let go. In the app you then replay, erase or send it. The radio's own button sends at once. **Only the owner and admins can talk live, and only during an emergency.** There are no phone-style calls.
 8. **Voice never goes over the MeshCore channel.** A 10-second message would take about 6-7 seconds of its shared airtime at every hop.
 9. Every client has a **Public** voice channel, selected by default.
 10. **Nobody gets on Winternet without a key from an admin.** Each key is tied to one radio (5.4). Without one, a radio can only ask for access: no text, voice, listening or emergency button over HaLow.
@@ -342,7 +342,7 @@ Limits: one open request per device, and at most 5 new requests per tower per ho
 | Use it for | A lost radio, or someone leaving | Abuse |
 | Can the radio come back? | Yes, with a new pass from an admin | **No**, not even after a wipe |
 | Who can do it | Owner or an admin | Owner or an admin |
-| Who can undo it | - | Owner only |
+| Who can undo it | - | Owner only. A ban from the whole joined network ends with a vote (5.11) |
 
 - **A ban covers the radio's hardware ID, permanent ID and pass.** Towers keep the ban list for good and refuse even its access requests. Every ban is logged with the admin's name and reason.
 - **What a ban can't stop.** Someone who changes the firmware can make a radio report a false hardware ID, and anyone can buy another radio. Either way it looks like a new radio and **still needs an admin to approve it**, so check who is asking, in person where you can.
@@ -507,7 +507,7 @@ After a ban on their own towers, the other owners get a warning with the reason,
 
 **What is decided by vote.** **Every admin of every joined network has one vote,** and all votes count the same. The owner of a network is one of its admins. A spare radio of the owner has no extra vote. The owner's radio signs the list of its admins. **There is no limit on how many there are.** Someone who became an admin less than a day ago can be left out of a new vote.
 
-The list of admins and the vote paper name every admin, so they grow with the network. Up to 16 admins in each network they fit in one HaLow message, in the form that firmware 8 knows. Beyond that, firmware 9 uses a longer form, and sends it in parts of 1,200 bytes that the other side puts together. Memory sets the only bound: a tower or radio with extra memory holds about 3,000 votes, and one without it about 300, counted over all votes that it keeps. A new vote starts only if everyone's answer to it fits. The votes on older decisions may leave the saved memory first. The decisions themselves stay.
+The list of admins and the vote paper name every admin, so they grow with the network. Each admin is named by 12 bytes of their key, and the owner by the whole key. What doesn't fit in one HaLow message goes in parts of 1,200 bytes that the other side puts together. Memory sets the only bound: by estimate about 1,000 admins in all joined networks together on a tower or radio with extra memory, and about 200 on one without it. A new vote starts only if everyone's answer to it fits. Once a decision is old, a device may keep only its result and not the votes, so a tower that joins later may not learn of it.
 
 | Vote | What happens |
 |---|---|
@@ -538,7 +538,7 @@ The list of admins and the vote paper name every admin, so they grow with the ne
 - With two admins, the one who asks can remove the other's tower alone. That does no more than ending the link.
 - During its first 7 days in a group, a network with changed radios could bring in others without a vote. The admins can vote its towers out.
 - The owner's radio has to be on and near a tower to sign after a vote. With a vote on both sides, joining can take twice 5 days.
-- Radios with older firmware don't take part in votes. A device that joins later doesn't get decisions that were voted with firmware 7.
+- **Votes need firmware 9 on every tower and radio.** Firmware 7 and 8 named an admin by only 4 bytes of the key. Someone could make a key with the same 4 bytes and vote in that admin's place. Firmware 9 doesn't take their votes. What was decided before stays on the devices that know it, but open votes have to start again.
 - A banned person who erases their radio looks new. They still need an owner to approve them, and towers they have used before recognise the radio.
 - Voice and file limits are kept by each radio. Towers only limit how much one person sends in a minute, because they can't look inside private messages.
 
@@ -796,14 +796,14 @@ LoRa-only companions have no Winternet key. They can still text for help over Me
 | Recorded transmissions replayed | Counters and session keys; numbered, expiring notices (5.9) | - |
 | Fake Public traffic near a listener | Towers check a hop tag before relaying (5.8) | A member could forge a direct broadcast with the Public key |
 | Removed person keeps sending voice elsewhere | Signed notices, yearly expiry | A distant cluster may hear late |
-| Stranger connects to a pocket radio | Bluetooth pairing with a PIN | Someone holding both your radio and its PIN |
+| Stranger connects to a pocket radio or tower | Bluetooth pairing with a 6-digit code. Three wrong ones make a new code, and no new phone can pair for an hour | Someone holding both your radio and its code. A stranger nearby can use up the tries, so that you have to wait |
 | Lost pocket radio | Remove its pass; it holds no message history beyond unread texts | It could be used until removed |
 | Forged or unwanted text | MeshCore's own protection; blocking on the client | Winternet can't enforce its rules on MeshCore |
 | Tower battery drained by constant messages | Limits per person and per tower; low-battery steps (2.1) | A determined attacker can still shorten its life |
 | False or abusive emergency messages | Every use alerts admins and is logged; admins can revoke voice and channels; limits per person and per tower | Private emergency texts can't be fully blocked |
 | Banned radio is wiped and tries to rejoin | The ban covers its hardware ID, and joining needs an admin (5.4, 5.5) | Changed firmware can report a false ID, and people can buy another radio; an admin must still approve either |
 | Someone tries to open another person's gate | Only people on the tower's own list, with a signed order and a code that works once (5.10) | Someone holding both an allowed radio and its unlocked phone, or opening the box |
-| Someone tries to push out a tower or person that others want to keep | Votes signed by each admin, 80% yes, and at least half voting (5.11) | A network with more admins has more votes |
+| Someone tries to push out a tower or person that others want to keep | Votes signed by each admin, 80% yes, and at least half voting. An admin is named by 12 bytes of the key, too many to imitate (5.11) | A network with more admins has more votes |
 | Someone tries to take over a tower | It is locked to its owner over USB only; admins have no access | Someone with a USB cable at the tower can erase it, but not use its relays as its owner |
 | Jamming | Voice and text use different parts of the band | Can't be fully prevented |
 
