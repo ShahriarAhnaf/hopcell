@@ -1746,6 +1746,26 @@ void main() {
     await t.pump(const Duration(seconds: 1));
   }
 
+  testWidgets('bars on a MeshCore radio', (t) async {
+    radio.hopcell = false;
+    addTearDown(() => radio.hopcell = true);
+    await open(t, bar(), 'signal-meshcore', then: () async {
+      expect(mesh.signal.$1, 5); // the last packet from before
+      expect(find.byType(Bars), findsOneWidget);
+      expect(find.text('LoRa'), findsOneWidget);
+      radio.say([0x88, 0xF0, 0xA0, 1, 2, 3]); // a weaker one changes nothing
+      expect(mesh.signal.$1, 5);
+      await t.tap(find.byType(Bars));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.textContaining('Signal: 5 of 5'), findsOneWidget);
+    });
+  });
+  testWidgets('bars without a radio', (t) async {
+    await t.pumpWidget(app(bar()));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(Bars), findsOneWidget);
+    expect(find.text('Connect'), findsOneWidget);
+  });
   testWidgets('bars, registered', (t) => open(t, bar(), 'signal-registered', then: () async {
     await tapPill(t);
     expect(find.text('Registered'), findsOneWidget);

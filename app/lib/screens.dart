@@ -558,13 +558,13 @@ class SignalPill extends StatelessWidget {
     listenable: Listenable.merge([_link, _radio]),
     builder: (context, _) {
       final l = Look.of(context), s = _link.status;
-      final on = _radio.isOn, bars = on && _link.isHopCell && s != null && !s.isTower;
+      final on = _radio.isOn, hop = _link.isHopCell, tower = on && hop && (s?.isTower ?? false), many = !on ? 0 : hop ? _link.bars : _radio.signal.$1;
       final links = RadioLink.all();
       if (on && links.isEmpty) return const SizedBox.shrink();
-      final color = _link.hasKey ? l.ok : l.red;
+      final color = !on ? l.soft : !hop || _link.hasKey ? l.ok : l.red;
       final words = !on
           ? 'No radio connected'
-          : [if (bars) '${_link.hasKey ? 'Registered' : 'Not registered'}, ${_link.bars} of 5 bars', for (final x in links) '${x.name} ${x.words}'].join('. ');
+          : [if (!tower) '${!hop ? '' : _link.hasKey ? 'Registered, ' : 'Not registered, '}$many of 5 bars', for (final x in links) '${x.name} ${x.words}'].join('. ');
       return Tooltip(
         message: words,
         child: Semantics(
@@ -585,8 +585,9 @@ class SignalPill extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (!tower) ...[Bars(many, color: color), const SizedBox(width: 6)],
                         if (!on) ...[Icon(Icons.link_off, size: 20, color: l.red), const SizedBox(width: 6), Text('Connect', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: l.ink))],
-                        if (bars) ...[Bars(_link.bars, color: color), const SizedBox(width: 4), Icon(_link.hasKey ? Icons.check : Icons.close, size: 16, color: color), const SizedBox(width: 8)],
+                        if (on && hop && !tower) ...[Icon(_link.hasKey ? Icons.check : Icons.close, size: 16, color: color), const SizedBox(width: 8)],
                         if (on)
                           Column(
                             mainAxisSize: MainAxisSize.min,
@@ -636,7 +637,7 @@ class _SignalSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _link,
+    listenable: Listenable.merge([_link, _radio]),
     builder: (context, _) {
       if (!_link.isHopCell || _link.status?.isTower == true) {
         return SafeArea(
@@ -650,7 +651,11 @@ class _SignalSheet extends StatelessWidget {
                 const SizedBox(height: 12),
                 const RadioLinks(),
                 const SizedBox(height: 12),
-                Text(_link.isHopCell ? 'To measure the signal where it stands, use "Test a tower spot" in the Settings tab.' : 'Text goes over LoRa. Voice, signal bars and network keys need a HopCell radio.'),
+                Text(_link.isHopCell ? 'To measure the signal where it stands, use "Test a tower spot" in the Settings tab.' : 'Text goes over LoRa. Voice and network keys need a HopCell radio.'),
+                if (!_link.isHopCell) ...[
+                  const SizedBox(height: 12),
+                  Text(_radio.signal.$1 == 0 ? 'Signal: nothing heard yet' : 'Signal: ${_radio.signal.$1} of 5 (${_radio.signal.$2} dBm), from the strongest radio it heard in the last half hour.'),
+                ],
               ],
             ),
           ),

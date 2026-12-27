@@ -197,6 +197,7 @@ class MeshRadio extends ChangeNotifier {
     _pipe = pipe;
     _turn = _sending = Future.value();
     _draining = false;
+    _heardAt.clear();
     pipe.frames.listen(_take);
     unawaited(pipe.ended.then((_) {
       if (_pipe != pipe) return;
@@ -234,6 +235,7 @@ class MeshRadio extends ChangeNotifier {
       await readChannels();
       await _drain();
       await _readBattery();
+      if (!(about?.board ?? '').contains('HopCell')) await _firstSignal();
     } catch (e) {
       onEvent?.call('Reading the radio stopped: ${e.runtimeType}');
     } finally {
@@ -386,6 +388,9 @@ class MeshRadio extends ChangeNotifier {
           _contacts.remove(hex(f.sublist(1, 33)));
           _keep();
           notifyListeners();
+        case 0x88 when f.length > 2: // a packet it heard, and how well
+          final r = FrameReader(f);
+          _hear(r.i8() / 4, r.i8());
         case 0x82:
           _delivered(FrameReader(f).u32());
         case 0x83:
@@ -395,6 +400,32 @@ class MeshRadio extends ChangeNotifier {
       onEvent?.call('Bad frame ${f[0]}: ${e.runtimeType}');
     }
     _frames.add(f);
+  }
+
+  final List<(DateTime at, double snr, int rssi)> _heardAt = [];
+
+  void _hear(double snr, int rssi) {
+    final before = signal;
+    _heardAt.add((DateTime.now(), snr, rssi));
+    if (signal.$1 != before.$1) notifyListeners();
+  }
+
+  /// Five bars for the strongest LoRa radio that this one heard in the last half hour, on the same
+  /// scale as HopCell's own. 0: it heard nothing.
+  (int bars, int rssi) get signal {
+    final from = DateTime.now().subtract(const Duration(minutes: 30));
+    _heardAt.removeWhere((x) => x.$1.isBefore(from));
+    if (_heardAt.isEmpty) return (0, 0);
+    final best = _heardAt.reduce((a, b) => b.$2 > a.$2 ? b : a), snr = best.$2;
+    return (snr >= 8 ? 5 : snr >= 4 ? 4 : snr >= 0 ? 3 : snr >= -4 ? 2 : 1, best.$3);
+  }
+
+  /// The last packet from before the app connected, so the bars don't start empty.
+  Future<void> _firstSignal() async {
+    try {
+      final r = FrameReader(await ask([56, 1], {24}), 4), rssi = r.i8();
+      if (rssi != 0) _hear(r.i8() / 4, rssi);
+    } catch (_) {} // older radios don't have it
   }
 
   Future<void> _refresh(Uint8List key) async {

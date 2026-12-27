@@ -117,7 +117,7 @@ class SettingsTab extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: bigLetters(context) ? CrossAxisAlignment.start : CrossAxisAlignment.end,
                       children: [
-                        if (hop && !tower) ...[Semantics(label: '${_link.bars} of 5 bars', child: Bars(_link.bars, height: 92, color: _link.hasKey ? l.ok : l.red)), const SizedBox.square(dimension: 20)],
+                        if (!tower) ...[Semantics(label: '${hop ? _link.bars : _radio.signal.$1} of 5 bars', child: Bars(hop ? _link.bars : _radio.signal.$1, height: 92, color: !hop || _link.hasKey ? l.ok : l.red)), const SizedBox.square(dimension: 20)],
                         Flexible(
                           fit: bigLetters(context) ? FlexFit.loose : FlexFit.tight,
                           child: Column(
