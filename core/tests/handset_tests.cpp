@@ -548,6 +548,63 @@ static void help_over_lora() {
   CHECK(pressed() == start + "At 49.10000, -123.20000. Last GPS lock: 9 min ago");
   wait(6 * 60);
   CHECK(pressed() == start + "No location available. Last GPS lock: 15 min ago");
+  // A radio with no GPS says where the phone measured it, how exact, and how old.
+  auto phone = [&](int32_t lat, int32_t lon, uint32_t metres, uint32_t ago) {
+    Bytes f{0xCF};
+    for (const uint32_t v : {uint32_t(lat), uint32_t(lon)}) for (int i = 0; i < 4; i++) f.push_back(uint8_t(v >> 8 * i));
+    for (const uint32_t v : {metres, ago}) { f.push_back(uint8_t(v)); f.push_back(uint8_t(v >> 8)); }
+    a.h->from_app(f);
+  };
+  phone(49200000, -123300000, 12, 125);
+  CHECK(pressed() == start + "At 49.20000, -123.30000, within 12 m. Last GPS lock: 2 min ago");
+  phone(95000000, 0, 12, 0);  // not a place
+  CHECK(pressed().find("49.20000") != std::string::npos);
+  a.h->from_app({0xCF});  // the phone's GPS was turned off
+  CHECK(pressed() == start + "No location available. No GPS lock.");
+  phone(-49123450, -123123450, 65000, 0);
+  const std::string longest = pressed();
+  CHECK(longest == start + "At -49.12345, -123.12345, within 9999 m. Last GPS lock: under 1 min ago");
+  CHECK(longest.size() + 21 <= hopcell::max_text);  // with a name of 24 letters
+  phone(49200000, -123300000, 12, 15 * 60);
+  CHECK(pressed() == start + "No location available. Last GPS lock: 15 min ago");
+  // Its own GPS always comes first.
+  a.h->measured(49100000, -123200000);
+  a.h->from_app({0xCF});
+  CHECK(a.h->devices.set("gps 15 16").empty());
+  phone(49200000, -123300000, 12, 0);
+  CHECK(pressed() == start + "At 49.10000, -123.20000. Last GPS lock: under 1 min ago");
+}
+
+// Adverts say where a radio is only if its owner wants that.
+static void place_in_adverts() {
+  Town t({"Ana", "Ben"});
+  auto a = std::make_unique<App>(t, "Ana");
+  App b(t, "Ben");
+  std::vector<Bytes> air;
+  auto sent = [&](const Bytes& ask) {
+    a->h->lora_send = [&](const Bytes& p) { air.push_back(p); return true; };
+    air.clear();
+    const Bytes said = a->ask(ask);
+    const Bytes p = air.empty() ? Bytes(said.begin() + 1, said.end()) : air[0];
+    b.h->mesh.receive(p);
+    Bytes place;
+    for (int32_t v : {49100000, -123200000}) for (int i = 0; i < 4; i++) place.push_back(uint8_t(uint32_t(v) >> 8 * i));
+    return std::search(p.begin(), p.end(), place.begin(), place.end()) != p.end();
+  };
+  a->ask(Bytes{14, 0xE0, 0x36, 0xED, 0x02, 0x00, 0x1E, 0xA8, 0xF8});
+  const Bytes hello{1, 0, 0, 0, 0, 0, 0, 0, 'x'};
+  a->h->measured(49100000, -123200000);
+  CHECK(a->ask(hello)[45] == 0 && !sent({7, 1}) && !sent({17}));
+  CHECK(a->ask({38, 0, 0, 1, 0})[0] == 0);
+  CHECK(a->ask(hello)[45] == 1 && sent({7, 1}) && sent({7, 0}) && sent({17}));
+  // The one it sends by itself too, and it remembers.
+  a.reset();
+  a = std::make_unique<App>(t, "Ana");
+  CHECK(a->h->shares_place() && !sent({7, 1}));  // no place yet, so none to say
+  a->h->measured(49100000, -123200000);
+  CHECK(sent({7, 1}));
+  a->ask({38, 0, 0, 0, 0});
+  CHECK(!a->h->shares_place() && !sent({7, 1}));
 }
 
 // What a hub on the USB cable uses, and how people show up in each other's contacts.
@@ -810,7 +867,7 @@ int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
-      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"place in adverts", place_in_adverts}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
     const int before = failures;

@@ -1,5 +1,6 @@
 // The Settings tab: the radio, the app, and everything that belongs to them.
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/material.dart';
 
@@ -10,6 +11,7 @@ import 'knob_screens.dart';
 import 'link.dart';
 import 'look.dart';
 import 'notices.dart';
+import 'place.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart';
@@ -160,9 +162,9 @@ class SettingsTab extends StatelessWidget {
               Panel(children: [
                 act(Icons.badge_outlined, 'Name', me.name, () => unawaited(_name(context))),
                 act(Icons.cell_tower, 'LoRa', '${loraWords(me)}, ${me.power} dBm', () => goTo(context, const LoraScreen())),
-                act(Icons.place_outlined, 'Position', _radio.hasPlace ? '${me.lat.toStringAsFixed(5)}, ${me.lon.toStringAsFixed(5)}' : 'Not set', () => goTo(context, const PlaceScreen())),
+                act(Icons.place_outlined, 'Location', _radio.hasPlace ? '${me.lat.toStringAsFixed(5)}, ${me.lon.toStringAsFixed(5)}' : 'Not set', () => goTo(context, const PlaceScreen())),
                 if (!hop) act(Icons.tune, 'All radio settings', 'Everything this radio can be set to', () => goTo(context, const RadioSettingsScreen())),
-                act(Icons.campaign_outlined, 'Tell others you are here', 'Sends your name over LoRa', () => unawaited(sayHello(context))),
+                act(Icons.campaign_outlined, 'Tell others you are here', me.sharePlace != 0 && _radio.hasPlace ? 'Sends your name and location over LoRa' : 'Sends your name over LoRa', () => unawaited(sayHello(context))),
                 act(Icons.restart_alt, 'Restart the radio', _radio.about?.board ?? '', () => unawaited(_restart(context))),
               ]),
               const SizedBox(height: 14),
@@ -259,9 +261,15 @@ class PlaceScreen extends StatefulWidget {
 }
 
 class _PlaceScreenState extends State<PlaceScreen> {
-  late final SelfInfo _was = _radio.self!;
-  late final _place = TextEditingController(text: _radio.hasPlace ? '${_was.lat.toStringAsFixed(5)}, ${_was.lon.toStringAsFixed(5)}' : '');
-  late bool _share = _was.sharePlace != 0;
+  final _gps = PhoneGps.instance;
+  late final _place = TextEditingController(text: _radio.hasPlace ? '${_radio.self!.lat.toStringAsFixed(5)}, ${_radio.self!.lon.toStringAsFixed(5)}' : '');
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _gps.look();
+  }
 
   @override
   void dispose() {
@@ -272,29 +280,117 @@ class _PlaceScreenState extends State<PlaceScreen> {
   Future<void> _save({bool clear = false}) async {
     final p = clear ? [0.0, 0.0] : _place.text.split(',').map((x) => double.tryParse(x.trim())).toList();
     if (p.length != 2 || p[0] == null || p[1] == null || p[0]!.abs() > 90 || p[1]!.abs() > 180) return say(context, 'Write it as two numbers: 51.01000, -104.00000');
-    final ok = await attempt(context, () => _radio.setPlace(p[0]!, p[1]!, share: !clear && _share), done: clear ? 'Position removed.' : 'Saved in the radio.');
+    final ok = await attempt(context, () => _radio.setPlace(p[0]!, p[1]!, share: !clear && _radio.self!.sharePlace != 0), done: clear ? 'Location removed.' : 'Saved in the radio.');
     if (ok && mounted) Navigator.pop(context);
   }
 
+  Future<void> _once(Future<void> Function() f) async {
+    setState(() => _busy = true);
+    await f();
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _phone(bool on) => _once(() async {
+    if (!await _gps.turn(on: on) && mounted) say(context, 'Android didn\'t allow the location. You can allow it in the phone\'s settings, under Apps, HopCell, Permissions.');
+  });
+
+  /// What the phone measured last, and whether that is good enough.
+  String get _now {
+    final p = _gps.last;
+    if (p == null) return 'Looking for your location...';
+    final exact = p.metres <= PhoneGps.metres;
+    return 'Last: within ${p.metres.ceil()} m, ${p.minutes < 1 ? 'just now' : '${p.minutes.floor()} min ago'}.${exact ? '' : ' Not exact enough for your regular location yet.'}';
+  }
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Position')),
-    body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          TextField(controller: _place, decoration: const InputDecoration(labelText: 'Latitude, longitude', hintText: '51.01000, -104.00000')),
-          const SizedBox(height: 8),
-          Text('On the Map tab you can hold your finger on a place to put it here.', style: softText(context, 15.5)),
-          if (_link.isHopCell)
-            Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text('Goes out when you tell others you are here. An emergency uses GPS instead.', style: softText(context, 15.5)))
-          else
-            SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Share it with others'), subtitle: const Text('Everyone who hears your radio can see it on their map'), value: _share, onChanged: (v) => setState(() => _share = v)),
-          const SizedBox(height: 12),
-          FilledButton(onPressed: () => unawaited(_save()), child: const Text('Save')),
-          if (_radio.hasPlace) TextButton(onPressed: () => unawaited(_save(clear: true)), child: const Text('Remove my position')),
-        ],
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([_gps, everything()]),
+    builder: (context, _) {
+      final own = _gps.own == true, old = PhoneGps.tooOld, on = PhoneGps.isOn && !own && !old, me = _radio.self;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Location')),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Use my phone\'s GPS'),
+                subtitle: Text(own ? 'Not needed: your radio has its own GPS' : old ? 'Update your radio\'s firmware first' : 'For a radio without GPS. Checked every 5 minutes while it is connected, which uses more of the phone\'s battery'),
+                value: on,
+                onChanged: own || old || _busy || !_radio.isOn ? null : (v) => unawaited(_phone(v)),
+              ),
+              if (on) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_now, style: softText(context, 15.5))),
+              if (!old)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Put my location in adverts'),
+                  subtitle: const Text('Everyone who hears your radio can see it on their map'),
+                  value: (me?.sharePlace ?? 0) != 0,
+                  onChanged: me == null || _busy || !_radio.isOn ? null : (v) => unawaited(_once(() => attempt(context, () => _radio.sharePlace(on: v)))),
+                )
+              else
+                Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text('Goes out when you tell others you are here. An emergency uses GPS instead.', style: softText(context, 15.5))),
+              const SizedBox(height: 16),
+              Text('GPS accuracy', style: smallTitle(context)),
+              Text('How exact the phone\'s GPS must be. A smaller number takes longer, and may never work indoors.', style: softText(context, 15.5)),
+              const SizedBox(height: 12),
+              _Exact('Regular location', PhoneGps.metres, (v) => _gps.setMetres(v, sos: false)),
+              Text('A rougher location isn\'t used.', style: softText(context, 15.5)),
+              const SizedBox(height: 12),
+              _Exact('Emergency messages', PhoneGps.sosMetres, (v) => _gps.setMetres(v, sos: true)),
+              Text('An SOS always goes out at once, with the best location so far. If that isn\'t exact enough, the phone looks for up to 45 seconds more and sends a better one.', style: softText(context, 15.5)),
+              if (!on) ...[
+                const SizedBox(height: 24),
+                Text('Set it by hand', style: smallTitle(context)),
+                const SizedBox(height: 8),
+                TextField(controller: _place, decoration: const InputDecoration(labelText: 'Latitude, longitude', hintText: '51.01000, -104.00000')),
+                const SizedBox(height: 8),
+                Text('On the Map tab you can hold your finger on a place to put it here. An SOS never uses this one.', style: softText(context, 15.5)),
+                const SizedBox(height: 12),
+                FilledButton(onPressed: me == null ? null : () => unawaited(_save()), child: const Text('Save')),
+                if (_radio.hasPlace) TextButton(onPressed: () => unawaited(_save(clear: true)), child: const Text('Remove my location')),
+              ],
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// A slider for how exact a location must be.
+class _Exact extends StatefulWidget {
+  final String title;
+  final int metres;
+  final void Function(int metres) onSet;
+  const _Exact(this.title, this.metres, this.onSet);
+  @override
+  State<_Exact> createState() => _ExactState();
+}
+
+class _ExactState extends State<_Exact> {
+  late double _at = max(0, PhoneGps.steps.indexOf(widget.metres)).toDouble();
+
+  static String _words(double at) {
+    final m = PhoneGps.steps[at.round()];
+    return m < 1000 ? 'Within $m m' : 'Within ${m ~/ 1000} km';
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text('${widget.title}: ${_words(_at).toLowerCase()}', style: rowTitle(context)),
+      Slider(
+        value: _at,
+        max: PhoneGps.steps.length - 1,
+        divisions: PhoneGps.steps.length - 1,
+        label: _words(_at),
+        semanticFormatterCallback: _words,
+        onChanged: (v) => setState(() => _at = v),
+        onChangeEnd: (v) => widget.onSet(PhoneGps.steps[v.round()]),
       ),
-    ),
+    ],
   );
 }

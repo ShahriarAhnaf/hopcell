@@ -103,7 +103,10 @@ class Handset : public DeviceSettings {
   void contact_closed();
   size_t selected() const { return selected_; }
   void set_place(int32_t lat, int32_t lon) { lat_ = lat; lon_ = lon; }  // chosen by its owner
-  void measured(int32_t lat, int32_t lon) { set_place(lat, lon); fix_ = {lat, lon, seconds_, true}; }  // from GPS
+  void measured(int32_t lat, int32_t lon) { set_place(lat, lon); fix_ = {lat, lon, seconds_, true}; phone_fix_ = false; }  // from GPS
+  // The phone's GPS, for a radio that has none. It is only used in an emergency.
+  void measured_by_phone(int32_t lat, int32_t lon, uint32_t metres, uint32_t seconds_ago);
+  bool shares_place() const { return share_; }
 
   std::function<void(Signal, int)> on_signal;
   std::function<bool(const Incoming&)> on_sound;       // for a speaker on the radio itself. True if it plays
@@ -192,9 +195,12 @@ class Handset : public DeviceSettings {
   uint8_t app_version_ = 0;
   uint32_t seconds_ = 0, last_status_ = 0;
   int32_t lat_ = 0, lon_ = 0;
+  bool share_ = false;  // whether adverts say where this radio is. Its owner's choice
+  Bytes advert(bool flood) const;
   // An emergency only ever says a place that GPS measured in the last 15 minutes.
   static constexpr uint32_t fix_lasts = 15 * 60;
-  struct Fix { int32_t lat = 0, lon = 0; uint32_t at = 0; bool known = false; } fix_;
+  struct Fix { int32_t lat = 0, lon = 0; uint32_t at = 0; bool known = false; uint32_t metres = 0; } fix_;  // metres: how exact, or 0
+  bool phone_fix_ = false;
   std::string last_fix() const;
 };
 

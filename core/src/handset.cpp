@@ -245,6 +245,7 @@ void Handset::start() {
       if (r.ok()) x = y;
     }
   }
+  if (const auto s = storage_.get("share")) share_ = s->size() == 1 && (*s)[0];
   if (const auto t = storage_.get("talk")) {
     Reader r(*t);
     Place p;
@@ -371,9 +372,12 @@ void Handset::announce() {
     announce_at_ = seconds_ + 10 + wait % 60;
   }
   if (seconds_ < announce_at_) return;
-  mesh.advert_now(node_.name());
+  const Bytes a = advert(true);
+  if (!lora_send || !lora_send(a)) node_.send_mesh(a);
   announce_at_ = seconds_ + announce_every;
 }
+
+Bytes Handset::advert(bool flood) const { return mesh.advert(node_.name(), flood, share_ ? lat_ : 0, share_ ? lon_ : 0); }
 
 // --- Ready-made messages and buttons ---
 
@@ -475,7 +479,14 @@ std::string Handset::last_fix() const {
   if (!fix_.known) return "";
   const uint32_t age = seconds_ - fix_.at, m = age / 60;
   const std::string ago = m < 1 ? "under 1 min" : m < 120 ? std::to_string(m) + " min" : m < 48 * 60 ? std::to_string(m / 60) + " h" : std::to_string(m / 1440) + " days";
-  return (age < fix_lasts ? degrees(fix_.lat) + ", " + degrees(fix_.lon) : std::string(RadioNode::no_place)) + ". Last GPS lock: " + ago + " ago";
+  const std::string exact = fix_.metres ? ", within " + std::to_string(fix_.metres) + " m" : "";
+  return (age < fix_lasts ? degrees(fix_.lat) + ", " + degrees(fix_.lon) + exact : std::string(RadioNode::no_place)) + ". Last GPS lock: " + ago + " ago";
+}
+
+void Handset::measured_by_phone(int32_t lat, int32_t lon, uint32_t metres, uint32_t seconds_ago) {
+  if (devices.get("gps")) return;  // its own is better: it is where the radio is
+  fix_ = {lat, lon, seconds_ - seconds_ago, true, std::max<uint32_t>(1, std::min<uint32_t>(metres, 9999))};
+  phone_fix_ = true;
 }
 
 void Handset::emergency_held() {
@@ -873,7 +884,7 @@ void Handset::from_app(const Bytes& f) {
       add(b, node_.key());
       le32(b, uint32_t(lat_));
       le32(b, uint32_t(lon_));
-      b.insert(b.end(), {0, 0, 0, 0});
+      b.insert(b.end(), {0, uint8_t(share_), 0, 0});
       le32(b, lora.khz);
       le32(b, lora.bandwidth_hz);
       b.push_back(lora.spreading);
@@ -915,7 +926,7 @@ void Handset::from_app(const Bytes& f) {
       return ok();
     }
     case 7: {
-      const Bytes a = mesh.advert(node_.name(), n >= 2 && f[1] == 1, lat_, lon_);
+      const Bytes a = advert(n >= 2 && f[1] == 1);
       if (!lora_send || !lora_send(a)) node_.send_mesh(a);
       return ok();
     }
@@ -983,7 +994,7 @@ void Handset::from_app(const Bytes& f) {
     case 17: {  // this radio's contact card
       if (n >= 33) return error(1);
       Bytes b{11};
-      const Bytes a = mesh.advert(node_.name(), true, lat_, lon_);
+      const Bytes a = advert(true);
       b.insert(b.end(), a.begin(), a.end());
       return frame(b);
     }
@@ -1025,7 +1036,13 @@ void Handset::from_app(const Bytes& f) {
       if (f[1] >= first_group && f[1] < channel_count && name.empty()) return node_.leave_group(slots_[f[1] - first_group]) ? ok() : error(2);
       return error(3);
     }
-    case 38: case 58: return ok();  // settings that make no difference here
+    case 38:  // of these, only whether adverts say where it is makes a difference here
+      if (n >= 4 && share_ != (f[3] != 0)) {
+        share_ = f[3] != 0;
+        storage_.put("share", {uint8_t(share_)});
+      }
+      return ok();
+    case 58: return ok();
     case 40: return frame({21});
     case 59: return frame({25, 0, 0});
     default: return error(1);
@@ -1080,6 +1097,17 @@ void Handset::hopcell_command(const Bytes& f) {
     }
     case 0xC1: command(whole_line(f)); return done(0xC1, true);
     case 0xCB: return part_of_line(f);
+    case 0xCF: {  // where the phone is: latitude 4, longitude 4, metres 2, seconds ago 2. Without those, forget it
+      if (n == 1) {
+        if (phone_fix_) fix_ = {};
+        phone_fix_ = false;
+        return;
+      }
+      if (n != 13) return;
+      const int32_t lat = int32_t(le32(&f[1])), lon = int32_t(le32(&f[5]));
+      if (std::abs(int64_t(lat)) > 90000000 || std::abs(int64_t(lon)) > 180000000) return;
+      return measured_by_phone(lat, lon, f[9] | f[10] << 8, f[11] | f[12] << 8);
+    }
     case 0xC2: {  // start of a recording: token 8, place 1 + key 32, codec, seconds, range, emergency, size 3
       if (n != 49) return done(0xC2, false);
       Upload u;

@@ -884,6 +884,14 @@ class MeshRadio extends ChangeNotifier {
     await _change([38, s.addByHand, s.telemetry, share ? 1 : 0, s.acks]);
   }
 
+  /// The same place setting, without touching who may see it.
+  Future<void> movePlace(double lat, double lon) => _change([14, ...le32((lat * 1e6).round()), ...le32((lon * 1e6).round())]);
+
+  Future<void> sharePlace({required bool on}) {
+    final s = self!;
+    return _change([38, s.addByHand, s.telemetry, on ? 1 : 0, s.acks]);
+  }
+
   /// [far]: repeaters pass it on.
   Future<void> advertise({required bool far}) => order([7, far ? 1 : 0]);
   Future<void> restart() => send([19, ...utf8.encode('reboot')]);

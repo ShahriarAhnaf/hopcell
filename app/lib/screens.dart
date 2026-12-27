@@ -139,7 +139,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
     _link.event('Emergency used, ${went ? 'taken by the radio' : 'NOT taken by the radio'}');
     if (mounted) setState(() => _said = went ? '$words${here != null && here.fresh ? '\nIt says where you are.' : ''}' : 'NOT SENT. $words Find help another way.');
     if (_voice && mounted) await _speak();
-    if (went && (here == null || here.minutes >= 1)) await _sendPlace(here != null && here.fresh);
+    if (went && (here == null || here.minutes >= 1 || here.metres > PhoneGps.sosMetres)) await _sendPlace(here != null && here.fresh ? here : null);
   }
 
   Future<void> _speak() async {
@@ -152,19 +152,20 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
     _end = Timer(const Duration(seconds: 30), _finish);
   }
 
-  /// The phone's newest place, in a second message, once it has one. An older one is never sent.
-  Future<void> _sendPlace(bool had) async {
+  /// The phone's newest place, in a second message, once it has one. An old one is never sent, nor one
+  /// that is rougher than what went out already and not as exact as was asked for.
+  Future<void> _sendPlace(Place? had) async {
     final first = _said;
     if (mounted) setState(() => _said = '$first\nFinding where you are...');
     final here = await findPlace();
     var went = false;
-    if (here != null && here.fresh) {
+    if (here != null && here.fresh && (had == null || here.metres <= PhoneGps.sosMetres || here.metres < had.metres)) {
       for (final c in _public ? _radio.channels.where(openToAll).toList() : [_to]) {
         if ((await _asText(c, 'SOS. ${inSos(here)}')).$1) went = true;
       }
     }
     if (!mounted) return;
-    setState(() => _said = '$first${went ? '\nYour place was sent too.' : had ? '' : '\nNo location available. Write below where you are.'}');
+    setState(() => _said = '$first${went ? '\nYour place was sent too.' : had != null ? '' : '\nNo location available. Write below where you are.'}');
   }
 
   Future<void> _finish() async {

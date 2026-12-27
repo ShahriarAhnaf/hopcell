@@ -9,6 +9,7 @@ import 'link.dart';
 import 'look.dart';
 import 'notices.dart';
 import 'old.dart';
+import 'place.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;
@@ -19,6 +20,7 @@ Future<void> main() async {
   await _radio.load();
   await _link.attach();
   Notices.start();
+  PhoneGps.instance.start();
   unawaited(bringOld(_radio));
   _radio.reconnect();
   runApp(const HopCellApp());
@@ -42,6 +44,7 @@ class _HopCellAppState extends State<HopCellApp> {
 
   void _resume() {
     Notices.seen();
+    PhoneGps.instance.again();
     _radio.reconnect();
   }
 

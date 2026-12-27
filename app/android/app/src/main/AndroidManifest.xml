@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <!-- The radio. On Android 11 and older, looking for Bluetooth radios counts as location.
-         On newer ones, location is only for the coordinates in an SOS. -->
+         On newer ones, location is for the coordinates in an SOS, and for a radio without its own GPS
+         if its owner turns that on. -->
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="31" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -12,6 +13,7 @@
     <!-- Staying connected while the app is closed, and telling about messages -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The background map, updates, and radios on the local network -->
@@ -46,7 +48,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <service android:name=".StayConnected" android:exported="false" android:foregroundServiceType="connectedDevice" android:stopWithTask="true" />
+        <service android:name=".StayConnected" android:exported="false" android:foregroundServiceType="connectedDevice|location" android:stopWithTask="true" />
         <receiver android:name=".NoticeButton" android:exported="false" />
         <!-- The app's own updates -->
         <provider

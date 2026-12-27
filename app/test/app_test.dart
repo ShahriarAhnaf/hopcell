@@ -25,6 +25,7 @@ import 'package:hopcell/main.dart';
 import 'package:hopcell/map.dart';
 import 'package:hopcell/notices.dart';
 import 'package:hopcell/old.dart';
+import 'package:hopcell/place.dart';
 import 'package:hopcell/radio/frames.dart';
 import 'package:hopcell/radio/pipe.dart';
 import 'package:hopcell/radio/radio.dart';
@@ -58,6 +59,9 @@ class PretendRadio extends Pipe {
   final sent = <List<int>>[];
   bool empty = false, hopcell = true, helps = true;
   int battery = 4000; // millivolts
+  int version = 5, share = 0;
+  double lat = 51.01, lon = -104;
+  String gps = '', vars = 'gps:1,gps_interval:60'; // a HopCell radio's GPS wires, and what a MeshCore radio has
   int wait = 60000; // how long an answer to a text may take
   final texts = <String>[];
   final held = <List<int>>[]; // messages waiting in the radio
@@ -159,7 +163,7 @@ class PretendRadio extends Pipe {
       case 22:
         say([13, protocol, 50, 16, ...List.filled(16, 0), ...fixedText(hopcell ? 'HopCell radio' : 'Some board', 40), ...fixedText('1', 20), 0, 1]);
       case 1:
-        say([5, 1, 20, 22, ...key(99), ...le32(empty ? 0 : 51010000), ...le32(empty ? 0 : -104000000), 0, 1, 0, 0, ...le32(910525), ...le32(62500), 7, 5, ...utf8.encode(name)]);
+        say([5, 1, 20, 22, ...key(99), ...le32(empty ? 0 : (lat * 1e6).round()), ...le32(empty ? 0 : (lon * 1e6).round()), 0, share, 0, 0, ...le32(910525), ...le32(62500), 7, 5, ...utf8.encode(name)]);
       case 4:
         final all = empty ? <Contact>[] : people;
         say([2, ...le32(all.length)]);
@@ -194,8 +198,16 @@ class PretendRadio extends Pipe {
         say([25, 2, 0]);
       case 43:
         say([23, ...le32(0), ...le32(1000)]);
+      case 14:
+        final p = FrameReader(f);
+        lat = p.i32() / 1e6;
+        lon = p.i32() / 1e6;
+        say([0]);
+      case 38:
+        share = f[3];
+        say([0]);
       case 40:
-        say([21, ...utf8.encode('gps:1,gps_interval:60')]);
+        say([21, ...utf8.encode(vars)]);
       case 64:
         say([28]);
       case 56:
@@ -253,6 +265,7 @@ class PretendRadio extends Pipe {
       'emergency|Emergency button|pin||emergency 21',
       'talk|Talk button|pin||',
       'switch|Rotary switch|position 1,position 2,position 3,position 4||switch 38 39 40 41',
+      'gps|GPS|receive,send|speed|$gps',
       'battery|Battery voltage (lithium-ion)|pin|divider|battery 1 200',
       'lora|LoRa radio (MeshCore KISS modem)|receive,send||lora 17 18',
       'bme280|Temperature, humidity and pressure (BME280)|data,clock||bme280 8 9',
@@ -266,7 +279,7 @@ class PretendRadio extends Pipe {
   }
 
   void status({required bool tower, bool connected = true}) {
-    say([0xD0, 1, (connected ? 1 : 0) | 2 | 4 | 8 | 16 | 64, tower ? 0xFF : 5, 87, 2, 0, 0, 0, 0xA0, 0x0F, 0, ...utf8.encode('Hilltop'), 0, ...utf8.encode('4 C, 61% humidity')]);
+    say([0xD0, 1, (connected ? 1 : 0) | 2 | 4 | 8 | 16 | 64, tower ? 0xFF : 5, 87, version, 0, 0, 0, 0xA0, 0x0F, 0, ...utf8.encode('Hilltop'), 0, ...utf8.encode('4 C, 61% humidity')]);
   }
 }
 
@@ -1544,6 +1557,21 @@ void main() {
       expect(radio.texts, ['SOS. EMERGENCY. I need help. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: 9 min ago.', 'SOS. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: under 1 min ago.']);
       await leave(t);
     });
+    testWidgets('a rough place goes out at once, and a better one follows', (t) async {
+      radio.hopcell = false;
+      addTearDown(() => radio.hopcell = true);
+      known = {...spot, 'metres': 400.0};
+      found = spot;
+      await connect(t);
+      await hold(t, radio.groups[0]);
+      expect(radio.texts, ['SOS. EMERGENCY. I need help. I am at 51.02000, -104.03000, within 400 m. Last GPS lock: under 1 min ago.', 'SOS. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: under 1 min ago.']);
+      radio.texts.clear();
+      found = known; // no better: not sent twice
+      await t.pumpWidget(const SizedBox());
+      await hold(t, radio.groups[0]);
+      expect(radio.texts.length, 1);
+      await leave(t);
+    });
     testWidgets('an older place, or the one saved in the radio, is never sent', (t) async {
       known = found = {...spot, 'minutes': 15.0};
       radio.hopcell = false;
@@ -1575,6 +1603,174 @@ void main() {
       expect(find.textContaining('Calling for help'), findsNothing);
       expect(find.textContaining('SOS sent'), findsNothing);
       expect(find.textContaining('NOT SENT'), findsOneWidget);
+      await leave(t);
+    });
+  });
+
+  group('the phone\'s GPS', () {
+    const channel = MethodChannel('hopcell/place');
+    final gps = PhoneGps.instance;
+    final asked = <String>[];
+    bool allowed = true;
+    setUp(() {
+      asked.clear();
+      allowed = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, (c) async {
+        asked.add('${c.method} ${c.arguments}');
+        return c.method == 'allow' || c.method == 'watch' ? allowed : null;
+      });
+    });
+    tearDown(() {
+      gps.end();
+      for (final k in ['phoneGps', 'placeMetres', 'sosMetres']) {
+        mesh.saved.app.remove(k);
+      }
+      radio
+        ..hopcell = true
+        ..version = 5
+        ..share = 0
+        ..lat = 51.01
+        ..lon = -104
+        ..gps = ''
+        ..vars = 'gps:1,gps_interval:60';
+    });
+
+    Future<void> begin(WidgetTester t) async {
+      gps.start();
+      await connect(t);
+      if (radio.hopcell) radio.status(tower: false);
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(seconds: 5));
+      radio.sent.clear();
+    }
+
+    Future<void> here(WidgetTester t, double lat, double metres, [double minutes = 0]) async {
+      final m = channel.codec.encodeMethodCall(MethodCall('here', {'lat': lat, 'lon': -104.03, 'metres': metres, 'minutes': minutes}));
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage('hopcell/place', m, (_) {});
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    List<List<int>> to(int what) => [for (final f in radio.sent) if (f[0] == what) f];
+
+    testWidgets('goes to a HopCell radio without GPS, as exact as each slider says', (t) async {
+      await begin(t);
+      expect(asked, isEmpty); // off until someone turns it on
+      expect(await gps.turn(on: true), isTrue);
+      await t.pump(const Duration(seconds: 1));
+      expect(asked, ['allow null', 'watch 50']);
+      await here(t, 51.02, 11.2, 0.5);
+      expect(to(0xCF).single, [0xCF, ...le32(51020000), ...le32(-104030000), 12, 0, 30, 0]);
+      expect(to(14).single.sublist(0, 9), [14, ...le32(51020000), ...le32(-104030000)]);
+      expect(mesh.self!.lat, 51.02);
+      // Too rough for either: a good one is kept.
+      await here(t, 51.3, 900);
+      expect(to(0xCF).length, 1);
+      expect(to(14).length, 1);
+      // It did not really move, so the radio's memory is left alone. The SOS button still gets the new time.
+      await here(t, 51.0201, 12);
+      expect(to(0xCF).length, 2);
+      expect(to(14).length, 1);
+      // Each slider counts for its own use.
+      gps.setMetres(1000, sos: false);
+      await t.pump(const Duration(seconds: 1));
+      await here(t, 51.3, 900);
+      expect(to(14).length, 2);
+      expect(to(0xCF).last.sublist(0, 5), [0xCF, ...le32(51020100)]);
+      gps.setMetres(5, sos: true);
+      await t.pump(const Duration(seconds: 1));
+      expect(asked.last, 'watch 5');
+      // Off: the radio forgets it.
+      await gps.turn(on: false);
+      await t.pump(const Duration(seconds: 1));
+      expect(to(0xCF).last, [0xCF]);
+      expect(asked.last, 'stop true');
+      final n = radio.sent.length;
+      await here(t, 51.5, 5);
+      expect(radio.sent.length, n);
+      await leave(t);
+    });
+    testWidgets('a rough place is better than none, for an SOS only', (t) async {
+      await begin(t);
+      await gps.turn(on: true);
+      await here(t, 51.3, 900);
+      expect(to(0xCF).length, 1);
+      expect(to(14), isEmpty);
+      await here(t, 51.4, 300, 16); // too old for anything
+      expect(to(0xCF).length, 1);
+      await leave(t);
+      expect(asked.last, 'stop false');
+    });
+    testWidgets('is not used when the radio has its own', (t) async {
+      radio.gps = 'gps 15 16 9600';
+      await begin(t);
+      await gps.turn(on: true);
+      await t.pump(const Duration(seconds: 1));
+      expect(gps.own, isTrue);
+      expect(asked, ['allow null']);
+      await leave(t);
+    });
+    for (final (vars, own) in [('gps:1,gps_interval:60', true), ('gps:0', false), ('', false)]) {
+      testWidgets('with a MeshCore radio that says "$vars"', (t) async {
+        radio
+          ..hopcell = false
+          ..vars = vars;
+        await begin(t);
+        await gps.turn(on: true);
+        await t.pump(const Duration(seconds: 1));
+        await here(t, 51.02, 10);
+        expect(gps.own, own);
+        expect(to(14).length, own ? 0 : 1);
+        expect(to(0xCF), isEmpty); // only HopCell radios know it
+        await leave(t);
+      });
+    }
+    testWidgets('never with older HopCell firmware, which puts every place in its adverts', (t) async {
+      radio.version = 4;
+      await begin(t);
+      await gps.turn(on: true);
+      await t.pump(const Duration(seconds: 1));
+      expect(asked, ['allow null']);
+      await leave(t);
+    });
+    testWidgets('stays off when Android does not allow it', (t) async {
+      allowed = false;
+      await begin(t);
+      expect(await gps.turn(on: true), isFalse);
+      expect(PhoneGps.isOn, isFalse);
+      await leave(t);
+    });
+    testWidgets('the page: both switches and both sliders', (t) async {
+      t.view.physicalSize = const Size(1080, 2900);
+      t.view.devicePixelRatio = 2.6;
+      addTearDown(t.view.reset);
+      await begin(t);
+      await t.pumpWidget(app(const PlaceScreen()));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('Set it by hand'), findsOneWidget);
+      await t.tap(find.text('Use my phone\'s GPS'));
+      await t.pump(const Duration(seconds: 1));
+      await here(t, 51.02, 11.2);
+      expect(PhoneGps.isOn, isTrue);
+      expect(find.text('Set it by hand'), findsNothing);
+      expect(find.textContaining('Last: within 12 m, just now'), findsOneWidget);
+      await t.tap(find.text('Put my location in adverts'));
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      expect(radio.share, 1);
+      expect(mesh.self!.sharePlace, 1);
+      expect(find.text('Regular location: within 50 m'), findsOneWidget);
+      await t.drag(find.byType(Slider).first, const Offset(400, 0));
+      await t.pump(const Duration(seconds: 1));
+      expect(PhoneGps.metres, 1000);
+      expect(PhoneGps.sosMetres, 50);
+      await t.drag(find.byType(Slider).last, const Offset(-400, 0));
+      await t.pump(const Duration(seconds: 1));
+      expect(PhoneGps.sosMetres, 5);
+      expect(find.text('Regular location: within 1 km'), findsOneWidget);
+      expect(find.text('Emergency messages: within 5 m'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/location-phone.png'));
       await leave(t);
     });
   });

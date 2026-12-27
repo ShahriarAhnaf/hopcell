@@ -68,10 +68,22 @@ class Notices(private val activity: MainActivity, messenger: BinaryMessenger) {
 
     /** With a radio's name: keep running. Without: stop. */
     private fun stay(name: String?) {
-        val service = Intent(activity, StayConnected::class.java).putExtra("name", name)
-        if (name == null) { activity.stopService(service); return }
-        val start = { try { ContextCompat.startForegroundService(activity, service) } catch (_: Exception) {} } // Android refuses it when the app isn't on screen
-        if (Build.VERSION.SDK_INT >= 33) activity.ask(listOf(Manifest.permission.POST_NOTIFICATIONS)) { start() } else start()
+        staying = name
+        if (name == null) { activity.stopService(Intent(activity, StayConnected::class.java)); return }
+        if (Build.VERSION.SDK_INT >= 33) activity.ask(listOf(Manifest.permission.POST_NOTIFICATIONS)) { keep() } else keep()
+    }
+
+    private fun keep() {
+        val service = Intent(activity, StayConnected::class.java).putExtra("name", staying ?: return)
+        try { ContextCompat.startForegroundService(activity, service) } catch (_: Exception) {} // Android refuses it when the app isn't on screen
+    }
+
+    private var staying: String? = null
+
+    /** The phone's GPS was turned on or off: Android has to know that this service uses it. */
+    fun usesPlace(yes: Boolean) {
+        StayConnected.usesPlace = yes
+        if (StayConnected.hasPlace != yes) keep()
     }
 
     companion object {
@@ -161,11 +173,21 @@ class StayConnected : Service() {
             .setContentTitle("HopCell")
             .setContentText(intent?.getStringExtra("name")?.let { "Keeping $it connected" } ?: "Keeping your radio connected")
             .setOngoing(true).setContentIntent(open).build()
-        try {
-            ServiceCompat.startForeground(this, 2, notice, if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0)
-        } catch (_: Exception) {
-            stopSelf()
-        }
+        fun start(type: Int) = try { ServiceCompat.startForeground(this, 2, notice, if (Build.VERSION.SDK_INT >= 29) type else 0); true } catch (_: Exception) { false }
+        val radio = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        // Android refuses the location part when the app isn't on screen. The radio stays connected anyway.
+        hasPlace = usesPlace && start(radio or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        if (!hasPlace && !start(radio)) stopSelf()
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        hasPlace = false
+        super.onDestroy()
+    }
+
+    companion object {
+        var usesPlace = false
+        var hasPlace = false
     }
 }

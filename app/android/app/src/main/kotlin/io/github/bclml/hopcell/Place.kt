@@ -13,17 +13,29 @@ import android.os.SystemClock
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
-/** Where the phone is, for an SOS. Read only when the emergency button is used, never in between. */
+/** Where the phone is: for an SOS, and every 5 minutes for a radio without its own GPS if its owner turned that on. */
 class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
     private val main = Handler(Looper.getMainLooper())
+    private val channel = MethodChannel(messenger, "hopcell/place")
+    private val both = listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
     private val phone = activity.getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
     init {
-        MethodChannel(messenger, "hopcell/place").setMethodCallHandler { call, result ->
+        channel.setMethodCallHandler { call, result ->
             when (call.method) {
-                "known" -> result.success(if (allowed()) known() else null)
-                "find" -> activity.ask(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) {
-                    if (allowed()) find { result.success(it) } else result.success(null) // the person may allow only a rough place
+                "known" -> result.success(if (allowed()) known(call.arguments as Int) else null)
+                "allow" -> activity.ask(both) { result.success(allowed()) }
+                "watch" -> { // never asks: this can happen with the app closed
+                    if (allowed()) watch(call.arguments as Int)
+                    result.success(allowed())
+                }
+                "stop" -> {
+                    stop()
+                    if (call.arguments == true) Notices.live?.usesPlace(false) // turned off, not only disconnected
+                    result.success(null)
+                }
+                "find" -> activity.ask(both) {
+                    if (allowed()) find(call.arguments as Int) { result.success(it) } else result.success(null) // the person may allow only a rough place
                 }
                 else -> result.notImplemented()
             }
@@ -36,15 +48,72 @@ class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
 
     private fun age(l: Location) = SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos
 
-    /** The newest place the phone has, however old. The app doesn't send old ones. */
-    @SuppressLint("MissingPermission")
-    private fun known(): Map<String, Double>? = phone.allProviders
-        .mapNotNull { try { phone.getLastKnownLocation(it) } catch (e: Exception) { null } }
-        .minByOrNull { age(it) }?.let { words(it) }
+    private fun recent(l: Location) = age(l) < 15 * 60_000_000_000L
 
-    /** The first place within 50 m, or the best one after 45 seconds. */
+    /** The newest recent place that is exact enough, or else the newest, however old. The app doesn't send old ones. */
     @SuppressLint("MissingPermission")
-    private fun find(then: (Map<String, Double>?) -> Unit) {
+    private fun known(metres: Int): Map<String, Double>? {
+        val all = phone.allProviders.mapNotNull { try { phone.getLastKnownLocation(it) } catch (e: Exception) { null } }.sortedBy { age(it) }
+        return (all.firstOrNull { recent(it) && it.accuracy <= metres } ?: all.firstOrNull())?.let { words(it) }
+    }
+
+    // --- Every 5 minutes, while a radio without GPS is connected ---
+    private var beat: LocationListener? = null
+    private var limit = 50
+    private var looking = false
+    private var looked = 0L
+
+    /** Android wakes the phone for this. It then looks for a moment if that place isn't exact enough. */
+    @SuppressLint("MissingPermission")
+    private fun watch(metres: Int) {
+        val exacter = metres < limit
+        limit = metres
+        Notices.live?.usesPlace(true)
+        if (beat == null) {
+            val b = object : LocationListener {
+                override fun onLocationChanged(l: Location) = look(l)
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+                @Deprecated("Only called on older phones")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            }
+            beat = b
+            for (p in phone.allProviders) {
+                if (p != LocationManager.PASSIVE_PROVIDER) try { phone.requestLocationUpdates(p, 300_000L, 0f, b, Looper.getMainLooper()) } catch (e: Exception) { }
+            }
+            looked = 0
+            look(null)
+        } else if (exacter) {
+            looked = 0
+            look(null)
+        }
+    }
+
+    private fun look(l: Location?) {
+        if (beat == null) return
+        if (l != null && recent(l) && l.accuracy <= limit) {
+            looked = SystemClock.elapsedRealtime()
+            tell(words(l))
+        } else if (!looking && (looked == 0L || SystemClock.elapsedRealtime() - looked > 240_000)) {
+            looking = true
+            looked = SystemClock.elapsedRealtime()
+            find(limit) {
+                looking = false
+                if (it != null) tell(it)
+            }
+        }
+    }
+
+    private fun tell(where: Map<String, Double>) { if (beat != null) channel.invokeMethod("here", where) }
+
+    fun stop() {
+        beat?.let { try { phone.removeUpdates(it) } catch (e: Exception) { } }
+        beat = null
+    }
+
+    /** The first place within this many metres, or the best one after 45 seconds. */
+    @SuppressLint("MissingPermission")
+    private fun find(metres: Int, then: (Map<String, Double>?) -> Unit) {
         var best: Location? = null
         var done = false
         lateinit var listener: LocationListener
@@ -57,9 +126,9 @@ class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
         }
         listener = object : LocationListener {
             override fun onLocationChanged(l: Location) {
-                if (age(l) >= 15 * 60_000_000_000L) return // some phones first repeat an old one
+                if (!recent(l)) return // some phones first repeat an old one
                 if (best == null || l.accuracy < best!!.accuracy) best = l
-                if (l.accuracy <= 50) end()
+                if (l.accuracy <= metres) end()
             }
             // Older phones call these, and stop the app if they are missing.
             override fun onProviderEnabled(provider: String) {}

@@ -12,6 +12,7 @@ class MainActivity : FlutterActivity() {
     private var bluetooth: Bluetooth? = null
     private var usb: Usb? = null
     private var notices: Notices? = null
+    private var place: Place? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -22,12 +23,13 @@ class MainActivity : FlutterActivity() {
         notices = Notices(this, messenger)
         Old(applicationContext, messenger)
         UpdateInstaller(this, messenger)
-        Place(this, messenger)
+        place = Place(this, messenger)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         bluetooth?.stop()
         usb?.stop()
+        place?.stop()
         notices?.stop()
         super.cleanUpFlutterEngine(flutterEngine)
     }
