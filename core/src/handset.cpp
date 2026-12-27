@@ -1294,7 +1294,8 @@ void Handset::status_for_app() {
   add(b, readings_.substr(0, max_frame - b.size()));
   frame(b);
   const Meter m = meter(node_.connected(), seconds_);
-  frame({0xDB, uint8_t(node_.registration()), node_.has_key(), uint8_t(m.method), uint8_t(m.bars), uint8_t(int8_t(m.rssi))});
+  const PublicKey tower = node_.tower_key();  // its start is for the app's signal map
+  frame({0xDB, uint8_t(node_.registration()), node_.has_key(), uint8_t(m.method), uint8_t(m.bars), uint8_t(int8_t(m.rssi)), tower[0], tower[1], tower[2]});
 }
 
 void Handset::hopcell_command(const Bytes& f) {
@@ -1541,6 +1542,8 @@ void TowerPanel::do_command(const std::string& line) {
     if (past_.empty()) print_("Nothing yet. It writes down one line an hour.");
     for (const Past& p : past_)
       print_("past|" + std::to_string(p.at) + "|" + std::to_string(p.millivolts) + "|" + std::to_string(p.battery) + "|" + std::to_string(p.solar_volts) + "|" + std::to_string(p.solar_ma) + "|" + std::to_string(p.connected) + "|" + std::to_string(p.rssi));
+  } else if (word == "backup") {
+    backup();
   } else if (word == "low") {
     const auto n = number(rest);
     if (rest == "off" || (n && *n >= 10 && *n <= 90)) {
@@ -1552,6 +1555,27 @@ void TowerPanel::do_command(const std::string& line) {
   } else if (!settings_command(word, rest)) {
     tower_.command(line);
   }
+}
+
+// Everything its owner can set, each as the command that sets it, after "keep|". The app saves the lines, and
+// sends back those that are different (app/lib/tower_backup.dart, which also has a list of what may be in one).
+//
+// A new setting needs a line here and in that list, or it is lost with the tower. What is left out on purpose:
+// the tower's own key, the network's keys, owners and the recovery code. A file must never give a tower away.
+// It has the Bluetooth code and people's keys, so it is for the owner only: "backup" isn't in Box::open_to_all.
+void TowerPanel::backup() {
+  std::vector<std::string> all = box.settings();
+  for (const auto& d : devices.all()) all.push_back("device " + devices.line(d.second));
+  all.push_back("pin " + std::to_string(pin_code));
+  all.push_back("low " + (low_ ? std::to_string(low_) : "off"));
+  all.push_back("lora " + std::to_string(lora.khz) + " " + std::to_string(lora.bandwidth_hz) + " " + std::to_string(lora.spreading) + " " + std::to_string(lora.coding) + " " + std::to_string(lora.power_dbm));
+  const auto c = storage_.get("channel");
+  if (const int n = c && c->size() == 1 ? (*c)[0] : halow_channel ? halow_channel() : 0) all.push_back("channel " + std::to_string(n));
+  const auto up = storage_.get("uplink");
+  all.push_back("uplink " + (up && up->size() == 6 ? to_hex(up->data(), 6) : "off"));
+  for (const auto& l : tower_.settings()) all.push_back(l);
+  for (const auto& l : all) print_("keep|" + l);
+  print_("keep|end");  // without this line, some of it was lost
 }
 
 void TowerPanel::remember() {

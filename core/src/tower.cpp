@@ -1183,6 +1183,13 @@ void TowerNode::set_battery(int percent) {
 
 // --- Commands ---
 
+std::vector<std::string> TowerNode::settings() const {
+  char at[64] = "place off";
+  if (lat_ || lon_) std::snprintf(at, sizeof(at), "place %.6f %.6f", lat_ / 1e6, lon_ / 1e6);
+  return {at, std::string("map ") + (map_on_ ? "on" : "off"), std::string("updates ") + (updater_.chosen_automatic() ? "on" : "off"),
+          std::string("follow ") + (follows_ ? "on" : "off"), std::string("alone ") + (pact_.alone() ? "on" : "off")};
+}
+
 bool TowerNode::run(const std::string& word, const std::string& given) {
   std::string rest = given;
   if (word == "setup") {

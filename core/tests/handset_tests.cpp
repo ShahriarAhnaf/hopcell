@@ -832,16 +832,17 @@ static void bars_and_registration() {
   auto meter = [&] {
     a.ask({0xC0});
     for (const auto& b : a.got) if (b[0] == 0xDB) return b;
-    return Bytes(6);
+    return Bytes(9);
   };
-  CHECK(meter() == (Bytes{0xDB, 0, 1, 1, 1, 0}));
+  const PublicKey tower = t.w.tower->key();
+  CHECK(meter() == (Bytes{0xDB, 0, 1, 1, 1, 0, tower[0], tower[1], tower[2]}));
   a.h->tick(100);
   a.h->saw(Method::halow, "linked", "Hill", -70, 127, 100);
   CHECK(meter()[4] == 4 && int8_t(meter()[5]) == -70);
   // Out of range: still has a key, and shows the LoRa it hears.
   t.away("tower");
   t.w.air.run(60);
-  CHECK(meter()[1] == uint8_t(Registration::no_tower) && meter()[2] == 1 && meter()[4] == 0);
+  CHECK(meter()[1] == uint8_t(Registration::no_tower) && meter()[2] == 1 && meter()[4] == 0 && meter()[6] == 0);
   a.h->saw(Method::lora, "77", "", -100, 36, 100);
   CHECK(meter()[3] == 2 && meter()[4] == 5);
   // The nearest tower, by the last time it was heard. Another person's radio doesn't count.

@@ -908,12 +908,12 @@ static void signal_map_merges_the_same_everywhere() {
   const uint16_t now = 20833;
   std::vector<Square> some;
   for (int i = 0; i < 400; i++)
-    some.push_back(a_square(-20 + i % 9, -7 + i % 11, uint8_t(1u << i % 6), int8_t(i * 37 % 100 - 50), uint8_t(i % 5), uint16_t(now - i * 7 % 200)));
+    some.push_back(a_square(-20 + i % 9, -7 + i % 11, uint8_t(1u << i % 6 | (i % 5 == 2 ? Square::over_halow : 0)), int8_t(i * 37 % 100 - 50), uint8_t(i % 5), uint16_t(now - i * 7 % 200)));
   // Another order, and some twice: the same map.
   SignalMap a, b;
   for (const Square& s : some) a.add(s, now);
   for (size_t i = some.size(); i-- > 0;) { b.add(some[i], now); b.add(some[i * 7 % some.size()], now); }
-  CHECK(a.size() == 99 && b.size() == 99);
+  CHECK(a.size() == b.size() && a.size() > 99);
   for (size_t p = 0; p < SignalMap::parts; p++) CHECK(a.check(p) == b.check(p));
   // The best signal of a season stays, with whose it was. A new season starts again.
   SignalMap m;
@@ -928,6 +928,12 @@ static void signal_map_merges_the_same_everywhere() {
   x.add(a_square(56700, -81273, Square::two_way | Square::heard, -14, 0xAB, 20833), 20833);
   const size_t part = SignalMap::part_of(56700, -81273);
   CHECK(part == 11 && to_hex(x.save(part)) == "00dd7cfec287ab00000105f25161" && x.check(part) == 0x54E2D4BE);
+  // HaLow has its own square in the same place, and neither touches the other.
+  x.add(a_square(56700, -81273, Square::over_halow | Square::two_way, -71, 0xCD, 20833), 20833);
+  x.add(a_square(56700, -81273, Square::over_halow | Square::dropped, Square::no_signal, 0, 20833), 20833);
+  CHECK(x.size() == 2 && !x.all()[0].halow() && x.all()[0].snr == -14 && x.all()[1].halow() && x.all()[1].snr == -71 && x.all()[1].kinds == 97);
+  CHECK(to_hex(x.save(part)) == "00dd7cfec287ab00000105f2516100dd7cfec287cd00000161b95161" && x.check(part) == 0xA31052DE);
+  CHECK(!x.add(a_square(1, 1, Square::over_halow, 0, 1, 20833), 20833) && !x.add(a_square(1, 1, 128 | 1, 0, 1, 20833), 20833));
   // Full: the oldest goes, and it stays full of the same ones everywhere.
   SignalMap full, other;
   full.limit(50);

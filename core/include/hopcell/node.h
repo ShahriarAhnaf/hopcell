@@ -256,6 +256,7 @@ class TowerNode : public Node {
   // The signal map that everyone on the network adds to. Its owner can switch it off.
   const SignalMap& signal_map() const { return map_; }
   bool keeps_map() const { return map_on_; }
+  std::vector<std::string> settings() const;  // for a backup: the commands that set them again
   void limit_map(size_t squares) { map_.limit(squares); }  // before start()
   static constexpr uint32_t map_every = 40;       // seconds between comparing a part with the towers beside it
   static constexpr uint32_t save_map_every = 1800;
@@ -473,6 +474,7 @@ class RadioNode : public Node {
   void ask_now() { if (!link_) stop(0); }  // for a key, or to join, without waiting for the next try
   bool emergency_open() const { return emergency_until_ > now(); }
   std::string tower_name() const { return link_ ? link_->session().peer.pass.name : ""; }
+  PublicKey tower_key() const { return link_ ? link_->session().peer.pass.key : PublicKey{}; }  // zeros: no tower
   Level level() const { return radio_.credential ? radio_.credential->pass.level : Level::none; }
   const std::string& name() const { return radio_.name; }
 

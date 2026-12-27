@@ -76,6 +76,8 @@ class Box {
 
   void receive(const Id& from, const Bytes& body);
   void sensor(size_t port, bool closed);   // after removing contact bounce
+  // Its name, and how its relays and sensors are set, as the orders that set them again.
+  std::vector<std::string> settings() const;
   void tell_owners(const std::string& text) { alert(owners_, text, nullptr); }
   const Port& port(size_t i) const { return ports_[i]; }
   size_t alerts_waiting() const { return alerts_.size(); }

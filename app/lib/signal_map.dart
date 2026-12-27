@@ -1,4 +1,4 @@
-// The signal map: how well LoRa works in each square of about 100 metres.
+// The signal map: how well LoRa and HaLow work in each square of about 100 metres.
 //
 // The phone records it while you move. Your radio brings it to a HopCell tower over HaLow, and the towers copy
 // it from each other, so everyone on the network sees one map. It works the way MeshMapper does: the same
@@ -8,6 +8,11 @@
 // For whoever changes this:
 // - The squares, the 16 parts and their check are the same as in core/include/hopcell/signal_map.h. If one of
 //   them changes, change both. A test on each side holds the same numbers.
+// - A place has one square for LoRa and one for HaLow. Both travel and are kept together, but are never merged or
+//   shown as one: 200 metres from a tower HaLow can be perfect where LoRa from far away is weak. MeshMapper
+//   knows LoRa only, so leave the HaLow squares out of whatever goes there.
+// - HaLow needs no tests that send something. The radio is connected to a tower or it isn't, and it tells the
+//   phone every 5 seconds, with the strength.
 // - A square never says who was there or at what time, only the day. Keep it so: towers show it to everyone.
 import 'dart:async';
 import 'dart:convert';
@@ -22,6 +27,7 @@ import 'air.dart';
 import 'contacts.dart' show kindIcon;
 import 'link.dart';
 import 'look.dart';
+import 'networks.dart';
 import 'place.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
@@ -47,25 +53,34 @@ enum Found {
   final Color color;
   final String words, about;
   const Found(this.bit, this.color, this.words, this.about);
+
+  /// HaLow has only two of them, and they mean something a little different there.
+  (String, String) wordsOf({required bool halow}) => !halow
+      ? (words, about)
+      : this == dropped
+      ? ('No tower', 'Your radio looked for a tower and found none')
+      : ('Connected', 'Your radio was connected to a tower');
 }
 
 int dayOf(DateTime t) => t.millisecondsSinceEpoch ~/ 86400000;
 
 class Square {
   static const high = .0009, wide = .00128; // degrees. 3 by 3 of them make one of MeshMapper's 300 m squares
-  static const size = 14, noSignal = -128, season = 90;
-  final int y, x, kinds, snr, day; // snr: quarters of a dB
+  static const size = 14, noSignal = -128, season = 90, overHalow = 64; // overHalow: added to the kinds
+  final int y, x, kinds, snr, day; // snr: quarters of a dB for LoRa, dBm for HaLow
   final List<int> who; // the start of the key of the repeater with the best signal, at most 3 bytes
   const Square(this.y, this.x, this.kinds, this.snr, this.who, this.day);
 
-  factory Square.at(double lat, double lon, Found what, double? snr, List<int> who, DateTime when) =>
-      Square((lat / high).floor(), (lon / wide).floor(), what.bit, snr == null ? noSignal : (snr * 4).round().clamp(-127, 127), snr == null ? const [] : who.take(3).toList(), dayOf(when));
+  /// [signal]: dB above the noise for LoRa, dBm for HaLow.
+  factory Square.at(double lat, double lon, Found what, double? signal, List<int> who, DateTime when, {bool halow = false}) =>
+      Square((lat / high).floor(), (lon / wide).floor(), what.bit | (halow ? overHalow : 0), signal == null ? noSignal : (halow ? signal : signal * 4).round().clamp(-127, 127), signal == null ? const [] : who.take(3).toList(), dayOf(when));
 
-  (int, int) get key => (y, x);
+  bool get halow => kinds & overHalow != 0;
+  (int, int, bool) get key => (y, x, halow);
   int get part => (y * 7 + x) & 15;
   Found get main => Found.values.firstWhere((k) => kinds & k.bit != 0, orElse: () => Found.dropped);
-  double? get dB => snr == noSignal ? null : snr / 4;
-  bool get good => y >= -100000 && y < 100000 && x >= -140625 && x < 140625 && kinds > 0 && kinds < 64 && who.length <= 3;
+  double? get signal => snr == noSignal ? null : halow ? snr.toDouble() : snr / 4;
+  bool get good => y >= -100000 && y < 100000 && x >= -140625 && x < 140625 && kinds & 63 != 0 && kinds < 128 && who.length <= 3;
 
   /// The same rule as Square::merge in the core. In any order, the result must be the same.
   Square merge(Square o) {
@@ -94,7 +109,7 @@ class Square {
   /// Whether two maps have the same squares in one part. Sorted, as the towers do it.
   static int check(Iterable<Square> part) {
     var h = 0x811C9DC5;
-    for (final s in part.toList()..sort((a, b) => a.y != b.y ? a.y - b.y : a.x - b.x)) {
+    for (final s in part.toList()..sort((a, b) => a.y != b.y ? a.y - b.y : a.x != b.x ? a.x - b.x : (a.halow ? 1 : 0) - (b.halow ? 1 : 0))) {
       for (final b in s.bytes) {
         h = (h ^ b) * 0x01000193 & 0xFFFFFFFF;
       }
@@ -105,7 +120,7 @@ class Square {
 
 // --- The map ---
 
-typedef _Squares = Map<(int, int), Square>;
+typedef _Squares = Map<(int, int, bool), Square>;
 
 /// How to find out about a place. The names are what the person reads.
 enum MapWay {
@@ -139,7 +154,7 @@ class SignalMap extends ChangeNotifier {
     if (name == _own) _takeOld();
     final text = _radio.saved.app[name], had = _read[name];
     if (had != null && identical(had.$1, text)) return had.$2;
-    final all = <(int, int), Square>{};
+    final all = <(int, int, bool), Square>{};
     if (text is String) {
       for (final s in Square.readAll(base64Decode(text))) {
         all[s.key] = s;
@@ -161,7 +176,7 @@ class SignalMap extends ChangeNotifier {
   /// The record of 1.0.8 and older. It was made with the promise that it stays on the phone, so it isn't sent.
   void _takeOld() {
     if (_radio.saved.app.remove('coverage') case final Map<dynamic, dynamic> old) {
-      final all = <(int, int), Square>{};
+      final all = <(int, int, bool), Square>{};
       for (final e in old.entries) {
         if (((e.key as String).split(' ').map(int.tryParse).toList(), e.value) case ([final int a, final int b], [final num snr, final int t])) {
           final s = Square.at((a + .5) / 1000, (b + .5) / 700, Found.heard, snr.toDouble(), const [], DateTime.fromMillisecondsSinceEpoch(t * 1000));
@@ -177,8 +192,8 @@ class SignalMap extends ChangeNotifier {
   int get waiting => _all(_new).length; // squares the towers don't have yet
 
   /// What the towers have and what you recorded, together.
-  Square? at(LatLng p, {bool onlyMine = false}) {
-    final key = ((p.latitude / Square.high).floor(), (p.longitude / Square.wide).floor());
+  Square? at(LatLng p, {bool halow = false, bool onlyMine = false}) {
+    final key = ((p.latitude / Square.high).floor(), (p.longitude / Square.wide).floor(), halow);
     final a = _all(_own)[key], b = onlyMine ? null : _all(_towers)[key];
     return a == null ? b : b == null ? a : a.merge(b);
   }
@@ -191,9 +206,16 @@ class SignalMap extends ChangeNotifier {
     notifyListeners();
   }
 
-  void add(Place? p, Found what, double? snr, List<int> who, DateTime now) {
+  /// Which of the two the map shows.
+  bool get showsHalow => _radio.choice('mapHalow', usually: false);
+  set showsHalow(bool yes) {
+    _radio.choose('mapHalow', yes);
+    notifyListeners();
+  }
+
+  void add(Place? p, Found what, double? signal, List<int> who, DateTime now, {bool halow = false}) {
     if (p == null || p.metres > 50 || p.minutes > 1) return;
-    final s = Square.at(p.lat, p.lon, what, snr, who, now), all = _all(_own), had = all[s.key], next = had?.merge(s) ?? s;
+    final s = Square.at(p.lat, p.lon, what, signal, who, now, halow: halow), all = _all(_own), had = all[s.key], next = had?.merge(s) ?? s;
     if (had != null && next.same(had)) return;
     all[s.key] = next;
     if (all.length > most) all.remove(all.values.reduce((a, b) => a.day <= b.day ? a : b).key);
@@ -214,14 +236,15 @@ class SignalMap extends ChangeNotifier {
 
   // --- For the map ---
 
-  final Map<(int, bool), (int, List<Polygon>)> _drawn = {};
+  final Map<(int, bool, bool), (int, List<Polygon>)> _drawn = {};
 
   /// Squares of [by] by [by], so that they can still be seen from far away, and there are not too many.
-  List<Polygon> shapes(int by, {required bool onlyMine}) {
-    final own = _all(_own), others = onlyMine ? const <(int, int), Square>{} : _all(_towers);
-    if (_drawn[(by, onlyMine)] case (final v, final list) when v == _version) return list;
+  List<Polygon> shapes(int by, {required bool halow, required bool onlyMine}) {
+    final own = _all(_own), others = onlyMine ? const <(int, int, bool), Square>{} : _all(_towers), which = (by, halow, onlyMine);
+    if (_drawn[which] case (final v, final list) when v == _version) return list;
     final kinds = <(int, int), int>{};
     for (final s in own.values.followedBy(others.values)) {
+      if (s.halow != halow) continue;
       kinds.update(((s.y / by).floor(), (s.x / by).floor()), (k) => k | s.kinds, ifAbsent: () => s.kinds);
     }
     final list = <Polygon>[
@@ -232,7 +255,7 @@ class SignalMap extends ChangeNotifier {
           return Polygon(points: [LatLng(s, w), LatLng(n, w), LatLng(n, o), LatLng(s, o)], color: Found.values.firstWhere((k) => e.value & k.bit != 0, orElse: () => Found.dropped).color.withValues(alpha: .6));
         }(),
     ];
-    _drawn[(by, onlyMine)] = (_version, list);
+    _drawn[which] = (_version, list);
     return list;
   }
 
@@ -268,6 +291,7 @@ class SignalMap extends ChangeNotifier {
     _lastAt = null;
     _messageNext = true;
     said = '';
+    _noTowerSince = null;
     _sub ??= _radio.frames.listen(_hear);
     _clock?.cancel();
     _clock = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(look(DateTime.now())));
@@ -289,6 +313,7 @@ class SignalMap extends ChangeNotifier {
   /// A repeater it hears by itself. Only adverts and channel messages count, as damaged packets often look like
   /// another type. A very strong one is a repeater in the same car, which says nothing about the place.
   void _hear(Uint8List f) {
+    if (f.length > 5 && f[0] == 0xDB) return _halow(f, DateTime.now());
     if (f.length < 4 || f[0] != 0x88) return;
     final p = AirPacket.read(f, DateTime.now());
     if (p == null || (p.type != 4 && p.type != 5) || p.rssi >= tooStrong) return;
@@ -298,6 +323,35 @@ class SignalMap extends ChangeNotifier {
   }
 
   static const tooStrong = -30; // dBm
+
+  // --- HaLow ---
+
+  DateTime? _noTowerSince;
+  static const givesUp = Duration(seconds: 30);
+  @visibleForTesting
+  void noTowerFor(Duration d) => _noTowerSince = DateTime.now().subtract(d);
+
+  /// What a HopCell radio says every 5 seconds: registration, key, method, bars, dBm, and the start of the
+  /// tower's key (core/src/handset.cpp, Handset::status).
+  void _halow(Uint8List f, DateTime now) {
+    final place = PhoneGps.instance.last, dBm = f[5].toSigned(8);
+    if (_link.status?.isTower ?? true) return;
+    if (f[1] == 0) {
+      _noTowerSince = null;
+      // 0: it is connected, but doesn't know the strength yet. A very strong one is in the same car or room.
+      if (f[3] == 1 && dBm < tooStrong) add(place, Found.twoWay, dBm.toDouble(), f.length > 8 ? f.sublist(6, 9) : const [], now, halow: true);
+      if (f[3] == 1 && dBm == 0) add(place, Found.twoWay, null, const [], now, halow: true);
+      return;
+    }
+    // Only a radio that has a key and may send can say that there is no tower. A banned one, one without a
+    // network, or one whose HaLow is locked would paint everything red. 5: it looks, and nothing answers.
+    if (f[1] != 5 || f[2] == 0 || !_link.status!.transmits) {
+      _noTowerSince = null;
+      return;
+    }
+    // After losing one, or just started, it needs time to find the next.
+    if (now.difference(_noTowerSince ??= now) >= givesUp) add(place, Found.dropped, null, const [], now, halow: true);
+  }
 
   Channel? get _channel => _radio.channels.where((c) => c.name == channel).firstOrNull;
 
@@ -311,7 +365,8 @@ class SignalMap extends ChangeNotifier {
         await sync();
       }
       final p = PhoneGps.instance.last;
-      if (way == MapWay.listen || p == null || p.metres > 50 || p.minutes > 1 || now.difference(_last) < every || _air.left > Duration.zero) return;
+      // A radio with HaLow only has nothing to test with LoRa.
+      if (way == MapWay.listen || (_link.isHopCell && _link.status?.lora == false) || p == null || p.metres > 50 || p.minutes > 1 || now.difference(_last) < every || _air.left > Duration.zero) return;
       final here = LatLng(p.lat, p.lon);
       if (_lastAt != null && const Distance(roundResult: false).as(LengthUnit.Meter, _lastAt!, here) < metres) return;
       final known = at(here), done = known != null && known.kinds & Found.twoWay.bit != 0 && dayOf(now) - known.day < covered;
@@ -474,33 +529,43 @@ class _Problem implements Exception {
 // --- On the map ---
 
 class SignalLayer extends StatelessWidget {
-  final bool onlyMine;
-  const SignalLayer({super.key, required this.onlyMine});
+  final bool halow, onlyMine;
+  const SignalLayer({super.key, required this.halow, required this.onlyMine});
   @override
   Widget build(BuildContext context) {
     final z = MapCamera.of(context).zoom;
-    return PolygonLayer(polygons: SignalMap.instance.shapes(z >= 13 ? 1 : z >= 11 ? 3 : z >= 9 ? 9 : 27, onlyMine: onlyMine));
+    return PolygonLayer(polygons: SignalMap.instance.shapes(z >= 13 ? 1 : z >= 11 ? 3 : z >= 9 ? 9 : 27, halow: halow, onlyMine: onlyMine));
   }
 }
 
-String _dB(double v) => '${v == v.roundToDouble() ? v.round() : v.toStringAsFixed(1)} dB';
+String _signal(Square s, double v) => '${v == v.roundToDouble() ? v.round() : v.toStringAsFixed(1)} ${s.halow ? 'dBm' : 'dB'}';
 
-/// Who it was, if only one repeater can be meant.
-String _nameOf(List<int> who) => who.isEmpty ? '' : nameOf(hex(who));
+/// Which repeater or tower it was.
+String _nameOf(Square s) {
+  final id = hex(s.who);
+  if (!s.halow) return nameOf(id);
+  return Networks.instance.now?.spots.where((x) => x.key.startsWith(id)).firstOrNull?.name ?? 'Tower ${id.toUpperCase()}';
+}
 
-void squareSheet(BuildContext context, Square s) => unawaited(showModalBottomSheet<void>(
+/// What is known about one place, over LoRa and over HaLow.
+void squareSheet(BuildContext context, List<Square> all) => unawaited(showModalBottomSheet<void>(
   context: context,
   showDragHandle: true,
+  isScrollControlled: true,
   builder: (c) => SafeArea(
-    child: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text('Signal here', style: smallTitle(c)),
-        for (final k in Found.values)
-          if (s.kinds & k.bit != 0) ListTile(leading: _Dot(k), title: Text(k.words), subtitle: Text(k.about)),
-        if (s.dB case final v?) ListTile(leading: const Icon(Icons.network_cell), title: Text('Best signal: ${_dB(v)}'), subtitle: s.who.isEmpty ? null : Text(_nameOf(s.who))),
-        ListTile(leading: const Icon(Icons.event), title: Text('Last: ${MaterialLocalizations.of(c).formatMediumDate(DateTime.fromMillisecondsSinceEpoch(s.day * 86400000, isUtc: true))}')),
-      ],
+    child: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final s in all) ...[
+            Text('${s.halow ? 'HaLow' : 'LoRa'} here', style: smallTitle(c)),
+            for (final k in Found.values)
+              if (s.kinds & k.bit != 0) ListTile(leading: _Dot(k), title: Text(k.wordsOf(halow: s.halow).$1), subtitle: Text(k.wordsOf(halow: s.halow).$2)),
+            if (s.signal case final v?) ListTile(leading: const Icon(Icons.network_cell), title: Text('Best signal: ${_signal(s, v)}'), subtitle: s.who.isEmpty ? null : Text(_nameOf(s))),
+            ListTile(leading: const Icon(Icons.event), title: Text('Last: ${MaterialLocalizations.of(c).formatMediumDate(DateTime.fromMillisecondsSinceEpoch(s.day * 86400000, isUtc: true))}')),
+          ],
+        ],
+      ),
     ),
   ),
 ));
@@ -553,8 +618,13 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([_map, _radio, _link]),
     builder: (context, _) {
-      final mine = _map.mine.length, towers = _map.towers.length, got = _map.got, why = _map.whyNot ?? _map.problem;
+      final mine = _map.mine.length, got = _map.got, why = _map.whyNot ?? _map.problem;
       String squares(int n) => n == 1 ? '1 square' : '$n squares';
+      String both(Iterable<Square> all) {
+        final h = all.where((s) => s.halow).length;
+        return '${all.length - h} LoRa and ${squares(h).replaceFirst(' ', ' HaLow ')}';
+      }
+
       return Scaffold(
         appBar: AppBar(title: const Text('Signal map')),
         body: SafeArea(
@@ -563,12 +633,12 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Drive or walk while it records how well LoRa works in each square of 100 metres. See it on the map: press Layers, then "Signal map".', style: softText(context, 15.5)),
+                child: Text('Drive or walk while it records how well LoRa and HaLow work in each square of 100 metres. HaLow needs a HopCell radio. See it on the map: press Layers, then "Signal map".', style: softText(context, 15.5)),
               ),
               const SizedBox(height: 16),
               Panel(children: [
-                PanelRow(title: 'How it tests', about: _map.way == MapWay.trace ? 'One repeater: ${_map.target?.name ?? 'none chosen'}' : _map.way.words, trailing: const Icon(Icons.chevron_right), onTap: () => unawaited(_pickWay())),
-                PanelRow(title: 'You recorded ${squares(mine)}', about: _map.isOn ? (_map.said.isEmpty ? 'Recording. It tests every 30 seconds while you move' : _map.said) : null),
+                PanelRow(title: 'How it tests LoRa', about: _map.way == MapWay.trace ? 'One repeater: ${_map.target?.name ?? 'none chosen'}' : _map.way.words, trailing: const Icon(Icons.chevron_right), onTap: () => unawaited(_pickWay())),
+                PanelRow(title: 'You recorded ${both(_map.mine)}', about: _map.isOn ? (_map.said.isEmpty ? 'Recording. It tests every 30 seconds while you move' : _map.said) : null),
               ]),
               Padding(
                 padding: const EdgeInsets.all(16),
@@ -591,7 +661,7 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
                   onChanged: (v) => _map.share = v,
                 ),
                 PanelRow(
-                  title: 'From the towers: ${squares(towers)}',
+                  title: 'From the towers: ${both(_map.towers)}',
                   about: [
                     if (why.isNotEmpty) why else if (got != null) 'Updated ${shortTime(context, got)}',
                     if (_map.waiting > 0) '${squares(_map.waiting)} of yours not sent yet',
@@ -599,9 +669,11 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
                   trailing: _map._syncing != null ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 3)) : IconButton(tooltip: 'Update now', onPressed: _map.whyNot != null ? null : () { unawaited(_map.sync().catchError((Object _) {})); setState(() {}); }, icon: const Icon(Icons.refresh)),
                 ),
               ]),
-              Padding(padding: const EdgeInsets.fromLTRB(16, 22, 16, 8), child: Text('Colours', style: smallTitle(context))),
+              Padding(padding: const EdgeInsets.fromLTRB(16, 22, 16, 8), child: Text('Colours for LoRa', style: smallTitle(context))),
               // Nothing records "sent only" or "no route" yet, so they would only raise questions here.
               Panel(children: [for (final k in Found.values) if (k != Found.sent && k != Found.dead) PanelRow(leading: _Dot(k), title: k.words, about: k.about)]),
+              Padding(padding: const EdgeInsets.fromLTRB(16, 22, 16, 8), child: Text('Colours for HaLow', style: smallTitle(context))),
+              Panel(children: [for (final k in const [Found.twoWay, Found.dropped]) PanelRow(leading: _Dot(k), title: k.wordsOf(halow: true).$1, about: k.wordsOf(halow: true).$2)]),
               if (mine > 0)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),

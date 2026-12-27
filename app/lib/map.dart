@@ -189,9 +189,10 @@ class _MapTabState extends State<MapTab> {
               interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
               onTap: (_, p) {
                 FocusManager.instance.primaryFocus?.unfocus();
-                final square = _picked == null && _squares ? SignalMap.instance.at(p, onlyMine: !_things.shows('signal')) : null;
+                final all = [if (_picked == null && _squares) for (final halow in [false, true]) ?SignalMap.instance.at(p, halow: halow, onlyMine: !_things.shows('signal'))];
                 setState(() => _picked = null);
-                if (square != null) squareSheet(context, square);
+                // The other one is told as well, but only a square that can be seen is pressed.
+                if (all.any((s) => s.halow == SignalMap.instance.showsHalow)) squareSheet(context, all);
               },
               onLongPress: (_, p) => holdSheet(context, p, onReach: () => unawaited(_look(p)), putRadio: _canPutMe ? () => unawaited(_putMe(p)) : null),
             ),
@@ -205,7 +206,7 @@ class _MapTabState extends State<MapTab> {
               if (_things.shows('areas'))
                 CircleLayer(circles: [for (final a in _things.areas) CircleMarker(point: a.at, radius: a.metres.toDouble(), useRadiusInMeter: true, color: l.pine.withValues(alpha: .12), borderColor: l.pine, borderStrokeWidth: 1.5)]),
               if (_reach case final r?) OverlayImageLayer(overlayImages: [OverlayImage(bounds: r.bounds, imageProvider: MemoryImage(r.png))]),
-              if (_squares) SignalLayer(onlyMine: !_things.shows('signal')),
+              if (_squares) SignalLayer(halow: SignalMap.instance.showsHalow, onlyMine: !_things.shows('signal')),
               PolylineLayer(polylines: [
                 if (_things.shows('links')) for (final (a, b) in Links.instance.known) if (a.hasPlace && b.hasPlace) Polyline(points: [_at(a), _at(b)], strokeWidth: 2, color: l.pine),
                 if (_things.shows('lines')) for (final x in _things.lines) if (x.points.length > 1) Polyline(points: x.points, strokeWidth: 4, color: l.pine),

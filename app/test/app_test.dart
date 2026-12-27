@@ -32,6 +32,7 @@ import 'package:hopcell/main.dart';
 import 'package:hopcell/map.dart';
 import 'package:hopcell/map_things.dart';
 import 'package:hopcell/map_tools.dart';
+import 'package:hopcell/tower_backup.dart';
 import 'package:hopcell/message_tools.dart';
 import 'package:hopcell/networks.dart';
 import 'package:hopcell/recovery.dart';
@@ -82,6 +83,8 @@ class PretendBarn {
   final orders = <String>[];
   final notes = <List<int>>[];
   final may = <String>['${'01' * 32}|Robin'];
+  final settings = <String>[]; // what "backup" answers: every setting, as core/src/handset.cpp gives them
+  final refuses = <String>{};
 
   void note(String s, int id, int days, {bool mine = false}) {
     final at = seconds(ago(90)), who = utf8.encode(mine ? 'Jordan' : 'Sam Field');
@@ -97,6 +100,15 @@ class PretendBarn {
   ].join('\n').split('\n').where((l) => l != 'may|1|').toList();
 
   List<String> command(String line) {
+    if (line == 'backup') return [for (final l in settings) 'keep|$l', 'keep|end'];
+    if (settings.isNotEmpty && !refuses.contains(line)) {
+      if (line.contains(' remove ')) settings.remove(settings.where((l) => l.startsWith(line.replaceFirst(' remove ', ' allow '))).firstOrNull);
+      if (TowerBackup.allowed(line) || line.startsWith('device ')) {
+        final at = settings.indexWhere((l) => TowerBackup.sets(l) == TowerBackup.sets(line));
+        if (at >= 0) settings.removeAt(at);
+        if (!(line.startsWith('device ') && line.endsWith(' off'))) settings.insert(at < 0 ? settings.length : at, line);
+      }
+    }
     final set = RegExp(r'^relay 1 (on|off)$').firstMatch(line);
     if (set != null) {
       light = set[1] == 'on';
@@ -2169,7 +2181,7 @@ void main() {
         ..towerMap.clear()
         ..mapSays = 0
         ..loses = 0;
-      for (final k in ['coverage', 'map', 'mapNew', 'mapTowers', 'mapAt', 'mapWay', 'mapTarget', 'mapShare', 'links', 'loraWas', 'hidden', 'pins']) {
+      for (final k in ['coverage', 'map', 'mapNew', 'mapTowers', 'mapAt', 'mapWay', 'mapTarget', 'mapShare', 'mapHalow', 'links', 'loraWas', 'hidden', 'pins']) {
         mesh.saved.app.remove(k);
       }
       radio.lora = PretendRadio.usualLora;
@@ -2261,13 +2273,18 @@ void main() {
       expect(Square.check([s]), 0x54E2D4BE);
       expect(Square.readAll(s.bytes).single.same(s), isTrue);
       expect(Square.readAll([...s.bytes, 1, 2, 3]).length, 1);
+      // HaLow has its own square in the same place.
+      const h = Square(56700, -81273, 1 | 32 | Square.overHalow, -71, [0xCD], 20833);
+      expect((hex(h.bytes), h.part, h.signal, s.signal), ('00dd7cfec287cd00000161b95161', s.part, -71.0, -3.5));
+      expect(Square.check([h, s]), 0xA31052DE);
+      expect(Square.readAll([...const Square(1, 1, Square.overHalow, 0, [], 20833).bytes, ...const Square(1, 1, 129, 0, [], 20833).bytes]), isEmpty);
       // MeshMapper's own example: 3 by 3 of ours are its square 16816_-19718.
       final o = Square.at(45.4045, -75.716, Found.heard, 1, const [1], DateTime.now());
       expect(((o.y / 3).floor(), (o.x / 3).floor()), (16816, -19718));
       // In any order the same, and a new season starts again.
       const a = Square(1, 1, 1, 40, [7], 90 * 200), b = Square(1, 1, 32, Square.noSignal, [], 90 * 200 + 5), c = Square(1, 1, 32, Square.noSignal, [], 90 * 201);
       expect(a.merge(b).same(b.merge(a)), isTrue);
-      expect((a.merge(b).main, a.merge(b).dB, a.merge(b).day), (Found.twoWay, 10.0, 18005));
+      expect((a.merge(b).main, a.merge(b).signal, a.merge(b).day), (Found.twoWay, 10.0, 18005));
       expect(a.merge(c).same(c) && c.merge(a).same(c), isTrue);
     });
     test('the lock of a channel message', () async {
@@ -2289,7 +2306,7 @@ void main() {
       hear(5);
       hear(12, rssi: -20); // a repeater in the same car
       hear(12, first: 0x09); // a private message: not one of the two types that count
-      expect([for (final s in m.mine) (s.dB, hex(s.who), s.main)], [(7.0, '04', Found.heard)]);
+      expect([for (final s in m.mine) (s.signal, hex(s.who), s.main)], [(7.0, '04', Found.heard)]);
       expect(m.at(const LatLng(51.0201, -104.03)), isNotNull);
       await gps(t, 51.05, 400); // too rough
       hear(9);
@@ -2306,11 +2323,47 @@ void main() {
       expect(m.mine, isEmpty);
       await leave(t);
     });
+    testWidgets('the signal map records HaLow beside LoRa', (t) async {
+      PhoneGps.instance.start();
+      await connect(t);
+      final m = SignalMap.instance..way = MapWay.listen;
+      // registration, key, method, bars, dBm, and the start of the tower's key
+      void says(int registration, int dBm, {bool key = true, int method = 1}) => radio.say([0xDB, registration, key ? 1 : 0, method, 3, dBm & 255, ...registration == 0 ? [7, 7, 7] : [0, 0, 0]]);
+      Square? here(double lat, {bool halow = true}) => m.at(LatLng(lat, -104.03), halow: halow);
+      radio.status(tower: false);
+      expect(await m.start(), isTrue);
+      await gps(t, 51.02);
+      says(0, -80);
+      says(0, -71);
+      says(0, -75);
+      radio.say([0x88, 28, -96 & 255, 0x15, 2, 0x11, 4, 1, 2, 3]);
+      expect((here(51.02)!.signal, hex(here(51.02)!.who), here(51.02)!.main), (-71.0, '070707', Found.twoWay));
+      expect((here(51.02, halow: false)!.signal, here(51.02, halow: false)!.main), (7.0, Found.heard));
+      expect(m.mine.length, 2);
+      await gps(t, 51.03);
+      says(0, 0); // connected, the strength isn't known yet
+      expect((here(51.03)!.signal, here(51.03)!.main), (null, Found.twoWay));
+      await gps(t, 51.04);
+      says(0, -20); // a tower in the same car
+      expect(here(51.04), isNull);
+      // These say nothing about the place: no key, banned, and one that has only just lost its tower.
+      says(5, 0, key: false);
+      says(7, 0);
+      radio.status(tower: false, connected: false);
+      says(5, 0, method: 2);
+      expect(here(51.04), isNull);
+      m.noTowerFor(SignalMap.givesUp);
+      says(5, 0, method: 2);
+      expect((here(51.04)!.main, here(51.04, halow: false)), (Found.dropped, null));
+      m.stop();
+      await leave(t);
+    });
     testWidgets('the signal map asks and sends in turn, once in each place', (t) async {
       PhoneGps.instance.start();
       await connect(t);
       final m = SignalMap.instance..way = MapWay.hybrid;
       radio.texts.clear();
+      radio.sent.clear();
       expect(await m.start(), isTrue);
       var clock = DateTime.now();
       Future<void> next({List<int>? echo}) async {
@@ -2421,7 +2474,7 @@ void main() {
     });
     test('the old record stays, and stays on the phone', () {
       mesh.saved.app['coverage'] = <String, dynamic>{'51020 -72821': [7.0, 1798000000], '51030 -72821': [null, 1798000000]};
-      expect([for (final s in SignalMap.instance.mine) (s.dB, s.main)], [(7.0, Found.heard)]);
+      expect([for (final s in SignalMap.instance.mine) (s.signal, s.main)], [(7.0, Found.heard)]);
       expect((SignalMap.instance.waiting, mesh.saved.app.containsKey('coverage')), (0, false));
     });
     testWidgets('the range test asks once a minute and stops by itself', (t) async {
@@ -2556,12 +2609,13 @@ void main() {
         radio.status(tower: false);
         for (var i = 0; i < 9; i++) {
           SignalMap.instance.add(Place(51.0 + i * .002, -104.06, 5, 0), Found.twoWay, 5, [4], DateTime.now());
+          if (i < 4) SignalMap.instance.add(Place(51.0 + i * .002, -104.06, 5, 0), Found.twoWay, -70, [7, 7, 7], DateTime.now(), halow: true);
         }
       }, then: () async {
         await tap(t, find.byTooltip('Update now'));
-        expect(find.text('From the towers: 9 squares'), findsOneWidget);
-        expect(radio.towerMap.length, 9);
-        await tap(t, find.text('How it tests'));
+        expect(find.text('From the towers: 9 LoRa and 4 HaLow squares'), findsOneWidget);
+        expect(radio.towerMap.length, 13);
+        await tap(t, find.text('How it tests LoRa'));
         await t.pump(const Duration(seconds: 1));
         await tap(t, find.text('Questions'));
         await t.pump(const Duration(seconds: 1));
@@ -2595,6 +2649,37 @@ void main() {
       await tap(t, find.text('What an antenna here could reach'));
       await t.pump(const Duration(seconds: 1));
       expect(find.text('Antenna 6 m above the ground'), findsOneWidget);
+      t.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+    }));
+    testWidgets('HaLow on the map, and what is known about one place', (t) => open(t, const Scaffold(body: MapTab(ground: SizedBox.expand())), 'reach-halow', ready: () {
+      MapThings.instance.show('signal', yes: true);
+      radio.status(tower: false);
+      for (var i = 0; i < 160; i++) {
+        final p = Place(51.0 + i * .0006 + sin(i / 9) * .004, -104.08 + i * .0011, 5, 0), near = i > 30 && i < 95;
+        SignalMap.instance
+          ..add(p, Found.twoWay, 11 - i * .1, [4], DateTime.now())
+          ..add(p, near ? Found.twoWay : Found.dropped, near ? -60.0 - (i - 62).abs() : null, [7, 7, 7], DateTime.now(), halow: true);
+      }
+    }, then: () async {
+      await tap(t, find.byTooltip('Layers'));
+      await t.pump(const Duration(seconds: 1));
+      await t.ensureVisible(find.text('HaLow'));
+      await tap(t, find.text('HaLow'));
+      expect(SignalMap.instance.showsHalow, isTrue);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/reach-halow-layers.png'));
+      final c = t.element(find.byType(MapTab)), m = SignalMap.instance, both = m.mine.where((s) => s.halow && s.signal != null).first;
+      t.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await t.pump(const Duration(seconds: 1));
+      squareSheet(c, [m.mine.firstWhere((s) => !s.halow && s.y == both.y && s.x == both.x), both]);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('LoRa here'), findsOneWidget);
+      expect(find.text('HaLow here'), findsOneWidget);
+      expect(find.text('Connected'), findsOneWidget);
+      expect(find.textContaining('dBm'), findsOneWidget);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/reach-place.png'));
       t.state<NavigatorState>(find.byType(Navigator).first).pop();
       await t.pump(const Duration(seconds: 1));
       await t.pump(const Duration(seconds: 1));
@@ -3128,6 +3213,7 @@ void main() {
     for (final (name, dark, size, text) in [('', false, const Size(1080, 2160), 1.0), ('-dark', true, const Size(1080, 2160), 1.0), ('-large', false, const Size(840, 1500), 1.6)]) {
       testWidgets('letting go sends nothing: replay, erase or send$name', (t) => open(t, ConversationScreen(person: radio.people.first), 'voice-draft$name', dark: dark, size: size, text: text, ready: () {
         forget();
+        radio.status(tower: false);
         radio.say([0xD9, ...key(1), 1, 1]);
       }, then: () async {
         final talk = t.state(find.byType(ConversationScreen)) as HoldToTalk;
@@ -3586,6 +3672,104 @@ void main() {
       }
       expect(RecoveryCode.read(['Only the owner can do that.']), isNull);
     });
+
+    const robin = '0101010101010101010101010101010101010101010101010101010101010101', sam = '0202020202020202020202020202020202020202020202020202020202020202';
+    const saved = ['own name Barn hill', 'relay 1 use relay', 'relay 1 name Yard light', 'relay 1 mode switch', 'relay 1 closed closed', 'relay 1 allow $robin Robin', 'device relay1 4', 'device relay2 5', 'pin 482913', 'low 30', 'lora 910525 62500 7 5 20', 'channel 44', 'uplink off', 'place 51.020000 -104.030000', 'map on', 'updates off', 'follow on', 'alone off'];
+    test('a tower backup: what it may hold, and what it changes', () async {
+      final b = TowerBackup('32' * 32, 'Barn hill', now, saved), file = await b.lock('correct horse 7');
+      for (final secret in ['482913', robin, 'Barn', '51.02', 'horse']) {
+        expect(file.contains(secret), isFalse);
+      }
+      final again = (await TowerBackup.open(file, 'correct horse 7'))!;
+      expect((again.key, again.name, again.lines), (b.key, b.name, saved));
+      expect(await TowerBackup.open(file, 'correct horse 8'), isNull);
+      // A recovery file is something else, both ways.
+      expect(RecoveryCode.isOne(file), isFalse);
+      final code = await RecoveryCode('32' * 32, '5a' * 20, 'Barn hill').lock('correct horse 7');
+      expect(TowerBackup.file.isOne(code), isFalse);
+      expect(await TowerBackup.open(code.replaceFirst('HopCell tower recovery', 'HopCell tower backup'), 'correct horse 7'), isNull);
+      // Orders that give the tower away, open something, or belong to nobody's settings.
+      for (final bad in ['own give $robin Robin', 'own backup $robin Robin', 'own unlock', 'own code', 'relay 1 on', 'relay 1 remove $robin', 'relay 4 use relay', 'claim $robin Robin', 'restart', 'low 30\nrelay 1 on', 'setup 00', 'map clear', 'role radio', '']) {
+        expect(TowerBackup.allowed(bad), isFalse, reason: bad);
+      }
+      final wild = await TowerBackup(b.key, b.name, now, [...saved, 'relay 2 on', 'own give $robin Robin']).lock('correct horse 7');
+      expect((await TowerBackup.open(wild, 'correct horse 7'))!.lines, saved);
+      // Everything has to arrive.
+      expect(TowerBackup.read([for (final l in saved) 'keep|$l']), isNull);
+      expect(TowerBackup.read(['Only the owner can do that.']), isNull);
+      expect(TowerBackup.read([for (final l in saved) 'keep|$l', 'keep|end']), saved);
+      // Only what is different, and in a safe order.
+      expect(b.changes(saved), isEmpty);
+      final other = [
+        for (final l in saved) if (!l.contains('allow') && !l.startsWith('device') && !l.startsWith('channel') && !l.startsWith('low')) l,
+        'relay 1 allow $sam Sam', 'device relay1 5', 'device relay2 4', 'device led 47', 'channel 37', 'low 50',
+      ];
+      final orders = b.changes(other);
+      expect(orders, ['relay 1 remove $sam', 'device relay1 off', 'device relay2 off', 'device led off', 'device relay1 4', 'device relay2 5', 'relay 1 allow $robin Robin', 'low 30', 'channel 44']);
+      expect(TowerBackup.people(orders, other), ['Sam may no longer use relay 1', 'Robin may use relay 1']);
+      expect([for (final o in orders) if (TowerBackup.needsRestart(o)) o].length, 6);
+    });
+
+    testWidgets('a backup of a tower is made and put back', (t) => open(t, BoxScreen(mine()), 'box-backup', ready: () {
+      ready();
+      barn.settings.addAll(saved);
+    }, then: () async {
+      await wait(t);
+      final context = t.element(find.byType(BoxScreen));
+      await t.scrollUntilVisible(find.text('Backup'), 300, scrollable: find.byType(Scrollable).first);
+      await t.tap(find.text('Backup'));
+      await wait(t);
+      expect(find.text('Save a backup'), findsOneWidget);
+      expect(find.text('Put a backup back'), findsOneWidget);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/box-backup-choice.png'));
+      await t.tap(find.text('Save a backup'));
+      await wait(t);
+      await t.tap(find.text('Next'));
+      await wait(t);
+      you = false;
+      for (var i = 0; i < 2; i++) {
+        await t.enterText(find.byType(TextField), 'correct horse 7');
+        await t.tap(find.text('Next'));
+        await wait(t);
+      }
+      expect(asked.last, 'Back up Barn hill');
+      expect(barn.orders, isNot(contains('backup')));
+      // Back again. Without a yes, nothing changes.
+      final file = TowerBackup('32' * 32, 'Barn hill', now, [for (final l in saved) l == 'low 30' ? 'low 40' : l.contains(robin) ? 'relay 1 allow $sam Sam' : l]);
+      Future<void> put(String button) async {
+        unawaited(putBackup(context, mine(), file));
+        await wait(t);
+        await t.tap(find.text(button));
+        await wait(t, 6);
+      }
+
+      await put('Cancel');
+      expect(barn.orders.where((o) => o != 'box' && o != 'backup'), isEmpty);
+      unawaited(putBackup(context, mine(), file));
+      await wait(t);
+      expect(find.textContaining('Sam may use relay 1'), findsOneWidget);
+      expect(find.textContaining('Robin may no longer use relay 1'), findsOneWidget);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/box-backup-ask.png'));
+      await t.tap(find.text('Put it back')); // the fingerprint says no
+      await wait(t);
+      expect(barn.orders.where((o) => o != 'box' && o != 'backup'), isEmpty);
+      you = true;
+      barn.refuses.add('low 40');
+      await put('Put it back');
+      expect(find.text('Not everything was taken'), findsOneWidget);
+      expect(find.textContaining('low 40'), findsOneWidget);
+      await t.tap(find.text('OK'));
+      await wait(t);
+      barn.refuses.clear();
+      barn.orders.clear();
+      await put('Put it back');
+      expect(barn.orders.where((o) => o != 'box' && o != 'backup'), ['low 40']); // only what was left
+      expect(file.changes(barn.settings), isEmpty);
+      unawaited(putBackup(context, mine(), file));
+      await wait(t);
+      expect(find.text('The tower has all these settings already.'), findsOneWidget);
+      await wait(t, 6);
+    }));
 
     testWidgets('making a recovery code asks for a password twice, and for you', (t) => open(t, BoxScreen(mine()), 'box-recovery', ready: ready, then: () async {
       await wait(t);

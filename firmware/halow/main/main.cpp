@@ -279,6 +279,7 @@ extern "C" void app_main() {
 
   if (is_tower) {
     panel = std::make_unique<TowerPanel>(flash, *tower, esp32s3_board, print);
+    panel->halow_channel = [channel] { return int(channel); };
     panel->start();
     panel->to_app = send_app;
     settings = panel.get();

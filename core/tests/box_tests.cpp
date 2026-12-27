@@ -860,12 +860,59 @@ static void update_asks_owner() {
   CHECK(g.t.w.tower->should_restart() && line("Ana").empty());
 }
 
+// The owner's radio reads every setting, and the same lines make another tower like it.
+static void backup_and_back() {
+  Gate g;
+  const auto lines = [&](Gate& x, const std::string& who) {
+    std::vector<std::string> out;
+    std::string rest = x.ask(who, "backup");
+    while (!rest.empty()) {
+      const size_t n = std::min(rest.find('\n'), rest.size());
+      const std::string l = rest.substr(0, n);
+      rest.erase(0, n + 1);
+      if (l.rfind("keep|", 0) == 0) out.push_back(l.substr(5));
+    }
+    return out;
+  };
+  for (const std::string& x : {std::string("own name Hill top"), "relay 1 allow " + g.key("Ben") + " Ben", std::string("relay 1 mode pulse 3"), std::string("relay 1 level low"), std::string("relay 1 tell on"),
+                               std::string("device relay2 38"), std::string("relay 2 use sensor"), std::string("relay 2 closed The gate is shut"), std::string("relay 2 opened -"), std::string("relay 2 gap 45"), "relay 2 allow " + g.key("Cam") + " Cam",
+                               std::string("place 51.02 -104.03"), std::string("low 45"), std::string("pin 482913"), std::string("lora 910525 62500 8 5 17"), std::string("map off"), std::string("follow off")})
+    CHECK(g.ask("Ana", x) != "(none)");
+  // Nobody else gets it: not who may use a relay, not an admin of the network, not a phone at the tower.
+  for (const char* n : {"Ben", "Cam", "Dot"}) CHECK(lines(g, n).empty());
+  g.said.clear();
+  g.p->command("backup");
+  g.p->usb_command("backup");
+  for (const auto& l : g.said) CHECK(l.find("keep|") == std::string::npos);
+  const auto kept = lines(g, "Ana");
+  CHECK(kept.size() > 30 && kept.back() == "end");
+  // It can't give the tower away, and it opens nothing.
+  for (const auto& l : kept) {
+    CHECK(l.size() < 600 && l.rfind("own ", 0) == (l.rfind("own name", 0) == 0 ? 0 : std::string::npos) && l != "relay 1 on");
+    CHECK(l.find(g.key("Ana")) == std::string::npos);
+  }
+  Gate other;
+  CHECK(lines(other, "Ana") != kept);
+  // The people are the same ones: their keys differ in this second town, so nobody may be let in by accident.
+  for (const auto& l : kept) if (l != "end") CHECK(other.ask("Ana", l) != "(none)");
+  auto again = lines(other, "Ana");
+  CHECK(again == kept);
+  CHECK(other.p->box.port(0).mode == RelayMode::pulse && other.p->box.port(0).low && other.p->box.port(1).use == Use::sensor && other.p->box.port(1).opened.empty() && other.p->box.port(1).gap == 45);
+  CHECK(other.p->box.owned_by(other.t["Ana"].key()) && !other.p->box.owned_by(g.t["Ana"].key()));
+  CHECK(other.p->pin_code == 482913 && other.p->lora.power_dbm == 17 && !other.t.w.tower->keeps_map());
+  // Still there after a restart.
+  other.boot();
+  other.t.w.air.run(5);
+  again = lines(other, "Ana");
+  CHECK(again == kept);
+}
+
 int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"claimed only over USB", only_over_usb}, {"the owner and people who are let in", owner_and_friends}, {"removed with a code in hand", removed_with_a_code_in_hand},
       {"admins and strangers", admins_and_strangers}, {"copied and changed orders", copied_orders}, {"late orders", late_orders}, {"lying about who it is", lying_about_who},
-      {"orders lost on the way", lost_on_the_way}, {"pulses and restarts", pulses_and_restarts}, {"a damaged owner", damaged}, {"handing over", handing_over}, {"recovery code", recovery_code},
+      {"orders lost on the way", lost_on_the_way}, {"pulses and restarts", pulses_and_restarts}, {"a damaged owner", damaged}, {"handing over", handing_over}, {"recovery code", recovery_code}, {"a backup, and putting it back", backup_and_back},
       {"finding boxes, and alerts", finding_and_alerts}, {"across towers", across_towers}, {"a locked radio", a_locked_radio}, {"bulletin board", bulletin_board}, {"the signal map through a radio", signal_map_through_a_radio},
       {"link speed", link_speed}, {"MeshCore texts wait", held_meshcore}, {"the quietest channel", quietest_channel}, {"battery and history", battery_and_history}, {"questions for repeaters", questions_for_repeaters}, {"modem numbers", modem_numbers}, {"an update asks the owner", update_asks_owner}};
   for (auto& t : tests) {

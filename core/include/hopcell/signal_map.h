@@ -1,8 +1,10 @@
-// The signal map: how well LoRa works in each square of about 100 metres, as people's radios found it.
+// The signal map: how well LoRa and HaLow work in each square of about 100 metres, as people's radios found it.
+// A place has one square for each of the two, so that neither hides the other.
 //
 // The phone app records it, a radio brings it to its tower over HaLow, and towers copy it from each other.
 // The squares, the kinds of result and which one wins are those that MeshMapper publishes for its own map
 // (wiki.meshmapper.net, "Coverage API"), so the two can be connected later. No code of it is used.
+// MeshMapper knows LoRa only: HaLow squares must be left out of whatever goes there.
 //
 // For whoever changes this:
 // - Merging must not depend on the order, or on hearing the same thing twice. That is what lets towers copy
@@ -28,6 +30,9 @@ struct Square {
     dead = 16,       // a repeater was heard, but it had no route
     dropped = 32,    // a message was sent, and nothing came back
   };
+  // Added to the kinds of a HaLow square, which has only two of them. It is no kind itself.
+  //   two_way: the radio was connected to a tower.   dropped: it looked for a tower, and found none.
+  static constexpr uint8_t over_halow = 64;
   static constexpr int32_t max_y = 100000, max_x = 140625;  // the poles, and half way around the earth
   static constexpr int8_t no_signal = -128;
   static constexpr size_t size = 14;       // bytes, saved and over the air
@@ -35,12 +40,13 @@ struct Square {
   static constexpr uint16_t max_age = 365;
 
   int32_t y = 0, x = 0;       // latitude / 0.0009 and longitude / 0.00128, rounded down. 3 by 3 make a 300 m square
-  Arr<3> who{};               // the start of the key of the repeater with the best signal
+  Arr<3> who{};               // the start of the key of the repeater, or tower, with the best signal
   uint8_t who_size = 0;       // how much of it is known, 0 to 3
   uint8_t kinds = 0;          // every Kind that happened there, added together
-  int8_t snr = no_signal;     // the best signal to noise, in quarters of a dB
+  int8_t snr = no_signal;     // the best signal. LoRa: above the noise, in quarters of a dB. HaLow: in dBm
   uint16_t day = 0;           // the latest, in days since 1970
 
+  bool halow() const { return (kinds & over_halow) != 0; }
   bool good(uint16_t today) const;
   bool merge(const Square& o);  // true if this one changed
   void write(Writer& w) const;
@@ -76,7 +82,7 @@ class SignalMap {
   uint16_t unsaved = 0;
 
  private:
-  std::vector<Square> all_;  // in order of y, then x
+  std::vector<Square> all_;  // in order of y, then x, then LoRa before HaLow
   size_t most_ = max_squares;
 };
 

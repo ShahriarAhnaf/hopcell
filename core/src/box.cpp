@@ -543,6 +543,28 @@ void Box::describe(const PublicKey* who) {
   if (owner) for (const Used& u : uses_) say("used|" + std::to_string(u.at) + "|" + clean(u.text, 200));
 }
 
+// For a backup. Everything that port_command can set has a line here, also what was never changed, so that
+// putting a backup back gives exactly the same box. Owners aren't in it: who owns it must not come out of a file.
+std::vector<std::string> Box::settings() const {
+  static const char* const uses[] = {"off", "relay", "sensor"};
+  const auto with = [](const std::string& s) { return s.empty() ? "" : " " + s; };
+  std::vector<std::string> out{"own name" + with(name_)};
+  for (size_t i = 0; i < max_ports; i++) {
+    const Port& p = ports_[i];
+    const std::string relay = "relay " + std::to_string(i + 1) + " ";
+    out.push_back(relay + "use " + uses[int(p.use)]);
+    out.push_back(relay + "name" + with(p.name));
+    out.push_back(relay + "mode " + (p.mode == RelayMode::on_off ? "switch" : (p.mode == RelayMode::pulse ? "pulse " : "timed ") + std::to_string(p.seconds)));
+    out.push_back(relay + "level " + (p.low ? "low" : "high"));
+    out.push_back(relay + "closed " + (p.closed.empty() ? "-" : p.closed));
+    out.push_back(relay + "opened " + (p.opened.empty() ? "-" : p.opened));
+    out.push_back(relay + "gap " + std::to_string(p.gap));
+    out.push_back(relay + "tell " + (p.tell ? "on" : "off"));
+    for (const auto& m : p.may) out.push_back(relay + "allow " + to_hex(m.key.data(), 32) + with(m.name));
+  }
+  return out;
+}
+
 bool Box::command(const std::string& line, const PublicKey* who) {
   std::string rest = line;
   const std::string word = first_word(rest);

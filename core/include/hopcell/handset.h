@@ -50,6 +50,7 @@ class DeviceSettings {
   std::function<void()> on_devices;                    // the pins were changed
   std::function<void(const LoraSettings&)> on_lora;
   std::function<std::string()> lora_board;  // how its own program is
+  std::function<int()> halow_channel;       // the one it uses if none was ever chosen
   std::function<bool()> lora_works;  // is the LoRa radio answering, with the right settings?
   std::function<void(const std::string&)> on_restart;  // the app asked for a restart
   void set_battery(int millivolts) { millivolts_ = millivolts; }
@@ -254,6 +255,7 @@ class TowerPanel : public DeviceSettings {
   std::deque<Past> past_;
   uint32_t past_at_ = 0, asked_at_ = 0;
   Arr<32> asked_{};  // the update that the owner was asked about
+  void backup();
   uint8_t low_ = 30;  // percent. 0: no alert
   bool told_low_ = false;
   Storage& storage_;

@@ -197,7 +197,7 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
   showDragHandle: true,
   isScrollControlled: true,
   builder: (sheet) => ListenableBuilder(
-    listenable: Listenable.merge([_things, Trails.instance]),
+    listenable: Listenable.merge([_things, Trails.instance, SignalMap.instance]),
     builder: (sheet, _) => SafeArea(
       child: SingleChildScrollView(
         child: Column(
@@ -213,7 +213,7 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
               ]),
             ),
             const Divider(height: 1),
-            for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert'), ('signal', 'Signal map'), ('coverage', 'Only what I recorded'), ('links', 'Who hears whom')])
+            for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert'), ('signal', 'Signal map'), ('coverage', 'Only what I recorded'), ('links', 'Who hears whom')]) ...[
               SwitchListTile(title: Text(words), value: _things.shows(layer), onChanged: (v) {
                 _things.show(layer, yes: v);
                 // Two views of the same squares: one at a time.
@@ -221,6 +221,17 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
                 if (v && layer == 'coverage') _things.show('signal', yes: false);
                 if (v && layer == 'signal') unawaited(SignalMap.instance.sync().catchError((Object _) {}));
               }),
+              // One at a time: on top of each other, nobody could tell the colours apart.
+              if (layer == 'coverage' && (_things.shows('signal') || _things.shows('coverage')))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: SegmentedButton<bool>(
+                    segments: const [ButtonSegment(value: false, label: Text('LoRa')), ButtonSegment(value: true, label: Text('HaLow'))],
+                    selected: {SignalMap.instance.showsHalow},
+                    onSelectionChanged: (v) => SignalMap.instance.showsHalow = v.first,
+                  ),
+                ),
+            ],
             const Divider(height: 1),
             _sheetItem(sheet, Icons.route_outlined, 'Trace a path', onTrace),
             _sheetItem(sheet, Icons.draw_outlined, 'Draw a line', onDraw),

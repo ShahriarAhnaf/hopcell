@@ -12,13 +12,13 @@ int32_t read24(Reader& r) {
   v |= r.u16();
   return v & 0x800000 ? int32_t(v) - 0x1000000 : int32_t(v);
 }
-bool before(const Square& a, const Square& b) { return std::tie(a.y, a.x) < std::tie(b.y, b.x); }
+bool before(const Square& a, const Square& b) { return std::make_tuple(a.y, a.x, a.halow()) < std::make_tuple(b.y, b.x, b.halow()); }
 // Which one goes first when it is full. Every tower must choose the same.
-bool older(const Square& a, const Square& b) { return std::tie(a.day, a.y, a.x) < std::tie(b.day, b.y, b.x); }
+bool older(const Square& a, const Square& b) { return std::make_tuple(a.day, a.y, a.x, a.halow()) < std::make_tuple(b.day, b.y, b.x, b.halow()); }
 }  // namespace
 
 bool Square::good(uint16_t today) const {
-  return y >= -max_y && y < max_y && x >= -max_x && x < max_x && kinds > 0 && kinds < 64 && who_size <= 3 &&
+  return y >= -max_y && y < max_y && x >= -max_x && x < max_x && (kinds & 63) != 0 && kinds < 128 && who_size <= 3 &&
          day <= today + 1 &&  // clocks differ a little around midnight
          day + max_age >= today;
 }
@@ -64,7 +64,7 @@ bool SignalMap::add(const Square& s, uint16_t today) {
   if (!s.good(today)) return false;
   const auto at = std::lower_bound(all_.begin(), all_.end(), s, before);
   const uint16_t bit = uint16_t(1u << part_of(s.y, s.x));
-  if (at != all_.end() && at->y == s.y && at->x == s.x) {
+  if (at != all_.end() && at->y == s.y && at->x == s.x && at->halow() == s.halow()) {
     if (!at->merge(s)) return false;
     unsaved |= bit;
     return true;

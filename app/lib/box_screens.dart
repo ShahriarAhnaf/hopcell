@@ -18,6 +18,7 @@ import 'radio/radio.dart';
 import 'recovery.dart';
 import 'screens.dart';
 import 'settings.dart';
+import 'tower_backup.dart';
 
 final _boxes = Boxes.instance;
 final _radio = MeshRadio.instance;
@@ -75,23 +76,120 @@ Future<bool> _itIsMe(BuildContext c, String why) async {
   return you == true && c.mounted;
 }
 
+/// Twice, as nobody can get it back. Null: stopped, or it wasn't good enough.
+Future<String?> _newPassword(BuildContext c) async {
+  final first = await askText(c, 'Choose a password', hint: 'At least ${LockedFile.leastPassword} characters', button: 'Next', hidden: true);
+  if (first == null || !c.mounted) return null;
+  if (first.length < LockedFile.leastPassword) {
+    say(c, 'Use at least ${LockedFile.leastPassword} characters.');
+    return null;
+  }
+  final second = await askText(c, 'Type it again', hint: 'Nobody can get it back for you', button: 'Next', hidden: true);
+  if (second == null || !c.mounted) return null;
+  if (first == second) return first;
+  say(c, 'Those are not the same. Nothing was changed.');
+  return null;
+}
+
+/// The text of a file that the person picks, if [good] knows it.
+Future<String?> _pickFile(BuildContext c, int most, bool Function(String) good, String other) async {
+  try {
+    final f = await openFile();
+    if (f == null) return null;
+    if (await f.length() > most) throw const FormatException();
+    final text = await f.readAsString();
+    if (!good(text)) throw const FormatException();
+    return text;
+  } catch (_) {
+    if (c.mounted) say(c, other);
+    return null;
+  }
+}
+
+String _fileName(String s) => s.replaceAll(RegExp(r'[^\w -]'), '');
+
+// --- The backup of a tower ---
+
+Future<void> towerBackup(BuildContext c, Box b, {bool puts = false}) => puts ? _putBack(c, b) : _saveBackup(c, b);
+
+Future<List<String>> _settingsOf(Box b) async {
+  final said = await _boxes.order(b.key, 'backup'), lines = TowerBackup.read(said);
+  if (lines == null) throw BoxProblem(said.isEmpty || said.first.startsWith('keep|') ? 'Not everything arrived. Try again.' : said.first);
+  return lines;
+}
+
+Future<void> _saveBackup(BuildContext c, Box b) async {
+  if (!await sure(c, 'Back up ${b.name}?', 'One file gets all its settings: relays and sensors, who may use them, pins, radio settings and place. The app locks it with a password that you choose.\n\nIt can\'t give the tower to anyone. For a lost radio, save a recovery code too.', 'Next') || !c.mounted) return;
+  final password = await _newPassword(c);
+  if (password == null || !c.mounted || !await _itIsMe(c, 'Back up ${b.name}') || !c.mounted) return;
+  final file = await _try(c, () => _slow(c, 'Reading its settings and locking them...', () async => TowerBackup(b.id, b.name, DateTime.now(), await _settingsOf(b)).lock(password)));
+  if (file == null || !c.mounted) return;
+  final done = await SharePlus.instance.share(ShareParams(files: [XFile.fromData(utf8.encode(file), mimeType: 'application/json')], fileNameOverrides: ['HopCell tower ${_fileName(b.name)}.json']));
+  if (c.mounted) say(c, done.status == ShareResultStatus.dismissed ? 'You didn\'t save the file.' : 'Backed up. Without its password, the file is of no use.');
+}
+
+Future<void> _putBack(BuildContext c, Box b) async {
+  final text = await _pickFile(c, 100000, TowerBackup.file.isOne, 'That is not the backup of a tower.');
+  if (text == null || !c.mounted) return;
+  final password = await askText(c, 'Its password', button: 'Open', hidden: true);
+  if (password == null || !c.mounted) return;
+  final f = await _slow(c, 'Opening it...', () => TowerBackup.open(text, password));
+  if (!c.mounted) return;
+  if (f == null) return say(c, 'That is another password, or the file is damaged.');
+  await putBackup(c, b, f);
+}
+
+/// Shows what will change, asks, and then does it.
+Future<void> putBackup(BuildContext c, Box b, TowerBackup f) async {
+  final now = await _try(c, () => _slow(c, 'Comparing it with the tower...', () => _settingsOf(b)));
+  if (now == null || !c.mounted) return;
+  final orders = f.changes(now), people = TowerBackup.people(orders, now);
+  if (orders.isEmpty) return say(c, 'The tower has all these settings already.');
+  final about = [
+    if (f.key != b.id) 'This is the backup of another tower, ${f.name}. ${b.name} gets the same settings, also its name and place.',
+    'Made ${MaterialLocalizations.of(c).formatMediumDate(f.made)}. ${orders.length == 1 ? '1 setting changes' : '${orders.length} settings change'}.',
+    if (people.isNotEmpty) people.join('\n'),
+    'Relays switch off if their settings change.',
+  ].join('\n\n');
+  if (!await sure(c, 'Put the backup back?', about, 'Put it back') || !c.mounted || !await _itIsMe(c, 'Change the settings of ${b.name}') || !c.mounted) return;
+  var done = 0;
+  final left = await _try(c, () => _slow(c, 'Putting it back. Stay near a tower...', () async {
+    for (final o in orders) {
+      await _boxes.order(b.key, o);
+      done++;
+    }
+    return f.changes(await _settingsOf(b)); // the tower has the last word on what it took
+  }));
+  if (!c.mounted) return;
+  await _try(c, () => _boxes.look(b.key));
+  if (!c.mounted) return;
+  if (left == null) return say(c, 'It stopped after $done of ${orders.length}. Put the backup back again to do the rest.');
+  if (left.isNotEmpty) {
+    // Without keys: nobody can read those.
+    final words = [for (final l in left) l.replaceAll(RegExp(r' [0-9a-f]{64}'), '')];
+    await showDialog<void>(context: c, builder: (d) => AlertDialog(title: const Text('Not everything was taken'), content: SingleChildScrollView(child: Text('The tower did not take these:\n\n${words.join('\n')}')), actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('OK'))]));
+    if (!c.mounted) return;
+  }
+  if (orders.any(TowerBackup.needsRestart)) {
+    if (await sure(c, 'Restart ${b.name}?', 'Its pins, Bluetooth code and HaLow channel only count after a restart. It is away for a few seconds.', 'Restart') && c.mounted) await tellBox(c, b, 'restart');
+  } else if (left.isEmpty) {
+    say(c, 'Done. ${b.name} has the settings of the backup.');
+  }
+}
+
 /// Asks the tower for a new code, and saves it in a file that is locked with a password.
 Future<void> saveRecovery(BuildContext c, Box b, {bool again = false}) async {
   if (!await sure(c, 'Save a recovery code?', 'If you lose your radio, the code gives ${b.name} to your new one. The app locks it with a password that you choose. Whoever has both the file and the password can take the tower, so keep them apart.${again ? '\n\nThe code that you saved before stops working.' : ''}', 'Next') || !c.mounted) return;
-  final first = await askText(c, 'Choose a password', hint: 'At least ${RecoveryCode.leastPassword} characters', button: 'Next', hidden: true);
-  if (first == null || !c.mounted) return;
-  if (first.length < RecoveryCode.leastPassword) return say(c, 'Use at least ${RecoveryCode.leastPassword} characters.');
-  final second = await askText(c, 'Type it again', hint: 'Nobody can get it back for you', button: 'Next', hidden: true);
-  if (second == null || !c.mounted) return;
-  if (first != second) return say(c, 'Those are not the same. Nothing was changed.');
+  final password = await _newPassword(c);
+  if (password == null || !c.mounted) return;
   if (!await _itIsMe(c, 'Make a recovery code for ${b.name}') || !c.mounted) return;
   final file = await _try(c, () => _slow(c, 'Making the code and locking it...', () async {
     final said = await _boxes.order(b.key, 'own code'), code = RecoveryCode.read(said);
     if (code == null || code.key != b.id) throw BoxProblem(said.isEmpty ? 'The tower gave no code. Try again.' : said.first.startsWith('code|') ? 'That code is damaged. Try again.' : said.first);
-    return code.lock(first);
+    return code.lock(password);
   }));
   if (file == null || !c.mounted) return;
-  final done = await SharePlus.instance.share(ShareParams(files: [XFile.fromData(utf8.encode(file), mimeType: 'application/json')], fileNameOverrides: ['HopCell recovery ${b.name.replaceAll(RegExp(r'[^\w -]'), '')}.json']));
+  final done = await SharePlus.instance.share(ShareParams(files: [XFile.fromData(utf8.encode(file), mimeType: 'application/json')], fileNameOverrides: ['HopCell recovery ${_fileName(b.name)}.json']));
   if (!c.mounted) return;
   say(c, done.status == ShareResultStatus.dismissed ? 'You didn\'t save the file. Make the code again: older ones no longer work.' : 'Keep that file and its password in different places.');
   await _try(c, () => _boxes.look(b.key));
@@ -101,18 +199,8 @@ Future<void> saveRecovery(BuildContext c, Box b, {bool again = false}) async {
 Future<void> openRecovery(BuildContext c) async {
   final me = _radio.myKey, name = safeInCommand(_radio.myName);
   if (me == null || name.isEmpty) return say(c, 'Give your radio a name first, under Settings.');
-  String text;
-  try {
-    final f = await openFile();
-    if (f == null) return;
-    if (await f.length() > 5000) throw const FormatException();
-    text = await f.readAsString();
-    if (!RecoveryCode.isOne(text)) throw const FormatException();
-  } catch (_) {
-    if (c.mounted) say(c, 'That is not the recovery file of a tower.');
-    return;
-  }
-  if (!c.mounted) return;
+  final text = await _pickFile(c, 5000, RecoveryCode.isOne, 'That is not the recovery file of a tower.');
+  if (text == null || !c.mounted) return;
   final password = await askText(c, 'Its password', button: 'Open', hidden: true);
   if (password == null || !c.mounted) return;
   final r = await _slow(c, 'Opening it...', () => RecoveryCode.open(text, password));
@@ -411,6 +499,14 @@ class _BoxScreenState extends State<BoxScreen> {
                     }),
                     act(Icons.key, 'Owners', r.owners.map((o) => o.name.isEmpty ? 'No name' : o.name).join(', '), () => unawaited(_owners(r))),
                     if (r.recovery != null) act(Icons.lock_reset, 'Recovery code', r.recovery! ? 'Made. Tap to make a new one' : 'Not made yet. Without one, a lost radio is a lost tower', () => unawaited(saveRecovery(context, _b, again: r.recovery!))),
+                    if (r.tower && r.version >= TowerBackup.firmware)
+                      act(Icons.save_outlined, 'Backup', 'Save all its settings, or put them back', () async {
+                        final puts = await showModalBottomSheet<bool>(context: context, showDragHandle: true, builder: (c) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                          ListTile(leading: const Icon(Icons.save_outlined), title: const Text('Save a backup'), subtitle: const Text('In a file that is locked with your password'), onTap: () => Navigator.pop(c, false)),
+                          ListTile(leading: const Icon(Icons.settings_backup_restore), title: const Text('Put a backup back'), subtitle: const Text('Also on another tower that is yours'), onTap: () => Navigator.pop(c, true)),
+                        ])));
+                        if (puts != null && mounted) await towerBackup(this.context, _b, puts: puts);
+                      }),
                     if (r.tower) act(Icons.show_chart, 'Battery, sun and signal', 'Every hour of the last week', () => goTo(context, HistoryScreen(name: r.name, ask: (x) => _boxes.order(_b.key, x)))),
                     if (r.tower) act(Icons.tune, 'All tower settings', 'Channel, LoRa, updates, people, log and restart', () => goTo(context, DeviceScreen(name: r.name, ask: (x) => _boxes.order(_b.key, x)))),
                     if (r.loraBoard.isNotEmpty) PanelRow(leading: Icon(Icons.memory, color: l.ink), title: 'LoRa board', about: r.loraBoard),
