@@ -604,7 +604,9 @@ class MeshRadio extends ChangeNotifier {
   Future<Channel> addChannel(String name, Uint8List secret) async {
     final same = channels.where((c) => listEquals(c.secret, secret)).firstOrNull;
     if (same != null) return same;
-    for (var i = 0; i < (about?.channels ?? 0); i++) {
+    // On a HopCell radio, 8 and up are its own Public and groups.
+    final room = (about?.board ?? '').contains('HopCell') ? 8 : about?.channels ?? 0;
+    for (var i = 0; i < room; i++) {
       if (channels.any((c) => c.number == i)) continue;
       final c = Channel(i, utf8.decode(shortText(name, 31)), secret);
       await order(c.frame);

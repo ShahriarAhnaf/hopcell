@@ -383,6 +383,7 @@ void main() {
   testWidgets('five separate tabs', (t) async {
     talked();
     await connect(t);
+    radio.status(tower: false);
     await t.pumpWidget(app(const HopShell()));
     await t.pump(const Duration(seconds: 1));
     for (final (name, row) in [('Channels', 'Family'), ('Contacts', 'Robin'), ('Settings', 'Test a tower spot')]) {
@@ -892,6 +893,7 @@ void main() {
   });
   testWidgets('Public has no file button', (t) async {
     await connect(t);
+    radio.status(tower: false);
     for (final (screen, n) in [(ConversationScreen(group: radio.groups[1]), 0), (ConversationScreen(group: radio.groups[0]), 0), (ConversationScreen(group: radio.groups[2]), 0), (ConversationScreen(group: radio.groups[3]), 1), (ConversationScreen(person: radio.people.first), 1)]) {
       await t.pumpWidget(MaterialApp(theme: hopTheme(Look.day), home: screen));
       await t.pump(const Duration(seconds: 1));
