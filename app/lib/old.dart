@@ -137,6 +137,7 @@ class _Old {
     if (n == 0) return 0;
     mergeSort(here.messages, compare: (a, b) => a.at.compareTo(b.at));
     if (first) here.unread = _unread[id] ?? 0;
+    radio.foldReactions(id);
     radio.saved.changed(id);
     return n;
   }
@@ -145,15 +146,19 @@ class _Old {
     final mine = j['isOutgoing'] == true, channel = id.startsWith('c') && id.length == 33;
     final sent = j['timestamp'] as int, state = j['status'] as int? ?? 0;
     var text = j['text'] as String;
-    var who = mine ? me : channel ? j['senderName'] as String? ?? '' : _names[id] ?? 'Someone';
+    var who = channel ? j['senderName'] as String? ?? '' : mine ? me : _names[id] ?? 'Someone';
     if (channel && (j['replyToSenderName'] as String? ?? '').isNotEmpty) text = '@[${j['replyToSenderName']}] $text';
     final author = j['fourByteRoomContactKey'] as String? ?? '';
     if (!channel && !mine && author.isNotEmpty) {
       final start = hex(base64Decode(author)); // a room says who wrote it
       if (start.contains(RegExp('[1-9a-f]'))) who = _names.entries.where((e) => e.key.startsWith(start)).firstOrNull?.value ?? 'Someone';
     }
+    final reactions = <String, List<String>>{
+      for (final e in (j['reactions'] as Map<String, dynamic>? ?? const {}).entries)
+        e.key: e.value is List ? [for (final n in e.value as List) n as String? ?? (mine && _names.containsKey(id) ? _names[id]! : 'Someone')] : List.filled(e.value as int, 'Someone', growable: true),
+    };
     return Message(
-      mine: mine, who: who, text: text, command: j['isCli'] == true,
+      reactions: reactions, mine: mine, who: who, text: text, command: j['isCli'] == true,
       at: DateTime.fromMillisecondsSinceEpoch(j['receivedAt'] as int? ?? sent), stamp: sent ~/ 1000,
       state: !mine ? Sent.no : channel ? (state == 1 ? Sent.sent : Sent.failed) : const [Sent.failed, Sent.sent, Sent.delivered, Sent.failed][state.clamp(0, 3)],
     );

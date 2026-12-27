@@ -25,6 +25,7 @@ import 'package:hopcell/old.dart';
 import 'package:hopcell/radio/frames.dart';
 import 'package:hopcell/radio/pipe.dart';
 import 'package:hopcell/radio/radio.dart';
+import 'package:hopcell/radio/reactions.dart';
 import 'package:hopcell/radio/saved.dart';
 import 'package:hopcell/remote.dart';
 import 'package:hopcell/screens.dart';
@@ -271,6 +272,7 @@ void main() {
     final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     m.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => folder.path);
     m.setMockMethodCallHandler(const MethodChannel('com.llfbandit.record/messages'), (_) async => null);
+    m.setMockMethodCallHandler(const MethodChannel('hopcell/notices'), (c) async => c.method == 'allowed' || c.method == 'allow' ? true : null);
     for (final (family, file) in [('Barlow', 'Barlow'), ('Barlow Semi Condensed', 'BarlowSemiCondensed')]) {
       final f = FontLoader(family);
       for (final w in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
@@ -376,7 +378,11 @@ void main() {
       testWidgets('map', (t) => show(t, const Scaffold(body: MapTab(ground: SizedBox.expand())), 'map'));
       testWidgets('settings', (t) => show(t, shell(3), 'settings', then: () async => expect(find.text('Settings'), findsNWidgets(2))));
       testWidgets('conversation', (t) => show(t, ConversationScreen(person: radio.people.first), 'conversation'));
-      testWidgets('channel', (t) => show(t, ConversationScreen(group: radio.groups[3]), 'channel', then: () async => expect(find.text('@Sam Field We will be there'), findsOneWidget)));
+      testWidgets('channel', (t) => show(t, ConversationScreen(group: radio.groups[3]), 'channel', then: () async {
+        if (kind == '-large') await t.drag(find.byType(ListView).first, const Offset(0, 300)); // large letters leave room for fewer
+        await t.pump();
+        expect(find.text('@Sam Field We will be there'), findsOneWidget);
+      }));
       testWidgets('repeater', (t) => show(t, RemoteScreen(radio.people[3]), 'repeater', then: () async {
         await t.tap(find.text('Status'));
         await t.pump(const Duration(seconds: 1));
@@ -799,7 +805,7 @@ void main() {
         ],
         'messages_$me${hex(key(6))}': [{'text': 'Trail closed', 'timestamp': ms(300), 'isOutgoing': false, 'status': 2, 'fourByteRoomContactKey': b64(1, 4)}],
         'channel_messages_${me}_${theirs(club)}': [
-          {'senderName': 'Sam', 'text': 'Meeting at six', 'timestamp': ms(400), 'receivedAt': ms(400), 'isOutgoing': false, 'status': 1},
+          {'senderName': 'Sam', 'text': 'Meeting at six', 'timestamp': ms(400), 'receivedAt': ms(400), 'isOutgoing': false, 'status': 1, 'reactions': {'👍': ['Kim', 'Lee'], '🔥': 1}},
           {'senderName': 'Me', 'text': 'Fine', 'replyToSenderName': 'Sam', 'timestamp': ms(399), 'receivedAt': ms(399), 'isOutgoing': true, 'status': 1},
           {'senderName': 'X', 'text': 'Buy now', 'timestamp': ms(398), 'isOutgoing': false, 'status': 1, 'filterReason': 'spam'},
         ],
@@ -819,8 +825,9 @@ void main() {
       expect(robin.unread, 0); // it was in use since
       expect(mesh.saved.of(hex(key(6))).messages.single.who, 'Robin');
       final there = mesh.saved.of(club.id);
-      expect(there.messages.map((m) => '${m.who}: ${m.text}'), ['Sam: Meeting at six', '${mesh.myName}: @[Sam] Fine']);
+      expect(there.messages.map((m) => '${m.who}: ${m.text}'), ['Sam: Meeting at six', 'Me: @[Sam] Fine']);
       expect(there.unread, 3);
+      expect(there.messages[0].reactions, {'👍': ['Kim', 'Lee'], '🔥': ['Someone']});
       expect(mesh.saved.app['old'], isTrue);
       // Never twice, not even when it didn't finish the first time.
       mesh.saved.app.remove('old');
@@ -852,6 +859,58 @@ void main() {
       await bringOld(mesh, ask: (_, [_]) async => throw PlatformException(code: 'old'));
       expect(mesh.saved.app['old'], isNull);
       await t.pump(const Duration(seconds: 1));
+    });
+  });
+
+  group('emoji reactions', () {
+    // Dart gives every text this number on a phone, and those apps use it.
+    String short(int stamp, String who, String start) => ('$stamp$who$start'.hashCode & 0xFFFF).toRadixString(16).padLeft(4, '0');
+
+    test('both kinds are read', () {
+      expect([for (final n in ['00', '01', '05', '06', '20']) Reaction.read('r:7854:$n')?.emoji], ['👍', '❤️', '🔥', '😀', '🤓']);
+      for (final no in ['r:7854:ff', 'r:785:20', 'R:7854:20', 'r:7854:20 ', 'Hi', 'Hi\nabcdefgh', '👍\nabcdefgu', '']) {
+        expect(Reaction.read(no), isNull, reason: no);
+      }
+      final one = Reaction.read('@[Al]👍\n0123ABCD')!;
+      expect([one.emoji, one.to, one.hash], ['👍', 'Al', '0123abcd']);
+      expect(Reaction.read('👍@[Al]\n0123abcd')?.to, 'Al');
+      expect([shown('r:7854:20'), shown('Hello')], ['Reacted 🤓', 'Hello']);
+    });
+    test('they find their message', () {
+      expect(Reaction.read('r:${short(1700000000, 'Jo', 'Hello')}:00')!.isFor(1700000000, 'Jo', 'Hello there'), isTrue);
+      expect(Reaction.read('r:${short(1700000000, 'Jo', 'Hello')}:00')!.isFor(1700000001, 'Jo', 'Hello there'), isFalse);
+      expect(Reaction.read('r:${short(1700000000, '', 'Hé')}:00')!.isFor(1700000000, null, 'Hé'), isTrue);
+      expect(Reaction.read('r:${short(1700000000, 'Jo', 'Hello')}:00')!.isFor(1700000000, 'Jo', '@[Al] Hello there'), isTrue);
+      // Worked out apart from the app: SHA-256 of the text and the time, the first 40 bits in base 32.
+      expect(Reaction.read('👍\nee7apffy')!.isFor(1700000000, null, 'Hello there'), isTrue);
+      expect(Reaction.read('@[Al]👍\nee7apffy')!.isFor(1700000000, 'Jo', 'Hello there'), isFalse);
+    });
+    testWidgets('one goes on its message, and is no message of its own', (t) async {
+      forget();
+      await connect(t);
+      final public = mesh.channels.firstWhere((c) => c.number == 0);
+      mesh.saved.of(public.id).messages.addAll([
+        Message(mine: true, who: 'Jordan', text: 'Morning all', at: ago(3), stamp: 1700000000, state: Sent.sent),
+        Message(mine: false, who: 'Kim', text: 'r:${short(1700000000, 'Jordan', 'Morni')}:00', at: ago(2), stamp: 1700000050), // kept by an older version
+      ]);
+      mesh.foldReactions(public.id);
+      final here = mesh.saved.of(public.id);
+      expect(here.messages.single.reactions, {'👍': ['Kim']});
+      for (final (i, x) in ['Lee: r:${short(1700000000, 'Jordan', 'Morni')}:00', 'Lee: r:${short(1700000000, 'Jordan', 'Morni')}:00', 'Lee: r:0000:05'].indexed) {
+        radio.held.add([17, 0, 0, 0, 0, 0, 0, ...le32(1700000100 + i), ...utf8.encode(x)]);
+      }
+      radio.say([0x83]);
+      await t.pump(const Duration(seconds: 1));
+      expect(here.messages.first.reactions, {'👍': ['Kim', 'Lee']});
+      expect(here.messages.length, 2); // the last one is about a message that isn't here
+      expect(Message.load(jsonDecode(jsonEncode(here.messages.first.saved)) as Map<String, dynamic>).reactions, here.messages.first.reactions);
+      await t.pumpWidget(app(ConversationScreen(group: public)));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('👍 2'), findsOneWidget);
+      expect(find.text('Reacted 🔥'), findsOneWidget);
+      expect(find.textContaining('r:'), findsNothing);
+      await leave(t);
+      forget();
     });
   });
 
@@ -941,6 +1000,7 @@ void main() {
       await t.pumpWidget(app(ConversationScreen(group: radio.groups[3])));
       await t.pump(const Duration(seconds: 1));
       await t.tap(find.byTooltip('Notifications: All messages'));
+      await t.pump();
       await t.pump(const Duration(seconds: 1));
       await t.tap(find.text('Muted'));
       await t.pump(const Duration(seconds: 1));
@@ -953,16 +1013,20 @@ void main() {
       talked();
       await connect(t);
       final family = radio.groups[3].id;
+      Future<void> act(Map<String, String> what) async {
+        final done = Notices.act(what);
+        await t.pump(const Duration(seconds: 1));
+        await done;
+      }
+
       radio.texts.clear();
-      await Notices.act({'where': family, 'do': 'mute'});
+      await act({'where': family, 'do': 'mute'});
       expect([mesh.alerts(family), mesh.unread(family)], [Alerts.muted, 0]);
-      await Notices.act({'where': robin, 'do': 'read'});
+      await act({'where': robin, 'do': 'read'});
       expect(mesh.unread(robin), 0);
-      final answer = Notices.act({'where': robin, 'do': 'reply', 'text': ' On my way '});
-      await t.pump(const Duration(seconds: 1));
-      await answer;
+      await act({'where': robin, 'do': 'reply', 'text': ' On my way '});
       expect(radio.texts, ['On my way']);
-      await Notices.act({'where': robin, 'do': 'reply', 'text': 'a' * 134});
+      await act({'where': robin, 'do': 'reply', 'text': 'a' * 134});
       expect(radio.texts, ['On my way']);
       await leave(t);
     });

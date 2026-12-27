@@ -12,7 +12,6 @@ import 'link.dart';
 import 'look.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
-import 'settings.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;

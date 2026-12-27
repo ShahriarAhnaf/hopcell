@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'frames.dart';
 import 'pipe.dart';
+import 'reactions.dart';
 import 'saved.dart';
 
 enum LinkState { off, connecting, on }
@@ -87,6 +88,7 @@ class MeshRadio extends ChangeNotifier {
     } catch (e) {
       onEvent?.call('Saved contacts are damaged');
     }
+    saved.conversations.keys.toList().forEach(foldReactions);
     notifyListeners();
   }
 
@@ -448,13 +450,40 @@ class MeshRadio extends ChangeNotifier {
     final now = DateTime.now(), sent = DateTime.fromMillisecondsSinceEpoch(t.stamp * 1000);
     // The other radio's clock can be wrong. A held message can really be a day old.
     final right = sent.isBefore(now) && now.difference(sent) < const Duration(hours: 48);
-    here.messages.add(Message(mine: false, who: who, text: text, at: right ? sent : now, stamp: t.stamp, command: command));
+    final message = Message(mine: false, who: who, text: text, at: right ? sent : now, stamp: t.stamp, command: command);
+    if (_react(id, message)) {
+      saved.changed(id);
+      return notifyListeners();
+    }
+    here.messages.add(message);
     if (!command && _open != id) {
       here.unread++;
       onMessage?.call(id, who, text);
     }
     saved.changed(id);
     notifyListeners();
+  }
+
+  /// Puts a reaction on the message it is about. False: it isn't one, or that message isn't here.
+  bool _react(String id, Message r) {
+    final reaction = r.command ? null : Reaction.read(r.text);
+    if (reaction == null) return false;
+    final two = !(id.startsWith('c') && id.length == 33) && contact(id)?.kind != Kind.room; // only two people: theirs are about mine
+    for (final m in saved.of(id).messages.reversed.take(500)) {
+      if (m.command || identical(m, r) || (two && m.mine == r.mine) || !reaction.isFor(m.stamp, two ? null : m.who, m.text)) continue;
+      final who = m.reactions[reaction.emoji] ??= [];
+      if (!who.contains(r.who)) who.add(r.who);
+      return true;
+    }
+    return false;
+  }
+
+  /// The same for reactions that were kept as messages.
+  void foldReactions(String id) {
+    final here = saved.of(id), done = [for (final m in here.messages) if (_react(id, m)) m];
+    if (done.isEmpty) return;
+    here.messages.removeWhere(done.contains);
+    saved.changed(id);
   }
 
   // --- Conversations ---

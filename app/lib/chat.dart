@@ -17,6 +17,7 @@ import 'look.dart';
 import 'notices.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
+import 'radio/reactions.dart';
 import 'radio/saved.dart';
 import 'voice.dart';
 
@@ -44,7 +45,7 @@ int get mostOverLora {
   return n < MeshRadio.maxText ? n : MeshRadio.maxText;
 }
 
-String inWords(String t) => t.replaceAll('\n', ' ').replaceAllMapped(RegExp(r'@\[([^\]]+)\]'), (m) => '@${m[1]}');
+String inWords(String t) => shown(t).replaceAll('\n', ' ').replaceAllMapped(RegExp(r'@\[([^\]]+)\]'), (m) => '@${m[1]}');
 
 /// The newest text, voice message or file, in words, and when it was.
 (String, DateTime)? lastIn({Contact? person, Channel? group}) {
@@ -171,7 +172,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final p = _person, g = _group;
     return [
       for (final m in _radio.saved.conversations[_id(p, g)]?.messages ?? const <Message>[])
-        if (!m.command) _Item(m.at, m.mine, m.mine ? 'You' : m.who.isEmpty ? 'Someone' : m.who, m.text, message: m),
+        if (!m.command) _Item(m.at, m.mine, m.mine ? 'You' : m.who.isEmpty ? 'Someone' : m.who, shown(m.text), message: m),
       for (final r in _recordings(p, g)) _Item(r.sent, r.mine, r.mine ? 'You' : _link.nameOf(r.from), '', voice: r),
       for (final f in _files(p, g)) _Item(f.sent, f.mine, f.mine ? 'You' : _link.nameOf(f.from), '', file: f),
     ]..sort((a, b) => a.at.compareTo(b.at));
@@ -506,6 +507,22 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
             ),
           ),
         ),
+        if (i.message?.reactions.isNotEmpty ?? false)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+            child: Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final e in i.message!.reactions.entries)
+                Tooltip(
+                  message: e.value.join(', '),
+                  triggerMode: TooltipTriggerMode.tap,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    decoration: BoxDecoration(color: l.card, borderRadius: BorderRadius.circular(14), border: Border.all(color: l.line)),
+                    child: Text(e.value.length > 1 ? '${e.key} ${e.value.length}' : e.key, style: TextStyle(fontSize: 15, color: l.ink)),
+                  ),
+                ),
+            ]),
+          ),
         if (last)
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
