@@ -178,6 +178,9 @@ class MeshRadio extends ChangeNotifier {
     if (stay) choose('stay', true);
     final p = _pipe;
     _pipe = null;
+    if (_question case (_, _, final answer) when !answer.isCompleted) answer.completeError(RadioRefused(0));
+    _question = null;
+    _asking = null;
     if (p == null && state == LinkState.connecting) unawaited(BluetoothPipe.giveUp().catchError((Object _) {}));
     if (state != LinkState.off) {
       state = LinkState.off;
@@ -228,7 +231,7 @@ class MeshRadio extends ChangeNotifier {
     try {
       await _try2(() => ask([6, ...le32(DateTime.now().millisecondsSinceEpoch ~/ 1000)], {0}));
       await readContacts();
-      await _readChannels();
+      await readChannels();
       await _drain();
       await _readBattery();
     } catch (e) {
@@ -305,7 +308,8 @@ class MeshRadio extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _readChannels() async {
+  /// Reads the channels again, after a command changed them.
+  Future<void> readChannels() async {
     final found = <Channel>[];
     for (var i = 0; i < (about?.channels ?? 0); i++) {
       try {
@@ -666,12 +670,16 @@ class MeshRadio extends ChangeNotifier {
   final Map<String, bool> signedIn = {};
 
   (String id, String tag, Completer<String> answer)? _question;
-  Future<void> _questions = Future.value();
+  Completer<void>? _asking;
   int _tag = 0;
 
   /// Asks a repeater, room or sensor something and waits for the answer. One at a time. Null: no answer.
-  Future<String?> askCommand(Contact c, String line, {int tries = 2}) {
-    final turn = _questions.then((_) async {
+  Future<String?> askCommand(Contact c, String line, {int tries = 2}) async {
+    while (_asking != null) {
+      await _asking!.future;
+    }
+    final asking = _asking = Completer<void>();
+    try {
       for (var i = 0; i < tries; i++) {
         final tag = '${(_tag = (_tag + 1) % 100).toString().padLeft(2, '0')}|', answer = Completer<String>(); // it puts this before its answer
         _question = (c.id, tag, answer);
@@ -684,9 +692,10 @@ class MeshRadio extends ChangeNotifier {
         }
       }
       return null;
-    });
-    _questions = turn.then((_) {}, onError: (Object _) {});
-    return turn;
+    } finally {
+      if (_asking == asking) _asking = null;
+      if (!asking.isCompleted) asking.complete();
+    }
   }
 
   /// The same for the connected radio itself, from MeshCore's protocol 14 on.

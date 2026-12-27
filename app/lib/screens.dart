@@ -63,7 +63,7 @@ Future<String?> askText(BuildContext context, String title, {String start = '', 
   );
 }
 
-Future<void> _runAndShow(BuildContext context, String line) async {
+Future<void> runAndShow(BuildContext context, String line) async {
   final said = await _link.ask(line);
   if (context.mounted) _say(context, said.isEmpty ? 'No answer from the radio.' : said.join('\n'));
 }
@@ -231,29 +231,29 @@ class AccessScreen extends StatelessWidget {
       return [
         _step(context, s.transmits, 'Confirm the HaLow module', 'Read the "IC:" number on the module and type it. The radio stays off until then.', () async {
           final v = await askText(context, 'IC number on the label', hint: '10224A-...');
-          if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'label $v');
+          if (v != null && v.isNotEmpty && context.mounted) await runAndShow(context, 'label $v');
         }),
         if (!s.isTower) ...[
           _step(context, s.hasOwner, 'Choose the network', 'Paste the network owner\'s public key. The owner or an admin gives it to you.', () async {
             final v = await askText(context, 'Network owner\'s key', hint: '64 letters and numbers');
-            if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'owner ${v.replaceFirst('owner ', '')}');
+            if (v != null && v.isNotEmpty && context.mounted) await runAndShow(context, 'owner ${v.replaceFirst('owner ', '')}');
           }),
           _step(context, _radio.myName.isNotEmpty, 'Your name', _radio.myName.isEmpty ? 'Not set' : _radio.myName, () async {
             final v = await askText(context, 'Your name', start: _radio.myName, max: 24);
-            if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'name $v');
+            if (v != null && v.isNotEmpty && context.mounted) await runAndShow(context, 'name $v');
           }),
-          _step(context, s.hasKey, 'Get your key', s.hasKey ? 'You are: ${levelNames[s.level.clamp(0, 5)]}' : 'When a tower is in range, it asks an admin. Tap to see your code, and read it to the admin so they know it is you.', () => _runAndShow(context, 'id')),
+          _step(context, s.hasKey, 'Get your key', s.hasKey ? 'You are: ${levelNames[s.level.clamp(0, 5)]}' : 'When a tower is in range, it asks an admin. Tap to see your code, and read it to the admin so they know it is you.', () => runAndShow(context, 'id')),
         ] else ...[
           _step(context, s.hasOwner, 'Set up this tower', 'Paste the line made by the owner\'s computer. It holds a secret: don\'t send it to anyone.', () async {
             final v = await askText(context, 'Setup line', hint: 'setup ...');
-            if (v != null && v.startsWith('setup ') && context.mounted) await _runAndShow(context, v);
+            if (v != null && v.startsWith('setup ') && context.mounted) await runAndShow(context, v);
           }),
           ListTile(leading: const Icon(Icons.person_add), title: const Text('People asking for access'), subtitle: const Text('Check each code with the person'), onTap: () => _go(context, const RequestsScreen())),
           ListTile(leading: const Icon(Icons.hub), title: const Text('Link to another tower'), subtitle: const Text('Type the other tower\'s HaLow address, or "off"'), onTap: () async {
             final v = await askText(context, 'Other tower\'s address');
-            if (v != null && v.isNotEmpty && context.mounted) await _runAndShow(context, 'uplink $v');
+            if (v != null && v.isNotEmpty && context.mounted) await runAndShow(context, 'uplink $v');
           }),
-          ListTile(leading: const Icon(Icons.tag), title: const Text('This tower\'s HaLow address'), onTap: () => _runAndShow(context, 'address')),
+          ListTile(leading: const Icon(Icons.tag), title: const Text('This tower\'s HaLow address'), onTap: () => runAndShow(context, 'address')),
         ],
         _head(context, 'This device'),
         ListTile(
@@ -261,7 +261,7 @@ class AccessScreen extends StatelessWidget {
           title: Text(s.isTower ? 'Turn it into a radio' : 'Turn it into a tower'),
           subtitle: const Text('The same program does both'),
           onTap: () async {
-            await _runAndShow(context, s.isTower ? 'role radio' : 'role tower');
+            await runAndShow(context, s.isTower ? 'role radio' : 'role tower');
             await _link.command('restart');
           },
         ),
@@ -333,7 +333,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
                       onPressed: () async {
                         final v = await askText(context, 'Paste the "approve" line');
                         if (v == null || !v.startsWith('approve ') || !context.mounted) return;
-                        await _runAndShow(context, v);
+                        await runAndShow(context, v);
                         await _read();
                       },
                       child: const Text('Paste the approval'),
@@ -354,7 +354,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
       const Divider(),
       ListTile(leading: const Icon(Icons.block), title: const Text('Paste a ban or removal'), subtitle: const Text('The "notice" line from the owner\'s computer. It spreads to linked towers.'), onTap: () async {
         final v = await askText(context, 'Paste the "notice" line');
-        if (v != null && v.startsWith('notice ') && context.mounted) await _runAndShow(context, v);
+        if (v != null && v.startsWith('notice ') && context.mounted) await runAndShow(context, v);
       }),
     ],
   );
@@ -406,7 +406,7 @@ class ReadyScreen extends StatelessWidget {
       ),
     );
     if (result == null || !context.mounted) return;
-    await _runAndShow(context, result);
+    await runAndShow(context, result);
     await _link.refresh();
   }
 
@@ -422,7 +422,7 @@ class ReadyScreen extends StatelessWidget {
             leading: CircleAvatar(child: Text('${m.number}')),
             title: Text(m.type == 0 ? 'Empty' : m.text),
             subtitle: m.type == 0 ? null : Text('To ${m.to}${m.type >= 4 ? ' (MeshCore)' : ''}${m.number == (_link.status?.selected ?? -1) + 1 ? ' · selected' : ''}'),
-            trailing: m.type == 0 ? null : IconButton(icon: const Icon(Icons.send), tooltip: 'Send now', onPressed: () => _runAndShow(context, 'message ${m.number} send')),
+            trailing: m.type == 0 ? null : IconButton(icon: const Icon(Icons.send), tooltip: 'Send now', onPressed: () => runAndShow(context, 'message ${m.number} send')),
             onTap: () => _edit(context, m),
           ),
         ),
@@ -470,7 +470,7 @@ class DevicesScreen extends StatelessWidget {
       ),
     );
     if (result == null || !context.mounted) return;
-    await _runAndShow(context, result);
+    await runAndShow(context, result);
     await _link.refresh();
   }
 
@@ -889,7 +889,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
             value: s.automatic,
             onChanged: (v) => _link.command(v ? 'updates on' : 'updates off'),
           ),
-          if (!s.automatic) ListTile(leading: const Icon(Icons.download), title: const Text('Install the waiting version now'), enabled: s.updateWaiting || s.isTower, onTap: () => _runAndShow(context, 'update')),
+          if (!s.automatic) ListTile(leading: const Icon(Icons.download), title: const Text('Install the waiting version now'), enabled: s.updateWaiting || s.isTower, onTap: () => runAndShow(context, 'update')),
           _head(context, 'Push an update to this $what'),
           _note(context, 'Pick a firmware file from this phone. "hopcell-update.bin" goes to this device only. A ".hop" file signed by the network\'s owner also spreads to other towers and radios. Stay close: it takes several minutes.'),
           if (_link.updateProgress != null) ...[

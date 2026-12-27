@@ -111,6 +111,7 @@ class ChannelsTab extends StatelessWidget {
           children: [
             Text('Add a channel', style: smallTitle(sheet)),
             if (!on) Padding(padding: const EdgeInsets.all(8), child: Text('Connect your radio first.', style: softText(sheet))),
+            if (_link.isHopCell && _link.hasKey) item(Icons.mic_none, 'Make a HopCell group', 'Private, with voice. You add the people', () => unawaited(_group(context))),
             item(Icons.lock_outline, 'Make a private channel', 'Only people you share it with can read it', () => unawaited(_private(context))),
             item(Icons.tag, 'Join a # channel', 'Anyone who knows the name can read it', () => unawaited(_hashtag(context))),
             if (!_radio.channels.any((c) => c.isPublic)) item(Icons.cell_tower, 'Join MeshCore\'s Public', 'Everyone can read it', () => unawaited(attempt(context, () => _radio.addChannel('Public', Channel.everyone)))),
@@ -121,6 +122,13 @@ class ChannelsTab extends StatelessWidget {
       );
     },
   ));
+
+  Future<void> _group(BuildContext context) async {
+    final name = await askText(context, 'Group name', max: 24, button: 'Make it');
+    if (name == null || name.isEmpty || !context.mounted) return;
+    await runAndShow(context, 'group new $name');
+    await _radio.readChannels();
+  }
 
   Future<void> _private(BuildContext context) async {
     final name = await askText(context, 'Channel name', max: 31, button: 'Make it');
@@ -142,6 +150,18 @@ class ChannelsTab extends StatelessWidget {
 
 void _show(BuildContext context, Channel c) =>
     goTo(context, CardScreen(title: channelName(c), link: c.link, about: openToAll(c) || c.isHashtag ? 'Scan it to join.' : 'Anyone who sees this code can read the channel. Show it only to people you trust.'));
+
+/// Someone on the same network gets the group's key.
+Future<void> _addTo(BuildContext context, Channel g) async {
+  final people = _radio.contacts.where((c) => c.kind == Kind.person).toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  final c = await showModalBottomSheet<Contact>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (s) => SafeArea(child: SizedBox(height: MediaQuery.sizeOf(s).height * .6, child: ListView(children: [for (final p in people) ListTile(title: Text(p.name), onTap: () => Navigator.pop(s, p))]))),
+  );
+  if (c != null && context.mounted) await runAndShow(context, 'group add ${g.name}: ${c.name}');
+}
 
 void channelSheet(BuildContext context, Channel c) => unawaited(showModalBottomSheet<void>(
   context: context,
@@ -166,6 +186,7 @@ void channelSheet(BuildContext context, Channel c) => unawaited(showModalBottomS
           item(alertIcon(c), 'Notifications: ${alertWords(c)}', () => alertSheet(context, c)),
           // A HopCell group's key never leaves the radio, so it has no code to show.
           if (!ofHopCell(c)) item(Icons.qr_code_2, 'Share', () => _show(context, c)),
+          if (ofHopCell(c) && !openToAll(c)) item(Icons.person_add_alt, 'Add someone', () => unawaited(_addTo(context, c)), on: _radio.isOn),
           if (!(ofHopCell(c) && openToAll(c)))
             item(Icons.logout, 'Leave', () async {
               if (await sure(context, 'Leave ${channelName(c)}?', 'Its messages are removed from this phone.', 'Leave') && context.mounted) await attempt(context, () => _radio.leaveChannel(c));

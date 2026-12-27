@@ -15,6 +15,7 @@ import 'package:hopcell/connect.dart';
 import 'package:hopcell/contacts.dart';
 import 'package:hopcell/data_dot.dart';
 import 'package:hopcell/files.dart';
+import 'package:hopcell/device.dart';
 import 'package:hopcell/home.dart';
 import 'package:hopcell/knob_screens.dart';
 import 'package:hopcell/knobs.dart';
@@ -1068,6 +1069,23 @@ void main() {
             expect(radio.sent.where((f) => f[0] == 58).single, [58, 6, 0]);
           }
         }
+        await leave(t);
+      });
+    }
+    for (final tower in [false, true]) {
+      testWidgets('all of a HopCell ${tower ? 'tower' : 'radio'}', (t) async {
+        await connect(t);
+        radio.status(tower: tower);
+        await tall(t, const DeviceScreen());
+        expect(find.text(tower ? 'HaLow channel' : 'Talk button sends to'), findsOneWidget);
+        expect(find.text('Open an emergency'), tower ? findsNothing : findsOneWidget);
+        radio.sent.clear();
+        await t.tap(find.text(tower ? 'HaLow channel' : 'Packets to a hub on the USB cable'));
+        await settle(t, 5);
+        await t.tap(find.text(tower ? '44, 8 MHz wide' : 'On'));
+        await settle(t, 50);
+        expect(utf8.decode(radio.sent.firstWhere((f) => f[0] == 0xC1), allowMalformed: true), contains(tower ? 'channel 44' : 'packets on'));
+        radio.status(tower: false);
         await leave(t);
       });
     }

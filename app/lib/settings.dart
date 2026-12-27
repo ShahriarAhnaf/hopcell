@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'connect.dart';
+import 'device.dart';
 import 'home.dart';
 import 'knob_screens.dart';
 import 'link.dart';
@@ -153,6 +154,7 @@ class SettingsTab extends StatelessWidget {
                 if (!tower) row(Icons.format_list_numbered, 'Ready-made messages', _link.ready.isEmpty ? 'For the rotary switch and send button' : '${_link.ready.length} on the rotary switch', const ReadyScreen()),
                 row(Icons.cable, 'Pins and sensors', set.isEmpty ? 'Lights, beeper, buttons, sensors' : set.join(', '), const DevicesScreen()),
                 row(Icons.vpn_key_outlined, 'Network access', tower ? 'Owner, requests and bans' : 'Your key, name and level', const AccessScreen()),
+                row(Icons.tune, tower ? 'All tower settings' : 'All radio settings', 'Everything else it can be set to', const DeviceScreen()),
               ]),
             if (hop) const SizedBox(height: 14),
             if (on && !tower && me != null) ...[
