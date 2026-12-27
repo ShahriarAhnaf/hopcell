@@ -13,6 +13,7 @@ import 'link.dart';
 import 'look.dart';
 import 'map_things.dart';
 import 'map_tools.dart';
+import 'networks.dart';
 import 'person_tools.dart' show howFar;
 import 'places.dart';
 import 'radio/frames.dart';
@@ -59,14 +60,19 @@ class _MapTabState extends State<MapTab> {
 
   LatLng? get _me => _radio.hasPlace ? LatLng(_radio.self!.lat, _radio.self!.lon) : null;
 
-  List<Contact> get _known => _radio.contacts.where((c) => c.hasPlace).toList();
+  // Towers of other networks in HaLow reach. Nobody has to connect to them.
+  List<NetSpot> get _spots => (Networks.instance.now?.spots ?? const []).where((s) => s.at != null).toList();
+  List<Contact> get _known {
+    final near = {for (final s in _spots) s.key};
+    return _radio.contacts.where((c) => c.hasPlace && !near.contains(c.id)).toList();
+  }
   LatLng _at(Contact c) => LatLng(c.lat!, c.lon!);
 
   LatLng? get _middle {
     final me = _me;
     if (me != null) return me;
     final k = _known;
-    if (k.isEmpty) return null;
+    if (k.isEmpty) return _spots.firstOrNull?.at;
     final lats = k.map((c) => c.lat!).toList()..sort(), lons = k.map((c) => c.lon!).toList()..sort();
     return LatLng(lats[lats.length ~/ 2], lons[lons.length ~/ 2]);
   }
@@ -78,6 +84,7 @@ class _MapTabState extends State<MapTab> {
     wantedPlace.addListener(_goThere);
     _go();
     _goThere();
+    unawaited(Networks.instance.read().then((_) {}, onError: (Object _) {})); // it may have disconnected
   }
 
   void _go() {
@@ -126,7 +133,7 @@ class _MapTabState extends State<MapTab> {
 
   void _show(Contact c) {
     if (_way != null) {
-      if (c.kind == Kind.repeater && _way!.length < 20 && !_tracing) _pick([..._way!, c]);
+      if (c.repeats && _way!.length < 20 && !_tracing) _pick([..._way!, c]);
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
@@ -137,15 +144,27 @@ class _MapTabState extends State<MapTab> {
     if (c.hasPlace) _map.move(_at(c), 14);
   }
 
+  void _showSpot(NetSpot s) {
+    if (_way != null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _picked = s.key;
+      _find.clear();
+    });
+    _map.move(s.at!, 14);
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([everything(), _things, _trails, CanadaMap.instance, LiveShare.instance, Coverage.instance, Links.instance]),
+    listenable: Listenable.merge([everything(), Networks.instance, _things, _trails, CanadaMap.instance, LiveShare.instance, Coverage.instance, Links.instance]),
     builder: (context, _) {
       final l = Look.of(context);
-      final me = _me, middle = _middle, known = _known;
+      final me = _me, middle = _middle, known = _known, spots = _spots;
       final want = _find.text.trim().toLowerCase();
       final matches = want.isEmpty ? <Contact>[] : _radio.contacts.where((c) => c.name.toLowerCase().contains(want)).take(6).toList();
+      final towers = want.isEmpty ? <NetSpot>[] : spots.where((s) => s.name.toLowerCase().contains(want) && _radio.contact(s.key) == null).take(6).toList();
       final picked = _picked == null ? null : _radio.contact(_picked!);
+      final spot = spots.where((s) => s.key == _picked).firstOrNull;
       final trail = _trails.now ?? _trails.shown, way = _way;
       final start = middle ?? const LatLng(56, -96);
       if (middle != null && !_placed) {
@@ -209,6 +228,14 @@ class _MapTabState extends State<MapTab> {
                         child: _named(l, c.kind == Kind.person ? PersonIcon(c.name, size: 40, color: l.card, ring: l.pine) : HexIcon(kindIcon(c.kind), size: 44), c.name),
                       ),
                     ),
+                  for (final s in spots)
+                    Marker(
+                      point: s.at!,
+                      width: 120,
+                      height: 74,
+                      alignment: Alignment.center,
+                      child: GestureDetector(onTap: () => _showSpot(s), child: _named(l, HexIcon(Icons.cell_tower, size: 44, color: Networks.instance.now!.joined.any((n) => n.$1 == s.network) ? null : l.soft), s.name)),
+                    ),
                   if (me != null)
                     Marker(
                       point: me,
@@ -244,8 +271,9 @@ class _MapTabState extends State<MapTab> {
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
                       child: Panel(margin: EdgeInsets.zero, children: [
-                        if (matches.isEmpty) const PanelRow(title: 'Nobody with that name'),
+                        if (matches.isEmpty && towers.isEmpty) const PanelRow(title: 'Nobody with that name'),
                         for (final c in matches) PanelRow(leading: contactIcon(c, size: 40), title: c.name, about: c.hasPlace ? 'On the map' : 'Has not shared a place', onTap: () => _show(c)),
+                        for (final s in towers) PanelRow(leading: HexIcon(Icons.cell_tower, size: 40, color: l.soft), title: s.name, about: 'Tower of another network', onTap: () => _showSpot(s)),
                       ]),
                     )
                   else ...[
@@ -268,7 +296,9 @@ class _MapTabState extends State<MapTab> {
               left: 0,
               right: 0,
               bottom: 28,
-              child: _doing(l) ?? (picked != null
+              child: _doing(l) ?? (spot != null || picked?.tower == true
+                  ? TowerPanel(_picked!, spot?.name ?? picked!.name, seen: picked?.lastHeard)
+                  : picked != null
                   ? Panel(children: [
                       PanelRow(
                         leading: contactIcon(picked),
@@ -299,7 +329,7 @@ class _MapTabState extends State<MapTab> {
                         ),
                       ),
                     ])
-                  : known.isEmpty
+                  : known.isEmpty && spots.isEmpty
                   ? const Panel(children: [PanelRow(leading: Icon(Icons.place_outlined), title: 'No places yet', about: 'People and towers appear when they share where they are.')])
                   : const SizedBox.shrink()),
             ),

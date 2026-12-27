@@ -1,3 +1,6 @@
+#include <cmath>
+#include <cstdlib>
+
 #include "hopcell/mesh.h"
 #include "node_util.h"
 
@@ -1146,9 +1149,9 @@ bool TowerNode::run(const std::string& word, const std::string& given) {
       if (!lat || !lon || !more.empty() || (!*lat && !*lon)) { print_("Use: place <latitude> <longitude>, or place off"); return true; }
       put_at(*lat, *lon);
     }
-    char s[64];
-    std::snprintf(s, sizeof(s), "place|%.6f|%.6f", lat_ / 1e6, lon_ / 1e6);
-    print_(lat_ || lon_ ? s : "place|off");
+    char s[120];
+    std::snprintf(s, sizeof(s), "This tower is at %.6f, %.6f. Everyone who hears it can read that.", lat_ / 1e6, lon_ / 1e6);
+    print_(lat_ || lon_ ? s : "This tower doesn't say where it is.");
   } else if (word == "near") {
     for (const Near& n : near_) print_("near|" + to_hex(network_id(n.owner).data(), 16) + "|" + printable(n.name) + "|" + std::to_string(n.seen) + "|" + (pact_.knows(network_id(n.owner)) ? "1" : "0"));
     print_(std::to_string(near_.size()) + " other networks met");

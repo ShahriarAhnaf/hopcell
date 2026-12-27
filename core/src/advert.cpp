@@ -2,6 +2,9 @@
 
 #include <sodium.h>
 
+#include <algorithm>
+#include <cstdlib>
+
 namespace hopcell {
 namespace {
 constexpr uint8_t version = 1, vendor_element = 221;

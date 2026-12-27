@@ -3666,6 +3666,101 @@ void main() {
       expect(asked, hasLength(3));
     }));
 
+    // Ridge view was heard over HaLow and says where it is. Far ridge came over LoRa only.
+    final far = Contact(key: key(77), name: 'Far ridge', kind: Kind.repeater, flags: 0x80, lat: 50.96, lon: -104.0, heard: seconds(ago(200)));
+    void towers() {
+      net.more.addAll([
+        'net|spot|${PretendNet.id('44')}|Mill tower|${hex(key(78))}|51050000|-103960000|${seconds(ago(9))}',
+        'net|spot|${PretendNet.id('66')}|Hidden|${hex(key(79))}|0|0|${seconds(ago(9))}',
+        'net|spot|${PretendNet.id(PretendNet.lakes)}|Lake tower|${hex(key(80))}|51020000|-104110000|${seconds(ago(9))}',
+      ]);
+      radio.people.add(far);
+      addTearDown(() => radio.people.remove(far));
+    }
+    const map = Scaffold(body: MapTab(ground: SizedBox.expand()));
+    for (final dark in [false, true]) {
+      testWidgets('a tower of others on the map, and asking it to join, ${dark ? 'night' : 'day'}', (t) {
+        towers();
+        return open(t, map, 'map-towers${dark ? '-night' : ''}', ready: ready, dark: dark, then: () async {
+          await wait(t);
+          expect(find.text('Hidden'), findsNothing); // it doesn't say where it is
+          await tap(t, find.text('Lake tower'));
+          expect(find.text('Joined with yours.'), findsOneWidget);
+          expect(find.text('Ask to join'), findsNothing);
+          await tap(t, find.text('Far ridge'));
+          expect(find.textContaining('heard over LoRa'), findsOneWidget);
+          expect(find.text('Settings'), findsNothing); // no repeater of MeshCore
+          await tap(t, find.text('Mill tower'));
+          expect(find.text('Another network. 3 networks, 3 towers and 5 people.'), findsOneWidget);
+          await tap(t, find.text('Ask to join'));
+          await tap(t, find.text('Ask'));
+          expect(net.heard, ['net ask ${PretendNet.id('44')}']);
+          expect(asked, hasLength(1));
+          net.heard.clear();
+          if (dark) return;
+          net.more.add('net|ask|${PretendNet.id('44')}||out|${seconds(now)}');
+          await Networks.instance.read();
+          await wait(t, 1);
+          expect(find.text('You asked. Waiting for them.'), findsOneWidget);
+          net.more.removeLast();
+          net.together = true;
+          await Networks.instance.read();
+          await wait(t, 1);
+          expect(find.text('Start a vote'), findsOneWidget);
+          net.together = false;
+          net.owner = false;
+          await Networks.instance.read();
+          await wait(t, 1);
+          expect(find.textContaining('The owner of your network can ask it'), findsOneWidget);
+          net.owner = true;
+          await Networks.instance.read();
+          await wait(t, 1);
+        });
+      });
+    }
+
+    testWidgets('a tower among the contacts opens no repeater settings', (t) {
+      towers();
+      return open(t, shell(0), 'contacts-tower', ready: ready, then: () async {
+        await wait(t);
+        await tap(t, find.text('Far ridge'));
+        expect(find.textContaining('heard over LoRa'), findsOneWidget);
+        expect(find.byType(RemoteScreen), findsNothing);
+      });
+    });
+
+    testWidgets('where a tower is', (t) {
+      final said = <String>[];
+      const place = MethodChannel('hopcell/place');
+      m.setMockMethodCallHandler(place, (c) async => c.method == 'find' ? {'lat': 49.5, 'lon': -120.25, 'metres': 8.0, 'minutes': 0.0} : null);
+      addTearDown(() => m.setMockMethodCallHandler(place, null));
+      return open(t, DeviceScreen(name: 'Barn hill', ask: (line) async {
+        said.add(line);
+        return ['This tower doesn\'t say where it is.'];
+      }), 'tower-place', ready: ready, then: () async {
+        await tap(t, find.text('Place on the map'));
+        expect(find.textContaining('It is not secret'), findsOneWidget);
+        await tap(t, find.text('Where this phone is now'));
+        expect(said, ['place', 'place 49.500000 -120.250000']);
+        await wait(t, 6);
+        await tap(t, find.text('Place on the map'));
+        await tap(t, find.text('Type it'));
+        await t.enterText(find.byType(TextField).last, '51.5, 200');
+        await tap(t, find.text('Save'));
+        expect(said.last, 'place');
+        await wait(t, 6);
+        await tap(t, find.text('Place on the map'));
+        await tap(t, find.text('Type it'));
+        await t.enterText(find.byType(TextField).last, '51.5, -103.25');
+        await tap(t, find.text('Save'));
+        expect(said.last, 'place 51.500000 -103.250000');
+        await wait(t, 6);
+        await tap(t, find.text('Place on the map'));
+        await tap(t, find.text('Don\'t say where it is'));
+        expect(said.last, 'place off');
+      });
+    });
+
     testWidgets('starting a vote about the limits', (t) => open(t, const NetworksScreen(), 'net-limits', ready: ready, then: () async {
       await wait(t);
       await tap(t, find.text('Limits'));

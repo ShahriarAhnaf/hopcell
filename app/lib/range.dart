@@ -196,7 +196,7 @@ class RangeScreen extends StatelessWidget {
   const RangeScreen({super.key});
 
   Future<void> _start(BuildContext context) async {
-    final all = _radio.contacts.where((c) => c.kind == Kind.repeater).toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final all = _radio.contacts.where((c) => c.repeats).toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     if (all.isEmpty) return say(context, 'Your radio knows no repeaters yet.');
     final c = await showModalBottomSheet<Contact>(
       context: context,

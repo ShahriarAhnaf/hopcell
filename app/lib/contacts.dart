@@ -11,6 +11,7 @@ import 'link.dart';
 import 'look.dart';
 import 'map_tools.dart';
 import 'message_tools.dart';
+import 'networks.dart';
 import 'person_tools.dart';
 import 'radio/frames.dart';
 import 'remote.dart';
@@ -24,7 +25,7 @@ IconData kindIcon(Kind k) => switch (k) { Kind.person => Icons.person_outline, K
 Widget contactIcon(Contact c, {double size = 48}) => c.kind == Kind.person ? PersonIcon(c.name, size: size) : HexIcon(kindIcon(c.kind), size: size);
 
 /// People and rooms open as a conversation. Repeaters and sensors have a page of their own.
-void openContact(BuildContext context, Contact c) => goTo(context, c.kind == Kind.person || c.kind == Kind.room ? ConversationScreen(person: c) : RemoteScreen(c));
+void openContact(BuildContext context, Contact c) => c.tower ? towerSheet(context, c.id, c.name) : goTo(context, c.kind == Kind.person || c.kind == Kind.room ? ConversationScreen(person: c) : RemoteScreen(c));
 
 class ContactsTab extends StatefulWidget {
   const ContactsTab({super.key});
@@ -211,9 +212,9 @@ void contactSheet(BuildContext context, Contact c) => unawaited(showModalBottomS
             if (c.kind != Kind.repeater) item(Icons.search, 'Search messages', () => goTo(context, SearchScreen(person: c))),
             if (c.kind != Kind.repeater) item(Icons.schedule_send_outlined, 'Send a message later', () => goTo(context, LaterScreen(person: c))),
             if (c.kind != Kind.repeater) item(Icons.save_alt, 'Save the messages as a file', () => unawaited(exportMessages(context, c.id, c.name))),
-            if (c.kind == Kind.repeater) item(Icons.show_chart, 'Signal history', () => goTo(context, SignalScreen(c))),
-            if (c.kind == Kind.repeater) item(Icons.public, 'Its regions', () => unawaited(askRegions(context, c)), on: on),
-            item(Icons.network_ping, 'Ping', () => unawaited(ping(context, c)), on: on),
+            if (c.repeats) item(Icons.show_chart, 'Signal history', () => goTo(context, SignalScreen(c))),
+            if (c.repeats) item(Icons.public, 'Its regions', () => unawaited(askRegions(context, c)), on: on),
+            if (!c.tower) item(Icons.network_ping, 'Ping', () => unawaited(ping(context, c)), on: on),
             if (c.hasPlace) item(Icons.explore_outlined, 'Compass', () => goTo(context, CompassScreen(c.name, c.lat!, c.lon!, seen: c.lastHeard))),
             if (c.hasPlace) item(Icons.landscape_outlined, 'Line of sight', () => sightFrom(context, c.name, LatLng(c.lat!, c.lon!))),
             if (c.kind == Kind.person) ...safetyItems(context, sheet, person: c),

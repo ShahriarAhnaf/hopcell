@@ -96,6 +96,9 @@ class Contact {
 
   late final String id = hex(key);
   bool get favourite => flags & 1 != 0;
+  /// A HopCell tower, heard over LoRa. It can't be set, traced or pinged like a repeater.
+  bool get tower => kind == Kind.repeater && flags & 0x80 != 0;
+  bool get repeats => kind == Kind.repeater && !tower;
   bool get hasPlace => lat != null && lon != null;
   DateTime? get lastHeard => heard < 1600000000 ? null : DateTime.fromMillisecondsSinceEpoch(heard * 1000);
   int? get hops => routeLength == noRoute ? null : routeLength & 63;

@@ -6,8 +6,10 @@ import 'dart:convert';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'box_screens.dart';
 import 'boxes.dart';
 import 'home.dart';
 import 'link.dart';
@@ -24,9 +26,18 @@ const halowChannels = {44: '44, 8 MHz wide', 37: '37, 1 MHz wide', 39: '39, 1 MH
 
 class NetMember {
   final String id, name, network, code; // a tower has no code
+  final String key; // only of towers
   final bool out; // voted out
-  const NetMember(this.id, this.name, this.network, {this.code = '', this.out = false});
+  const NetMember(this.id, this.name, this.network, {this.code = '', this.key = '', this.out = false});
   bool get tower => code.isEmpty;
+}
+
+/// A tower of another network that one of yours hears over HaLow.
+class NetSpot {
+  final String network, name, key;
+  final LatLng? at; // null: its owner didn't say where it is
+  final DateTime seen;
+  const NetSpot(this.network, this.name, this.key, this.at, this.seen);
 }
 
 class NetVote {
@@ -46,6 +57,7 @@ class NetReport {
   bool together = false; // joining another network needs a vote of all admins
   final joined = <(String id, String name, bool direct)>[];
   final near = <(String id, String tower, bool joined, String size)>[];
+  final spots = <NetSpot>[];
   final asks = <(String id, String name, bool mine)>[];
   final waiting = <(String code, String name, String note)>[];
   final members = <NetMember>[];
@@ -59,6 +71,8 @@ class NetReport {
 
   /// The vote about joining with a network, if there is one.
   NetVote? mergeWith(String name) => name.isEmpty ? null : votes.where((v) => v.open && v.matter == 7 && (v.about == 'Join with $name' || v.about.startsWith('Join with $name ('))).firstOrNull;
+
+  NetSpot? spot(String? key) => spots.where((s) => s.key == key).firstOrNull;
 
   String nameOf(String network) => network == id ? name : joined.where((n) => n.$1 == network).firstOrNull?.$2 ?? 'Another network';
 
@@ -87,12 +101,15 @@ class NetReport {
             r.joined.add((w[2], w[3], w[4] == '1'));
           case 'near':
             r.near.add((w[2], w[3], w[5] == '1', w[6]));
+          case 'spot':
+            final at = LatLng(int.parse(w[5]) / 1e6, int.parse(w[6]) / 1e6);
+            r.spots.add(NetSpot(w[2], w[3], w[4], at.latitude == 0 && at.longitude == 0 ? null : at, _time(w[7])));
           case 'ask':
             r.asks.add((w[2], w[3], w[4] == 'out'));
           case 'wait':
             r.waiting.add((w[2], w[3], w[4]));
           case 'tower':
-            r.members.add(NetMember(w[2], w[3], w[4], out: w[5] == '1'));
+            r.members.add(NetMember(w[2], w[3], w[4], out: w[5] == '1', key: w.length > 6 ? w[6] : ''));
           case 'person':
             r.members.add(NetMember(w[2], w[3], w[4], code: w[5]));
           case 'vote':
@@ -192,6 +209,50 @@ class Networks extends ChangeNotifier {
     if (works) _later(2);
   }
 }
+
+/// What a tower is to you, and what you can do about it.
+({String about, String button, VoidCallback? act}) towerState(BuildContext c, String key, String name) {
+  const page = NetworksScreen();
+  final own = Boxes.instance.all.where((b) => b.tower && b.id == key && b.owner).firstOrNull;
+  if (own != null) return (about: 'Your tower', button: 'Settings', act: () => goTo(c, BoxScreen(own)));
+  final r = _nets.now, spot = r?.spot(key);
+  final network = spot?.network ?? r?.members.where((m) => m.tower && m.key == key).firstOrNull?.network;
+  if (r == null || network == null) return (about: 'A HopCell tower, heard over LoRa. You can ask it to join once one of your towers hears it over HaLow', button: '', act: null);
+  if (network == r.id) return (about: 'On your network', button: '', act: null);
+  if (r.joined.any((n) => n.$1 == network)) return (about: 'Joined with yours', button: '', act: null);
+  final ask = r.asks.where((a) => a.$1 == network).firstOrNull;
+  if (ask != null && ask.$3) return (about: 'You asked. Waiting for them', button: '', act: null);
+  if (ask != null) return (about: '${ask.$2} asks to join your networks', button: 'Answer', act: () => unawaited(page._asked(c, r, ask)));
+  final n = r.near.where((n) => n.$1 == network).firstOrNull;
+  final size = n == null || n.$4.isEmpty ? 'Another network' : 'Another network. ${n.$4}';
+  if (!(r.owner || r.admin && r.together)) return (about: '$size. The owner of your network can ask it to join', button: '', act: null);
+  return (about: size, button: r.together ? 'Start a vote' : 'Ask to join', act: () => unawaited(page._ask(c, r, (network, name, false, n?.$4 ?? ''))));
+}
+
+/// One tower with its button, for the map and the contacts.
+class TowerPanel extends StatelessWidget {
+  final String id, name;
+  final DateTime? seen;
+  const TowerPanel(this.id, this.name, {super.key, this.seen});
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([_nets, Boxes.instance, everything()]),
+    builder: (context, _) {
+      final s = towerState(context, id, name), when = _nets.now?.spot(id)?.seen ?? seen;
+      return Panel(children: [
+        PanelRow(leading: const HexIcon(Icons.cell_tower, size: 44), title: name, about: when == null ? 'HopCell tower' : 'HopCell tower. Last heard ${shortTime(context, when)}'),
+        Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: Text('${s.about}.', style: softText(context, 15.5))),
+        if (s.act != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: SizedBox(width: double.infinity, child: FilledButton(onPressed: s.act, child: Text(s.button)))),
+      ]);
+    },
+  );
+}
+
+void towerSheet(BuildContext context, String key, String name) => unawaited(showModalBottomSheet<void>(
+  context: context,
+  showDragHandle: true,
+  builder: (_) => SafeArea(child: Padding(padding: const EdgeInsets.only(bottom: 16), child: TowerPanel(key, name, seen: _radio.contact(key)?.lastHeard))),
+));
 
 /// The price of a channel other than the one that was voted for. Nothing if this is the one.
 String keepsOwn(int channel) => _nets.channel == 0 || _nets.channel == channel ? '' : ' The joined networks voted for channel ${_nets.channel}. On another one, a tower has no HaLow links to theirs.';

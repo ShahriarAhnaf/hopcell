@@ -9,6 +9,7 @@ import 'home.dart';
 import 'link.dart';
 import 'look.dart';
 import 'networks.dart';
+import 'place.dart';
 import 'radio/frames.dart';
 import 'screens.dart';
 import 'settings.dart';
@@ -72,6 +73,32 @@ class DeviceScreen extends StatelessWidget {
     await _run(context, line(v));
   }
 
+  /// A tower with a place is on the map of everyone who hears it.
+  Future<void> _place(BuildContext context) async {
+    final now = await _said('place');
+    if (!context.mounted) return;
+    final v = await showModalBottomSheet<String>(context: context, showDragHandle: true, builder: (c) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), child: Text('${now.join(' ')}\n\nWith a place, it shows on the map of everyone who hears it, so that they can ask to join. It is not secret.', style: softText(c, 15.5))),
+      ListTile(leading: const Icon(Icons.my_location), title: const Text('Where this phone is now'), subtitle: const Text('Stand beside the tower'), onTap: () => Navigator.pop(c, 'here')),
+      ListTile(leading: const Icon(Icons.edit_location_alt_outlined), title: const Text('Type it'), onTap: () => Navigator.pop(c, 'type')),
+      ListTile(leading: const Icon(Icons.location_off_outlined), title: const Text('Don\'t say where it is'), onTap: () => Navigator.pop(c, 'off')),
+    ])));
+    if (v == null || !context.mounted) return;
+    if (v == 'off') return _run(context, 'place off');
+    if (v == 'here') {
+      say(context, 'Finding your place...');
+      final p = await findPlace();
+      if (!context.mounted) return;
+      if (p == null || !p.fresh) return say(context, 'The phone doesn\'t know where it is. Go outside and try again, or type it.');
+      return _run(context, 'place ${p.lat.toStringAsFixed(6)} ${p.lon.toStringAsFixed(6)}');
+    }
+    final typed = await askText(context, 'Latitude, longitude', hint: '51.08, -103.9');
+    if (typed == null || !context.mounted) return;
+    final n = typed.split(RegExp(r'[,\s]+')).where((x) => x.isNotEmpty).map(double.tryParse).toList();
+    if (n.length != 2 || n.contains(null) || n[0]!.abs() > 90 || n[1]!.abs() > 180) return say(context, 'Type two numbers, like 51.08, -103.9.');
+    await _run(context, 'place ${n[0]!.toStringAsFixed(6)} ${n[1]!.toStringAsFixed(6)}');
+  }
+
   static bool _between(String v, int least, int most) {
     final n = int.tryParse(v);
     return n != null && n >= least && n <= most;
@@ -112,6 +139,7 @@ class DeviceScreen extends StatelessWidget {
                           if (you == null) return say(context, 'Set a screen lock on this phone first.');
                           if (you) await _run(context, 'alone $v');
                         }),
+                        row('Place on the map', 'So that others see it and can ask to join', () => _place(context)),
                         row('Battery level', 'If nothing measures it. A low battery switches HaLow off', () => _type(context, 'Battery level (%)', '0 to 100', (v) => _between(v, 0, 100), (v) => 'battery $v')),
                       ] else ...[
                         row('Talk button sends to', 'The button on the radio itself', () => _pick(context, 'Talk button sends to', {

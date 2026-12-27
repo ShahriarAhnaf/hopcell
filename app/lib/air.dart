@@ -189,7 +189,7 @@ class Air extends ChangeNotifier {
   /// for through the whole network. Null: no answer.
   Future<Ping?> ping(Contact c) async {
     final clock = Stopwatch()..start(), hops = c.hops, size = (c.routeLength >> 6) + 1;
-    if (c.kind == Kind.repeater && hops != null && hops < 20 && hops * size <= c.route.length) {
+    if (c.repeats && hops != null && hops < 20 && hops * size <= c.route.length) {
       final way = [for (var i = 0; i < hops; i++) hex([c.route[i * size]]), c.id.substring(0, 2)];
       final steps = await trace(way);
       return steps == null ? null : Ping(clock.elapsed, hops, hops, steps[hops].snr);
@@ -271,7 +271,7 @@ class TooSoon extends RadioRefused {
 List<(String id, List<Contact> who)> sameIds(Iterable<Contact> all, int bytes) {
   final by = <String, List<Contact>>{};
   for (final c in all) {
-    if (c.kind == Kind.repeater || c.kind == Kind.room) (by[c.id.substring(0, bytes * 2)] ??= []).add(c);
+    if (c.repeats || c.kind == Kind.room) (by[c.id.substring(0, bytes * 2)] ??= []).add(c);
   }
   return [for (final e in by.entries) if (e.value.length > 1) (e.key, e.value)]..sort((a, b) => a.$1.compareTo(b.$1));
 }

@@ -132,7 +132,7 @@ class _TraceScreenState extends State<TraceScreen> {
   });
 
   Future<void> _add() async {
-    final all = _radio.contacts.where((c) => c.kind == Kind.repeater || c.kind == Kind.room).toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final all = _radio.contacts.where((c) => c.repeats || c.kind == Kind.room).toList()..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final id = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,

@@ -1132,9 +1132,9 @@ static void adverts() {
   n.air.run(20);
   TowerNode& a = *n.all["Anatower"].tower;
   TowerNode& b = *n.all["Bobtower"].tower;
-  CHECK(n.say("Bobtower", "place") == "place|off");
+  CHECK(n.say("Bobtower", "place") == "This tower doesn't say where it is.");
   for (const char* wrong : {"place 91 0", "place 49", "place x y", "place 0 0", "place 49 -123 7", "place nan 5"}) CHECK(n.say("Bobtower", wrong, "Use: ") != "");
-  CHECK(n.say("Bobtower", "place 49.25 -123.5") == "place|49.250000|-123.500000");
+  CHECK(n.say("Bobtower", "place 49.25 -123.5").rfind("This tower is at 49.250000, -123.500000. ", 0) == 0);
   n.air.run(3);
   const Bytes shout = b.shout();
   CHECK(!shout.empty());
@@ -1202,7 +1202,7 @@ static void adverts() {
   CHECK(!b.shout().empty());
   // It is all still there after a restart.
   n.boot("Anatower", true);
-  CHECK(n.say("Anatower", "place") == "place|48.000000|-121.000000" && n.all["Anatower"].tower->spots().size() == 1);
+  CHECK(n.say("Anatower", "place").rfind("This tower is at 48.000000, -121.000000. ", 0) == 0 && n.all["Anatower"].tower->spots().size() == 1);
 }
 
 // Over LoRa once a day at most, however often it restarts or moves.
