@@ -10,7 +10,9 @@ import 'chat.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'notices.dart';
 import 'radio/frames.dart';
+import 'radio/radio.dart';
 import 'screens.dart';
 import 'settings.dart';
 
@@ -73,7 +75,14 @@ class ChannelsTab extends StatelessWidget {
       strong: new_ > 0,
       trailing: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
-        children: [Text(last == null ? '' : shortTime(context, last.$2), style: softText(context, 13.5)), const SizedBox(height: 3), new_ > 0 ? CountBadge(new_) : const SizedBox(height: 22)],
+        children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            if (_radio.alerts(c.id) != Alerts.all) Padding(padding: const EdgeInsets.only(right: 4), child: Icon(alertIcon(c), size: 16, color: Look.of(context).soft, semanticLabel: alertWords(c))),
+            Text(last == null ? '' : shortTime(context, last.$2), style: softText(context, 13.5)),
+          ]),
+          const SizedBox(height: 3),
+          new_ > 0 ? CountBadge(new_) : const SizedBox(height: 22),
+        ],
       ),
       onTap: () => goTo(context, ConversationScreen(group: c)),
       onLongPress: () => channelSheet(context, c),
@@ -154,6 +163,7 @@ void channelSheet(BuildContext context, Channel c) => unawaited(showModalBottomS
           Text(channelName(c), style: smallTitle(sheet)),
           Padding(padding: const EdgeInsets.fromLTRB(24, 4, 24, 8), child: Text(whoReads(c), style: softText(sheet))),
           if (unreadIn(group: c) > 0) item(Icons.done_all, 'Mark as read', () => readIn(group: c)),
+          item(alertIcon(c), 'Notifications: ${alertWords(c)}', () => alertSheet(context, c)),
           // A HopCell group's key never leaves the radio, so it has no code to show.
           if (!ofHopCell(c)) item(Icons.qr_code_2, 'Share', () => _show(context, c)),
           if (!(ofHopCell(c) && openToAll(c)))

@@ -7,6 +7,7 @@ import 'connect.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'notices.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart';
@@ -164,14 +165,7 @@ class SettingsTab extends StatelessWidget {
               const SizedBox(height: 14),
             ],
             Panel(children: [
-              SwitchListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-                secondary: Icon(Icons.notifications_outlined, color: l.ink),
-                title: Text('Notifications', style: rowTitle(context)),
-                subtitle: Text('When a message arrives', style: softText(context)),
-                value: _radio.choice('notify'),
-                onChanged: (v) => _radio.choose('notify', v),
-              ),
+              row(Icons.notifications_outlined, 'Notifications', noticesInWords(), const NoticesScreen()),
               row(Icons.system_update_alt, 'Updates', hop && (s.updateWaiting || s.updateReady) ? 'A newer version is waiting' : 'App and firmware', const UpdatesScreen()),
               if (hop) row(Icons.terminal, 'Command line', 'Everything the radio can do', const CommandScreen()),
               row(Icons.bug_report_outlined, 'Report a problem', 'Sends a log to GitHub', const ReportScreen()),

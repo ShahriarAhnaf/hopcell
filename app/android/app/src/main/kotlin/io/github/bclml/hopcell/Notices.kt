@@ -6,34 +6,47 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.RemoteInput
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
-/** Notifications for new messages, and the one that keeps the radio connected while the app is closed. */
+/** Notifications, and the one that keeps the radio connected while the app is closed. */
 class Notices(private val activity: MainActivity, messenger: BinaryMessenger) {
     private val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private val channel = MethodChannel(messenger, "hopcell/notices")
 
     init {
+        live = this
         makeChannels(activity)
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "show" -> {
-                    show(call.argument("where")!!, call.argument("title")!!, call.argument("text")!!)
+                    show(activity, call.argument("where")!!, call.argument("title")!!, call.argument("text")!!, call.argument("kind")!!, call.argument<Boolean>("reply") == true)
                     result.success(null)
                 }
                 "clear" -> { manager.cancel(call.arguments as String, 1); result.success(null) }
                 "opened" -> { // the message that started the app, if there was one
                     result.success(activity.intent?.getStringExtra("where"))
                     activity.intent?.removeExtra("where")
+                }
+                "allowed" -> result.success(allowed())
+                "allow" -> if (Build.VERSION.SDK_INT >= 33) activity.ask(listOf(Manifest.permission.POST_NOTIFICATIONS)) { result.success(allowed()) } else result.success(allowed())
+                "settings" -> {
+                    val intent = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${activity.packageName}"))
+                    activity.startActivity(intent)
+                    result.success(null)
                 }
                 "stay" -> { stay(call.arguments as String?); result.success(null) }
                 else -> result.notImplemented()
@@ -45,23 +58,11 @@ class Notices(private val activity: MainActivity, messenger: BinaryMessenger) {
         intent.getStringExtra("where")?.let { channel.invokeMethod("open", it) }
     }
 
-    fun stop() { activity.stopService(Intent(activity, StayConnected::class.java)) }
+    private fun allowed() = NotificationManagerCompat.from(activity).areNotificationsEnabled()
 
-    private fun show(where: String, title: String, text: String) {
-        val open = Intent(activity, MainActivity::class.java).putExtra("where", where).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        manager.notify(
-            where, 1,
-            NotificationCompat.Builder(activity, "messages")
-                .setSmallIcon(R.drawable.ic_stat_notification)
-                .setContentTitle(title).setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .setAutoCancel(true)
-                .setContentIntent(PendingIntent.getActivity(activity, where.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                .build(),
-        )
-    }
+    fun act(where: String, what: String, text: String?) = channel.invokeMethod("act", mapOf("where" to where, "do" to what, "text" to text))
+
+    fun stop() { if (live === this) live = null; activity.stopService(Intent(activity, StayConnected::class.java)) }
 
     /** With a radio's name: keep running. Without: stop. */
     private fun stay(name: String?) {
@@ -70,13 +71,64 @@ class Notices(private val activity: MainActivity, messenger: BinaryMessenger) {
         val start = { try { ContextCompat.startForegroundService(activity, service) } catch (_: Exception) {} } // Android refuses it when the app isn't on screen
         if (Build.VERSION.SDK_INT >= 33) activity.ask(listOf(Manifest.permission.POST_NOTIFICATIONS)) { start() } else start()
     }
+
+    companion object {
+        /** The app, while it runs. */
+        var live: Notices? = null
+
+        fun show(context: Context, where: String, title: String, text: String, kind: String, reply: Boolean) {
+            makeChannels(context)
+            val open = Intent(context, MainActivity::class.java).putExtra("where", where).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val notice = NotificationCompat.Builder(context, kind)
+                .setSmallIcon(R.drawable.ic_stat_notification)
+                .setContentTitle(title).setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setCategory(if (reply) NotificationCompat.CATEGORY_MESSAGE else NotificationCompat.CATEGORY_STATUS)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setAutoCancel(true)
+                .setContentIntent(PendingIntent.getActivity(context, where.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            if (reply) {
+                notice.addAction(
+                    NotificationCompat.Action.Builder(0, "Reply", press(context, where, "reply"))
+                        .addRemoteInput(RemoteInput.Builder("text").setLabel("Message").build())
+                        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).build(),
+                )
+                notice.addAction(0, "Mark as read", press(context, where, "read"))
+                if (kind == "channel_messages") notice.addAction(0, "Mute channel", press(context, where, "mute"))
+            }
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(where, 1, notice.build())
+        }
+
+        private fun press(context: Context, where: String, what: String): PendingIntent {
+            val intent = Intent(context, NoticeButton::class.java).putExtra("where", where).putExtra("do", what)
+            // Android puts the typed answer in the intent, so that one has to be changeable.
+            val kind = if (what == "reply" && Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else if (what == "reply") 0 else PendingIntent.FLAG_IMMUTABLE
+            return PendingIntent.getBroadcast(context, "$what $where".hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or kind)
+        }
+    }
 }
 
 fun makeChannels(context: Context) {
     if (Build.VERSION.SDK_INT < 26) return
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     manager.createNotificationChannel(NotificationChannel("messages", "Messages", NotificationManager.IMPORTANCE_HIGH))
+    manager.createNotificationChannel(NotificationChannel("channel_messages", "Channel messages", NotificationManager.IMPORTANCE_HIGH))
+    manager.createNotificationChannel(NotificationChannel("adverts", "New contacts", NotificationManager.IMPORTANCE_DEFAULT))
+    manager.createNotificationChannel(NotificationChannel("low_battery", "Low battery", NotificationManager.IMPORTANCE_HIGH))
     manager.createNotificationChannel(NotificationChannel("connection", "Radio connection", NotificationManager.IMPORTANCE_LOW))
+}
+
+/** A button on a notification was pressed. */
+class NoticeButton : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val where = intent.getStringExtra("where") ?: return
+        val what = intent.getStringExtra("do") ?: return
+        val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString()
+        val app = Notices.live
+        if (app != null) app.act(where, what, text)
+        else if (what == "reply") Notices.show(context, where, "Answer not sent", "HopCell is closed. Open it and send your answer again: $text", "messages", false)
+        else (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(where, 1)
+    }
 }
 
 /** While this runs, Android doesn't stop the app, so messages keep arriving. */

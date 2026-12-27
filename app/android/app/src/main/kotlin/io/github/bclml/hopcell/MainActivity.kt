@@ -20,6 +20,7 @@ class MainActivity : FlutterActivity() {
         bluetooth = Bluetooth(this, messenger)
         usb = Usb(this, messenger)
         notices = Notices(this, messenger)
+        Old(applicationContext, messenger)
         UpdateInstaller(this, messenger)
     }
 

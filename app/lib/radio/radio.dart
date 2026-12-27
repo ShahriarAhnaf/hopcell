@@ -24,6 +24,9 @@ class RadioRefused implements Exception {
   };
 }
 
+/// What a channel tells you about.
+enum Alerts { all, mentions, muted }
+
 /// Which radio to go back to.
 class LastRadio {
   final String way, address, name; // way: bluetooth, usb or network
@@ -52,6 +55,8 @@ class MeshRadio extends ChangeNotifier {
   void Function(String what)? onEvent; // for bug reports: never names, keys or messages
   void Function(String conversation, String who, String text)? onMessage;
   void Function(String conversation)? onRead;
+  void Function(Contact c)? onNew; // heard for the first time ever
+  void Function(int percent)? onLowBattery;
 
   List<Contact> get contacts => _contacts.values.toList();
   Contact? contact(String id) => _contacts[id];
@@ -102,11 +107,18 @@ class MeshRadio extends ChangeNotifier {
     notifyListeners();
   }
 
+  Alerts alerts(String channel) => Alerts.values.asNameMap()[(saved.app['alerts'] as Map?)?[channel]] ?? Alerts.all;
+  void setAlerts(String channel, Alerts how) {
+    saved.app['alerts'] = <String, dynamic>{...?(saved.app['alerts'] as Map?)?.cast<String, dynamic>(), channel: how.name}..removeWhere((_, v) => v == Alerts.all.name);
+    saved.changed('app');
+    notifyListeners();
+  }
+
   // --- Connecting ---
 
   Pipe? _pipe;
   int _try = 0; // a newer try, or a disconnect, makes older ones stop
-  Timer? _again;
+  Timer? _again, _batteryClock;
   int _failures = 0;
 
   static Future<Pipe> _pipeTo(LastRadio r) => switch (r.way) {
@@ -159,6 +171,7 @@ class MeshRadio extends ChangeNotifier {
   /// [stay]: the person asked for it, so don't connect again by itself.
   Future<void> disconnect({bool stay = false}) async {
     _again?.cancel();
+    _batteryClock?.cancel();
     _try++;
     if (stay) choose('stay', true);
     final p = _pipe;
@@ -183,6 +196,7 @@ class MeshRadio extends ChangeNotifier {
     unawaited(pipe.ended.then((_) {
       if (_pipe != pipe) return;
       _pipe = null;
+      _batteryClock?.cancel();
       state = LinkState.off;
       loading = false;
       onEvent?.call('The connection ended');
@@ -219,6 +233,8 @@ class MeshRadio extends ChangeNotifier {
       onEvent?.call('Reading the radio stopped: ${e.runtimeType}');
     } finally {
       if (_pipe == pipe) {
+        _batteryClock?.cancel();
+        _batteryClock = Timer.periodic(const Duration(minutes: 2), (_) => unawaited(_readBattery().catchError((Object _) {})));
         loading = false;
         notifyListeners();
       }
@@ -233,8 +249,37 @@ class MeshRadio extends ChangeNotifier {
 
   Future<void> _readBattery() => _try2(() async {
     millivolts = FrameReader(await ask([20], {12})).u16();
+    _checkBattery(millivolts!);
     notifyListeners();
   });
+
+  final Set<int> _warned = {};
+  int _lowReadings = 0;
+
+  /// Tells once at 25% and once at 10%, after two low readings: sending makes the voltage dip.
+  void _checkBattery(int mv) {
+    if (mv < 2000) return; // this radio has no battery to measure
+    final percent = ((mv - 3000) / 12).round().clamp(0, 100); // one lithium cell, 3.0 to 4.2 V
+    _warned.removeWhere((at) => percent > at + 5);
+    final now = [25, 10].where((at) => percent <= at && !_warned.contains(at)).toList();
+    if (now.isEmpty) {
+      _lowReadings = 0;
+    } else if (++_lowReadings >= 2) {
+      _lowReadings = 0;
+      _warned.addAll(now);
+      onLowBattery?.call(percent);
+    }
+  }
+
+  /// Someone new is told about once, even if the radio forgets them.
+  void _meet(Contact c) {
+    if (loading) return;
+    final met = (saved.app['met'] as List? ?? const []).cast<String>();
+    if (met.contains(c.id)) return;
+    saved.app['met'] = [...met.skip(met.length > 5000 ? 1000 : 0), c.id];
+    saved.changed('app');
+    onNew?.call(c);
+  }
 
   Future<void> readContacts() async {
     final found = <String, Contact>{};
@@ -253,6 +298,7 @@ class MeshRadio extends ChangeNotifier {
       ..clear()
       ..addAll(found);
     heard.removeWhere((id, _) => found.containsKey(id));
+    saved.app['met'] = {...(saved.app['met'] as List? ?? const []).cast<String>(), ...found.keys}.toList();
     _keep();
     notifyListeners();
   }
@@ -324,7 +370,10 @@ class MeshRadio extends ChangeNotifier {
           unawaited(_refresh(f.sublist(1, 33)));
         case 0x8A:
           final c = Contact.read(f);
-          if (!_contacts.containsKey(c.id)) heard[c.id] = c;
+          if (!_contacts.containsKey(c.id)) {
+            heard[c.id] = c;
+            _meet(c);
+          }
           unawaited(_refresh(c.key)); // the radio may have kept it already
           notifyListeners();
         case 0x8F:
@@ -345,6 +394,7 @@ class MeshRadio extends ChangeNotifier {
   Future<void> _refresh(Uint8List key) async {
     try {
       final c = Contact.read(await ask([30, ...key], {3}));
+      if (!_contacts.containsKey(c.id)) _meet(c);
       _contacts[c.id] = c;
       heard.remove(c.id);
       _keep();
@@ -622,6 +672,7 @@ class MeshRadio extends ChangeNotifier {
     await order(Channel(c.number, '', Uint8List(16)).frame);
     channels = [for (final x in channels) if (x.number != c.number) x];
     await saved.remove(c.id);
+    setAlerts(c.id, Alerts.all);
     _keep();
     notifyListeners();
   }

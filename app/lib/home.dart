@@ -20,75 +20,100 @@ Listenable everything() => Listenable.merge([_link, _radio]);
 
 void goTo(BuildContext c, Widget w) => unawaited(Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => w)));
 
-class HopShell extends StatefulWidget {
-  final int tab;
-  const HopShell({super.key, this.tab = 0});
+/// Every screen of the app opens in here, above the tabs.
+final pages = GlobalKey<NavigatorState>();
+final tabNow = ValueNotifier<int>(0);
 
-  static void open(BuildContext c, int tab) =>
-      unawaited(Navigator.of(c).pushAndRemoveUntil(PageRouteBuilder<void>(pageBuilder: (_, _, _) => HopShell(tab: tab), transitionDuration: Duration.zero), (_) => false));
+/// Goes to a tab from anywhere, and closes whatever was open.
+void showTab(int i) {
+  FocusManager.instance.primaryFocus?.unfocus();
+  tabNow.value = i;
+  final nav = pages.currentState;
+  if (nav == null) return;
+  _HopShellState.there > 0 ? nav.popUntil((r) => r.isFirst) : HopShell.open(nav.context, i);
+}
+
+/// The tabs stay at the bottom of every screen.
+class WithTabs extends StatelessWidget {
+  final Widget screen;
+  const WithTabs(this.screen, {super.key});
+  @override
+  Widget build(BuildContext context) => Scaffold(body: screen, bottomNavigationBar: const HopNav());
+}
+
+class HopShell extends StatefulWidget {
+  const HopShell({super.key});
+
+  static void open(BuildContext c, int tab) {
+    tabNow.value = tab;
+    final nav = pages.currentState ?? Navigator.of(c);
+    unawaited(nav.pushAndRemoveUntil(PageRouteBuilder<void>(pageBuilder: (_, _, _) => const HopShell(), transitionDuration: Duration.zero), (_) => false));
+  }
 
   @override
   State<HopShell> createState() => _HopShellState();
 }
 
 class _HopShellState extends State<HopShell> {
-  late int _tab = widget.tab;
-  late final Set<int> _made = {_tab};
+  static int there = 0;
+  final Set<int> _made = {};
 
   @override
   void initState() {
     super.initState();
+    there++;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(tellAboutUpdate(context));
     });
   }
 
-  void _pick(int i) {
-    FocusManager.instance.primaryFocus?.unfocus();
-    setState(() {
-      _tab = i;
-      _made.add(i);
-    });
+  @override
+  void dispose() {
+    there--;
+    super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: _tab == 0,
-    onPopInvokedWithResult: (left, _) {
-      if (!left) _pick(0);
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: tabNow,
+    builder: (_, tab, _) {
+      _made.add(tab);
+      return PopScope(
+        canPop: tab == 0,
+        onPopInvokedWithResult: (left, _) {
+          if (!left) showTab(0);
+        },
+        child: Scaffold(
+          body: IndexedStack(
+            index: tab,
+            children: [
+              for (var i = 0; i < 4; i++)
+                !_made.contains(i)
+                    ? const SizedBox.shrink()
+                    : TickerMode(enabled: i == tab, child: switch (i) { 0 => const ContactsTab(), 1 => const ChannelsTab(), 2 => const MapTab(), _ => const SettingsTab() }),
+            ],
+          ),
+        ),
+      );
     },
-    child: Scaffold(
-      body: IndexedStack(
-        index: _tab,
-        children: [
-          for (var i = 0; i < 4; i++)
-            !_made.contains(i)
-                ? const SizedBox.shrink()
-                : TickerMode(enabled: i == _tab, child: switch (i) { 0 => const ContactsTab(), 1 => const ChannelsTab(), 2 => const MapTab(), _ => const SettingsTab() }),
-        ],
-      ),
-      bottomNavigationBar: HopNav(tab: _tab, onPick: _pick),
-    ),
   );
 }
 
 class HopNav extends StatelessWidget {
-  final int tab;
-  final ValueChanged<int> onPick;
-  const HopNav({super.key, required this.tab, required this.onPick});
+  const HopNav({super.key});
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: everything(),
+    listenable: Listenable.merge([everything(), tabNow]),
     builder: (context, _) {
       final l = Look.of(context);
       Widget item(int i, IconData icon, IconData full, String label, int count) {
-        final on = i == tab;
+        final on = i == tabNow.value;
         return Expanded(
           child: Semantics(
             selected: on,
             button: true,
             child: InkResponse(
-              onTap: () => onPick(i),
+              onTap: () => showTab(i),
               radius: 40,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 2),

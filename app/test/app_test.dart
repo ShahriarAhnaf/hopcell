@@ -20,6 +20,8 @@ import 'package:hopcell/link.dart';
 import 'package:hopcell/look.dart';
 import 'package:hopcell/main.dart';
 import 'package:hopcell/map.dart';
+import 'package:hopcell/notices.dart';
+import 'package:hopcell/old.dart';
 import 'package:hopcell/radio/frames.dart';
 import 'package:hopcell/radio/pipe.dart';
 import 'package:hopcell/radio/radio.dart';
@@ -51,6 +53,7 @@ class PretendRadio extends Pipe {
   Completer<void> _ended = Completer();
   final sent = <List<int>>[];
   bool empty = false, hopcell = true, helps = true;
+  int battery = 4000; // millivolts
   int wait = 60000; // how long an answer to a text may take
   final texts = <String>[];
   final held = <List<int>>[]; // messages waiting in the radio
@@ -145,7 +148,7 @@ class PretendRadio extends Pipe {
       case 10:
         say(held.isEmpty ? [10] : held.removeAt(0));
       case 20:
-        say([12, 0xA0, 0x0F]);
+        say([12, battery & 255, battery >> 8]);
       case 30:
         final c = people.where((c) => hex(c.key) == hex(f.sublist(1))).firstOrNull;
         say(c == null ? [1, 2] : [3, ...c.frame.skip(1)]);
@@ -220,8 +223,6 @@ class PretendRadio extends Pipe {
 }
 
 
-void _nothing(int _) {}
-
 final radio = PretendRadio();
 final link = HopCellLink.instance;
 
@@ -245,12 +246,19 @@ Future<void> leave(WidgetTester t) async {
   await t.pump(const Duration(seconds: 100));
 }
 
+/// The app on one of its tabs.
+Widget shell(int tab) {
+  tabNow.value = tab;
+  return const HopShell();
+}
+
 Widget app(Widget home, {bool dark = false, double text = 1}) => MaterialApp(
   debugShowCheckedModeBanner: false,
   theme: hopTheme(dark ? Look.night : Look.day),
   localizationsDelegates: GlobalMaterialLocalizations.delegates,
   supportedLocales: const [Locale('en', 'CA')],
-  builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(text)), child: w!),
+  navigatorKey: pages,
+  builder: (c, w) => MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(text)), child: WithTabs(w!)),
   home: home,
 );
 
@@ -308,7 +316,7 @@ void main() {
     testWidgets('$kind access', (t) => open(t, const AccessScreen(), '$kind-access', ready: ready));
     testWidgets('$kind pins', (t) => open(t, const DevicesScreen(), '$kind-pins', ready: ready));
     testWidgets('$kind updates', (t) => open(t, const UpdatesScreen(), '$kind-updates', ready: ready));
-    testWidgets('$kind settings', (t) => open(t, const HopShell(tab: 3), '$kind-settings', ready: ready));
+    testWidgets('$kind settings', (t) => open(t, shell(3), '$kind-settings', ready: ready));
   }
   testWidgets('placement test', (t) => open(t, const PlacementScreen(), 'placement', ready: () => radio.status(tower: true), then: () async => expect(link.heard.length, 5)));
   testWidgets('requests', (t) => open(t, const RequestsScreen(), 'requests', then: () async => expect(find.text('Code K7QF-2M9X'), findsOneWidget)));
@@ -346,7 +354,6 @@ void main() {
   }
 
   // Every tab and conversation: day, night, and on a small phone with large letters.
-  Widget shell(int tab) => HopShell(tab: tab);
   for (final (kind, dark, size, text) in [('', false, const Size(1080, 2160), 1.0), ('-dark', true, const Size(1080, 2160), 1.0), ('-large', false, const Size(840, 1500), 1.6)]) {
     group('design$kind', () {
       tearDown(forget);
@@ -366,7 +373,7 @@ void main() {
         expect(find.text('Robin'), findsNothing);
       }));
       testWidgets('talk', (t) => show(t, ConversationScreen(group: radio.groups[2]), 'talk'));
-      testWidgets('map', (t) => show(t, const Scaffold(body: MapTab(ground: SizedBox.expand()), bottomNavigationBar: HopNav(tab: 2, onPick: _nothing)), 'map'));
+      testWidgets('map', (t) => show(t, const Scaffold(body: MapTab(ground: SizedBox.expand())), 'map'));
       testWidgets('settings', (t) => show(t, shell(3), 'settings', then: () async => expect(find.text('Settings'), findsNWidgets(2))));
       testWidgets('conversation', (t) => show(t, ConversationScreen(person: radio.people.first), 'conversation'));
       testWidgets('channel', (t) => show(t, ConversationScreen(group: radio.groups[3]), 'channel', then: () async => expect(find.text('@Sam Field We will be there'), findsOneWidget)));
@@ -385,7 +392,7 @@ void main() {
     talked();
     await connect(t);
     radio.status(tower: false);
-    await t.pumpWidget(app(const HopShell()));
+    await t.pumpWidget(app(shell(0)));
     await t.pump(const Duration(seconds: 1));
     for (final (name, row) in [('Channels', 'Family'), ('Contacts', 'Robin'), ('Settings', 'Test a tower spot')]) {
       await t.tap(find.descendant(of: find.byType(HopNav), matching: find.text(name)));
@@ -461,7 +468,7 @@ void main() {
       expect(link.isHopCell, isFalse);
       expect(radio.own, isEmpty);
       expect(mesh.contacts.length, 6);
-      await t.pumpWidget(app(const HopShell(tab: 1)));
+      await t.pumpWidget(app(shell(1)));
       await t.pump(const Duration(seconds: 1));
       expect(find.text('#hiking'), findsOneWidget);
       await leave(t);
@@ -579,7 +586,7 @@ void main() {
       await mesh.favourite(mesh.contact(hex(key(20)))!, true);
       expect(mesh.contact(hex(key(20)))!.favourite, isTrue);
       expect(radio.sent.where((f) => f[0] == 9).length, 2);
-      await t.pumpWidget(app(const HopShell()));
+      await t.pumpWidget(app(shell(0)));
       await t.pump(const Duration(seconds: 1));
       await t.longPress(find.text('Kim'));
       await t.pump(const Duration(seconds: 1));
@@ -752,6 +759,249 @@ void main() {
     });
   });
 
+  group('after an update from 1.0.1', () {
+    const me = 'aabbccddee';
+    final club = Channel(2, 'Club', Uint8List.fromList(List.filled(16, 7)));
+    String theirs(Channel c) => hex(sha256.convert([...utf8.encode('meshcore-channel:'), ...c.secret]).bytes.sublist(0, 8));
+    String b64(int n, [int length = 32]) => base64Encode(List.filled(length, n));
+    int ms(int minutes) => ago(minutes).millisecondsSinceEpoch;
+    late Map<String, List<Map<String, Object?>>> lists;
+    late Map<String, String> kept;
+    Future<Object?> phone(String what, [Object? about]) async => switch (what) {
+      'settings' => kept,
+      'keys' => lists.keys.toList(),
+      _ => lists[about]!.map(jsonEncode).toList(),
+    };
+    void clean() {
+      forget();
+      for (final k in ['old', 'met', 'alerts', 'notify', 'notifyPeople', 'notifyChannels', 'notifyNew']) {
+        mesh.saved.app.remove(k);
+      }
+    }
+
+    setUp(() {
+      clean();
+      kept = {
+        'app_settings': jsonEncode({'notify_on_new_advert': false, 'muted_channels': ['Club'], 'channel_notification_modes': {'Club': 'muted', 'Public': 'mentionsOnly', '#hiking': 'all'}}),
+        'channels$me': jsonEncode([
+          {'index': 0, 'name': 'Public', 'psk': base64Encode(Channel.everyone), 'unreadCount': 0},
+          {'index': 2, 'name': 'Club', 'psk': base64Encode(club.secret), 'unreadCount': 3},
+          {'index': 3, 'name': '', 'psk': b64(0, 16), 'unreadCount': 0},
+        ]),
+        'contacts$me': jsonEncode([{'publicKey': b64(1), 'name': 'Robin', 'type': 1}, {'publicKey': b64(6), 'name': 'Notice board', 'type': 3}]),
+        'contact_unread_count$me': jsonEncode({hex(key(1)): 1}),
+      };
+      lists = {
+        'messages_$me${hex(key(1))}': [
+          {'senderKey': b64(1), 'text': 'Old one', 'timestamp': ms(500), 'receivedAt': ms(499), 'isOutgoing': false, 'status': 2, 'plainText': true},
+          {'senderKey': b64(1), 'text': 'My answer', 'timestamp': ms(498), 'receivedAt': ms(498), 'isOutgoing': true, 'status': 2, 'plainText': true},
+          {'broken': true},
+        ],
+        'messages_$me${hex(key(6))}': [{'text': 'Trail closed', 'timestamp': ms(300), 'isOutgoing': false, 'status': 2, 'fourByteRoomContactKey': b64(1, 4)}],
+        'channel_messages_${me}_${theirs(club)}': [
+          {'senderName': 'Sam', 'text': 'Meeting at six', 'timestamp': ms(400), 'receivedAt': ms(400), 'isOutgoing': false, 'status': 1},
+          {'senderName': 'Me', 'text': 'Fine', 'replyToSenderName': 'Sam', 'timestamp': ms(399), 'receivedAt': ms(399), 'isOutgoing': true, 'status': 1},
+          {'senderName': 'X', 'text': 'Buy now', 'timestamp': ms(398), 'isOutgoing': false, 'status': 1, 'filterReason': 'spam'},
+        ],
+        'channel_messages_${me}_0123456789abcdef': [{'senderName': 'Q', 'text': 'A channel that is gone', 'timestamp': ms(1), 'isOutgoing': false}],
+      };
+    });
+    tearDown(clean);
+
+    testWidgets('the messages are back, once, in order, with the newer ones', (t) async {
+      mesh.saved.of(hex(key(1))).messages.add(direct('New one', 5));
+      await bringOld(mesh, ask: phone);
+      final robin = mesh.saved.of(hex(key(1)));
+      expect(robin.messages.map((m) => m.text), ['Old one', 'My answer', 'New one']);
+      expect(robin.messages.map((m) => m.mine), [false, true, false]);
+      expect(robin.messages[0].who, 'Robin');
+      expect(robin.messages[1].state, Sent.delivered);
+      expect(robin.unread, 0); // it was in use since
+      expect(mesh.saved.of(hex(key(6))).messages.single.who, 'Robin');
+      final there = mesh.saved.of(club.id);
+      expect(there.messages.map((m) => '${m.who}: ${m.text}'), ['Sam: Meeting at six', '${mesh.myName}: @[Sam] Fine']);
+      expect(there.unread, 3);
+      expect(mesh.saved.app['old'], isTrue);
+      // Never twice, not even when it didn't finish the first time.
+      mesh.saved.app.remove('old');
+      await bringOld(mesh, ask: phone);
+      expect(robin.messages.length, 3);
+      expect(there.messages.length, 2);
+      // And what is deleted later stays deleted.
+      mesh.delete(club.id, there.messages.first);
+      await bringOld(mesh, ask: phone);
+      expect(there.messages.length, 1);
+      await t.pump(const Duration(seconds: 1));
+    });
+    testWidgets('lists that were still in the settings file come too', (t) async {
+      kept['messages_$me${hex(key(1))}'] = jsonEncode(lists.remove('messages_$me${hex(key(1))}'));
+      await bringOld(mesh, ask: phone);
+      expect(mesh.saved.of(hex(key(1))).messages.length, 2);
+      expect(mesh.saved.of(hex(key(1))).unread, 1);
+      await t.pump(const Duration(seconds: 1));
+    });
+    testWidgets('muted channels and notification choices are back', (t) async {
+      mesh.choose('notify', false); // chosen in the newer app: it stays
+      await bringOld(mesh, ask: phone);
+      expect(mesh.alerts(club.id), Alerts.muted);
+      expect(mesh.alerts(radio.groups[0].id), Alerts.mentions);
+      expect([mesh.choice('notify'), mesh.choice('notifyPeople'), mesh.choice('notifyChannels'), mesh.choice('notifyNew')], [false, true, true, false]);
+      await t.pump(const Duration(seconds: 1));
+    });
+    testWidgets('it is tried again when it could not be read', (t) async {
+      await bringOld(mesh, ask: (_, [_]) async => throw PlatformException(code: 'old'));
+      expect(mesh.saved.app['old'], isNull);
+      await t.pump(const Duration(seconds: 1));
+    });
+  });
+
+  group('notifications', () {
+    final public = radio.groups[0].id, robin = hex(key(1));
+    void clean() {
+      for (final k in ['met', 'alerts', 'notify', 'notifyPeople', 'notifyChannels', 'notifyNew']) {
+        mesh.saved.app.remove(k);
+      }
+      mesh.onNew = null;
+      mesh.onLowBattery = null;
+      forget();
+    }
+
+    setUp(clean);
+    tearDown(clean);
+
+    test('someone is mentioned', () {
+      for (final yes in ['@[Jo Ann] hi', 'hi @jo ann!', '(@Jo Ann)']) {
+        expect(mentions(yes, 'Jo Ann'), isTrue, reason: yes);
+      }
+      for (final no in ['Jo Ann', '@Jo Anna', 'x@jo ann.com', '@Jo']) {
+        expect(mentions(no, 'Jo Ann'), isFalse, reason: no);
+      }
+      expect(mentions('@', ''), isFalse);
+    });
+    testWidgets('only the wanted ones', (t) async {
+      await connect(t);
+      expect([wanted(public, 'Hi'), wanted(robin, 'Hi')], [true, true]);
+      mesh.setAlerts(public, Alerts.mentions);
+      expect([wanted(public, 'Hi'), wanted(public, 'Hi @Jordan'), wanted(robin, 'Hi')], [false, true, true]);
+      mesh.setAlerts(public, Alerts.muted);
+      expect([wanted(public, 'Hi @Jordan'), wanted(radio.groups[3].id, 'Hi')], [false, true]);
+      mesh.setAlerts(public, Alerts.all);
+      expect(mesh.saved.app['alerts'], isEmpty);
+      mesh.choose('notifyChannels', false);
+      expect([wanted(public, 'Hi'), wanted(robin, 'Hi')], [false, true]);
+      mesh.choose('notifyPeople', false);
+      expect(wanted(robin, 'Hi'), isFalse);
+      clean();
+      mesh.choose('notify', false);
+      expect([wanted(public, 'Hi'), wanted(robin, 'Hi')], [false, false]);
+      await leave(t);
+    });
+    testWidgets('someone new is told about once', (t) async {
+      final met = <String>[];
+      mesh.onNew = (c) => met.add(c.name);
+      await connect(t);
+      expect(met, isEmpty); // everyone the radio already had
+      for (final p in [person(1, 'Robin'), person(40, 'Kim'), person(40, 'Kim')]) {
+        radio.say([0x8A, ...p.frame.skip(1)]);
+        await t.pump(const Duration(seconds: 1));
+      }
+      expect(met, ['Kim']);
+      mesh.heard.clear();
+      await leave(t);
+    });
+    testWidgets('a low battery is told about once at 25 and once at 10 percent', (t) async {
+      final told = <int>[];
+      mesh.onLowBattery = told.add;
+      await connect(t);
+      radio.battery = 3240;
+      await t.pump(const Duration(minutes: 2, seconds: 1));
+      expect(told, isEmpty); // one low reading can be the radio sending
+      await t.pump(const Duration(minutes: 2, seconds: 1));
+      await t.pump(const Duration(minutes: 6));
+      expect(told, [20]);
+      radio.battery = 3060;
+      await t.pump(const Duration(minutes: 6));
+      expect(told, [20, 5]);
+      radio.battery = 4000;
+      await leave(t);
+    });
+    testWidgets('the settings are there, and a channel is muted from its own screen', (t) async {
+      talked();
+      await open(t, const NoticesScreen(), 'notifications', then: () async {
+        for (final name in ['Notifications', 'Messages', 'Channel messages', 'New contacts']) {
+          expect(find.text(name), findsWidgets, reason: name);
+        }
+        await t.tap(find.text('Channel messages'));
+        await t.pump(const Duration(seconds: 1));
+        expect(mesh.choice('notifyChannels'), isFalse);
+        await t.tap(find.text('Channel messages'));
+        await t.pump(const Duration(seconds: 1));
+      });
+      await connect(t);
+      await t.pumpWidget(app(ConversationScreen(group: radio.groups[3])));
+      await t.pump(const Duration(seconds: 1));
+      await t.tap(find.byTooltip('Notifications: All messages'));
+      await t.pump(const Duration(seconds: 1));
+      await t.tap(find.text('Muted'));
+      await t.pump(const Duration(seconds: 1));
+      expect(mesh.alerts(radio.groups[3].id), Alerts.muted);
+      expect(find.byTooltip('Notifications: Muted'), findsOneWidget);
+      expect(noticesInWords(), 'On, 1 channel muted');
+      await leave(t);
+    });
+    testWidgets('the buttons on one work', (t) async {
+      talked();
+      await connect(t);
+      final family = radio.groups[3].id;
+      radio.texts.clear();
+      await Notices.act({'where': family, 'do': 'mute'});
+      expect([mesh.alerts(family), mesh.unread(family)], [Alerts.muted, 0]);
+      await Notices.act({'where': robin, 'do': 'read'});
+      expect(mesh.unread(robin), 0);
+      final answer = Notices.act({'where': robin, 'do': 'reply', 'text': ' On my way '});
+      await t.pump(const Duration(seconds: 1));
+      await answer;
+      expect(radio.texts, ['On my way']);
+      await Notices.act({'where': robin, 'do': 'reply', 'text': 'a' * 134});
+      expect(radio.texts, ['On my way']);
+      await leave(t);
+    });
+  });
+
+  testWidgets('the tabs stay below every screen', (t) async {
+    talked();
+    await connect(t);
+    radio.status(tower: false);
+    await t.pumpWidget(app(shell(0)));
+    await t.pump(const Duration(seconds: 1));
+    Finder tab(String name) => find.descendant(of: find.byType(HopNav), matching: find.text(name)).hitTestable();
+    Future<void> tap(Finder f) async {
+      await t.tap(f);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    await tap(find.text('Robin'));
+    expect(find.byType(ConversationScreen), findsOneWidget);
+    expect(tab('Channels'), findsOneWidget);
+    expect(t.getBottomLeft(find.byType(TextField)).dy, lessThan(t.getTopLeft(find.byType(HopNav)).dy));
+    await tap(tab('Channels'));
+    expect(find.byType(ConversationScreen), findsNothing);
+    await tap(find.text('Family'));
+    expect(tab('Contacts'), findsOneWidget);
+    await tap(find.byTooltip('More')); // even with a sheet open
+    await tap(tab('Settings'));
+    expect(find.text('Leave'), findsNothing);
+    await t.scrollUntilVisible(find.text('Notifications'), 200, scrollable: find.byType(Scrollable).last);
+    await tap(find.text('Notifications'));
+    expect(find.byType(NoticesScreen), findsOneWidget);
+    expect(tab('Map'), findsOneWidget);
+    await tap(tab('Contacts'));
+    expect(find.text('Robin').hitTestable(), findsOneWidget);
+    await leave(t);
+    forget();
+  });
+
   group('emergency', () {
     for (final works in [true, false]) {
       testWidgets(works ? 'says it went out' : 'never says it went out when it did not', (t) async {
@@ -763,7 +1013,7 @@ void main() {
         radio.status(tower: false);
         await t.pumpWidget(app(shell(3)));
         await t.pump(const Duration(seconds: 1));
-        final g = await t.startGesture(t.getCenter(find.textContaining('mergency').last));
+        final g = await t.startGesture(t.getCenter(find.descendant(of: find.byType(EmergencyButton), matching: find.textContaining('mergency')).last));
         for (var i = 0; i < 40; i++) {
           await t.pump(const Duration(milliseconds: 100));
         }
@@ -825,6 +1075,8 @@ void main() {
         await t.tap(find.byIcon(Icons.mic_off_outlined));
         await t.pump(const Duration(seconds: 1));
         expect(find.textContaining(words), findsOneWidget);
+        await t.pump(const Duration(seconds: 5)); // until the words are gone from in front of it
+        await t.pump(const Duration(seconds: 1));
       }
 
       await why(ConversationScreen(key: const Key('1'), person: radio.people.first), 'No tower in range');
@@ -1075,7 +1327,7 @@ void main() {
       expect(AppUpdate.isNewer('1.0.10', '1.0.9'), isTrue);
     });
   });
-  testWidgets('every tab has the dot, and it flashes', (t) => open(t, const HopShell(), 'dot', then: () async {
+  testWidgets('every tab has the dot, and it flashes', (t) => open(t, shell(0), 'dot', then: () async {
     radio.say([0x88, 1]);
     await t.pump();
     expect(t.state<DataDotState>(find.byType(DataDot).first).lit, isTrue);

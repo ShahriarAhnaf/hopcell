@@ -44,6 +44,7 @@
             </intent-filter>
         </activity>
         <service android:name=".StayConnected" android:exported="false" android:foregroundServiceType="connectedDevice" android:stopWithTask="true" />
+        <receiver android:name=".NoticeButton" android:exported="false" />
         <!-- The app's own updates -->
         <provider
             android:name=".UpdateFiles"

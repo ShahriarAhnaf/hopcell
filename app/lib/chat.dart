@@ -14,6 +14,7 @@ import 'files.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'notices.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'radio/saved.dart';
@@ -34,6 +35,14 @@ Iterable<Recording> _recordings(Contact? person, Channel? group) =>
     !_voiceHere(person, group) ? const [] : _link.recordings.where((r) => r.complete && r.place == _place(person, group) && (person == null || hex(r.from) == person.id));
 
 Iterable<SmallFile> _files(Contact? person, Channel? group) => !_voiceHere(person, group) ? const [] : _link.filesIn(_place(person, group), person?.id);
+
+int bytesOf(String s) => utf8.encode(s).length;
+
+/// In a MeshCore channel, a text goes out with the name in front.
+int get mostOverLora {
+  final n = 160 - bytesOf(_radio.myName) - 2;
+  return n < MeshRadio.maxText ? n : MeshRadio.maxText;
+}
 
 String inWords(String t) => t.replaceAll('\n', ' ').replaceAllMapped(RegExp(r'@\[([^\]]+)\]'), (m) => '@${m[1]}');
 
@@ -170,8 +179,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
 
   int get _most {
     if (_person != null || ofHopCell(_group!)) return MeshRadio.maxText;
-    final n = 160 - utf8.encode(_radio.myName).length - 2; // over LoRa a channel's text starts with the name
-    return n < MeshRadio.maxText ? n : MeshRadio.maxText;
+    return mostOverLora;
   }
 
   int get _left => _most - utf8.encode(_text.text.trim()).length - (_answering == null ? 0 : utf8.encode('@[$_answering] ').length);
@@ -397,7 +405,10 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               ),
             ],
           ),
-          actions: [IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: () => _person != null ? contactSheet(context, _person!) : channelSheet(context, _group!))],
+          actions: [
+            if (_group != null) IconButton(tooltip: 'Notifications: ${alertWords(_group!)}', icon: Icon(alertIcon(_group!)), onPressed: () => alertSheet(context, _group!)),
+            IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: () => _person != null ? contactSheet(context, _person!) : channelSheet(context, _group!)),
+          ],
         ),
         body: SafeArea(
           top: false,
