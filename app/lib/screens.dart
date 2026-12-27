@@ -14,6 +14,7 @@ import 'data_dot.dart';
 import 'boxes.dart';
 import 'link.dart';
 import 'look.dart';
+import 'networks.dart';
 import 'place.dart';
 import 'radio/frames.dart';
 import 'safety.dart';
@@ -301,6 +302,29 @@ class AccessScreen extends StatelessWidget {
           }),
           _step(context, s.hasKey, 'Get your key', s.hasKey ? 'You are: ${levelNames[s.level.clamp(0, 5)]}' : 'When a tower is in range, it asks an admin. Tap to see your code, and read it to the admin so they know it is you.', () => runAndShow(context, 'id')),
         ] else ...[
+          if (s.version >= netFirmware && !s.hasOwner)
+            if (Networks.instance.setup case final line?)
+              _step(context, false, 'Finish: put it on my network', 'Its key is ready', () async {
+                final said = await _link.ask('id');
+                if (!context.mounted) return;
+                if (!said.any((l) => l.contains(Networks.instance.tower!.key))) return _say(context, 'This is another tower than the one you made the key for.');
+                final answer = await _link.ask(line, secret: true);
+                if (answer.contains('Tower is ready.')) {
+                  Networks.instance.setup = null;
+                  Networks.instance.tower = null;
+                }
+                if (!context.mounted) return;
+                _say(context, answer.isEmpty ? 'No answer from the tower.' : answer.join('\n'));
+              })
+            else
+              _step(context, s.hasOwner, 'Put it on my network', 'Then connect to your own radio, and open Networks', () async {
+                String? find(List<String> said, String name) => said.map((l) => RegExp('^$name +([0-9a-f]+)\$').firstMatch(l.trim())?[1]).nonNulls.firstOrNull;
+                final said = await _link.ask('id'), key = find(said, 'signing key'), hardware = find(said, 'hardware ID');
+                if (!context.mounted) return;
+                if (key == null || hardware == null) return _say(context, 'The tower didn\'t answer. Try again.');
+                Networks.instance.tower = (key: key, hardware: hardware);
+                _say(context, 'Now connect to your own radio, and open Networks in Settings.');
+              }),
           _step(context, s.hasOwner, 'Set up this tower', 'Paste the line made by the owner\'s computer. It holds a secret: don\'t send it to anyone.', () async {
             final v = await askText(context, 'Setup line', hint: 'setup ...');
             if (v != null && v.startsWith('setup ') && context.mounted) await runAndShow(context, v);
@@ -365,7 +389,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
     title: 'People asking for access',
     actions: [IconButton(icon: const Icon(Icons.refresh), tooltip: 'Look again', onPressed: _read)],
     children: (context) => [
-      _note(context, 'First ask the person to read you their code. If it is not the same, decline. Then copy the command, run it on the owner\'s computer, and paste the line it prints here.'),
+      _note(context, 'First ask the person to read you their code. If it is not the same, decline. An admin can let them in from their own radio, under Networks. Or copy the command, run it on the owner\'s computer, and paste the line it prints here.'),
       if (_open.isEmpty) _note(context, 'Nobody is waiting.'),
       for (final q in _open)
         Card(

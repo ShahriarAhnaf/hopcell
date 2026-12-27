@@ -13,6 +13,7 @@ import 'home.dart';
 import 'link.dart';
 import 'look.dart';
 import 'map_things.dart';
+import 'networks.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'safety.dart';
@@ -83,6 +84,9 @@ abstract final class Notices {
     Boxes.instance.onAlert = (id, name, text) {
       if (_radio.choice('notify')) unawaited(_call<void>('show', {'where': 'box', 'title': name, 'text': text, 'kind': 'messages'}));
     };
+    Networks.instance.onNews = (text) {
+      if (_radio.choice('notify')) unawaited(_call<void>('show', {'where': 'net', 'title': 'Networks', 'text': text, 'kind': 'messages'}));
+    };
     CheckIns.instance.onNews = (id, title, text, {required alarm}) {
       if (alarm || _radio.choice('notify')) unawaited(_call<void>('show', {'where': id, 'title': title, 'text': text, 'kind': alarm ? 'sos' : 'messages'}));
     };
@@ -114,6 +118,10 @@ abstract final class Notices {
     if (id == 'new') return showTab(0);
     if (id == 'battery') return showTab(4);
     if (id == 'map') return showTab(2);
+    if (id == 'net') {
+      showTab(4);
+      return unawaited(pages.currentState?.push(MaterialPageRoute<void>(builder: (_) => const NetworksScreen())));
+    }
     if (id == 'box') {
       showTab(4);
       return unawaited(pages.currentState?.push(MaterialPageRoute<void>(builder: (_) => const BoxesScreen())));

@@ -33,6 +33,7 @@ import 'package:hopcell/map.dart';
 import 'package:hopcell/map_things.dart';
 import 'package:hopcell/map_tools.dart';
 import 'package:hopcell/message_tools.dart';
+import 'package:hopcell/networks.dart';
 import 'package:hopcell/notices.dart';
 import 'package:hopcell/old.dart';
 import 'package:hopcell/person_tools.dart';
@@ -128,6 +129,48 @@ class PretendBarn {
 
 PretendBarn barn = PretendBarn();
 
+/// The radio of someone with their own small network, as core/src/joined.cpp answers.
+class PretendNet {
+  static const mine = '11', lakes = '22', far = '33';
+  static String id(String s) => s * 16;
+  bool on = false, owner = true, whole = true;
+  String vote = 'can';
+  final heard = <String>[];
+  final more = <String>[]; // what else it says about its networks
+  static final backup = 'backup|winternet-owner-1|${'ab' * 64}|${'cd' * 32}|Pine Road';
+
+  List<String> get report => [
+    'net|begin', 'net|me|${id(mine)}|Pine Road|${owner ? 1 : 0}|3|5|${seconds(now)}',
+    'net|with|${id(lakes)}|Lakes|1', 'net|with|${id(far)}|Far side|0',
+    'net|near|${id('44')}|Mill tower|${seconds(ago(9))}|0', 'net|near|${id(lakes)}|Lake tower|${seconds(ago(9))}|1',
+    'net|ask|${id('55')}|Valley|in|${seconds(ago(30))}', 'net|wait|K7QF-2M9X|Sam|From the lake',
+    'net|tower|${id('a1')}|Barn hill|${id(mine)}|0', 'net|tower|${id('a2')}|Lake tower|${id(lakes)}|0', 'net|tower|${id('a3')}|Old mill|${id(lakes)}|1',
+    'net|person|${id('b1')}|Robin|${id(mine)}|AAAA-BBBB', 'net|person|${id('b2')}|Alex|${id(lakes)}|CCCC-DDDD',
+    'net|vote|${id('c1')}|1|Remove the tower Dam|Always off|Lakes|${seconds(ago(60))}|${seconds(now) + 3 * 86400 + 3600}|1|0|2|2|0|$vote|${id('a9')}',
+    'net|vote|${id('c2')}|4|Move all HaLow links to channel 37|Quieter|Pine Road|${seconds(ago(9000))}|${seconds(ago(60))}|3|0|3|2|1|yes|',
+    'net|rules|5|80|50', 'net|limits|10|50|12', 'net|channel|37|${seconds(ago(30))}', ...more, if (whole) 'net|end',
+  ];
+
+  List<String> command(String line) {
+    if (!on) return const [];
+    if (line == 'net') return report;
+    if (line == 'network backup') return [backup];
+    if (line == 'network banned') return ['banned|${id('d1')}|Max', 'banned|end'];
+    if (line == 'id') return ['signing key  ${'e1' * 32}', 'hardware ID  ${'f2' * 6}', 'request code K7QF-2M9X'];
+    if (!line.startsWith('net')) return line.startsWith('setup ') ? ['Tower is ready.'] : const [];
+    heard.add(line);
+    if (line.startsWith('net yes ')) vote = 'yes';
+    if (line.startsWith('network tower ')) return ['setup ${'07' * 32} ${'08' * 32} ${'09' * 40}'];
+    if (line.startsWith('network new ') || line.startsWith('network restore ')) {
+      owner = true;
+      return ['network|made|Pine Road'];
+    }
+    return ['Done.'];
+  }
+}
+
+PretendNet net = PretendNet();
+
 /// Answers as a radio does: MeshCore's protocol, and HopCell's own part of it.
 class PretendRadio extends Pipe {
   late StreamController<Uint8List> _out = StreamController.broadcast(sync: true);
@@ -215,7 +258,7 @@ class PretendRadio extends Pipe {
             text(0xD1, '1 waiting');
           }
           if (line.startsWith('emergency')) text(0xD1, helps ? 'Calling for help. 2 admins. This does not call 911.' : 'You need a network key first.');
-          for (final l in barn.connected(line)) {
+          for (final l in [...barn.connected(line), ...net.command(line)]) {
             text(0xD1, l);
           }
           if (line == 'join') text(0xD1, 'Asking the nearest tower now. Your code is K7QF-2M9X');
@@ -3471,6 +3514,216 @@ void main() {
       expect(Backup.read(jsonEncode(all))!.radio!['lines'], ['device gps 17 18', 'message 1 Public: On my way']);
       (all['radio']! as Map).remove('lines');
       expect(Backup.read(jsonEncode(all))!.radio!['lines'], isNull);
+    });
+  });
+  group('networks', () {
+    const lock = MethodChannel('hopcell/lock');
+    final m = TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    final asked = <String>[];
+    bool? you = true;
+    setUp(() {
+      net = PretendNet()..on = true;
+      radio.version = 7;
+      you = true;
+      asked.clear();
+      mesh.saved.app
+        ..remove('netNews')
+        ..remove('netChannel');
+      Networks.instance
+        ..tower = null
+        ..setup = null
+        ..start();
+      m.setMockMethodCallHandler(lock, (c) async {
+        asked.add(c.arguments as String);
+        return you;
+      });
+    });
+    tearDown(() {
+      radio.version = 5;
+      net = PretendNet();
+      mesh.saved.app
+        ..remove('netNews')
+        ..remove('netChannel');
+      m.setMockMethodCallHandler(lock, null);
+    });
+    void ready() => radio.status(tower: false);
+    Future<void> wait(WidgetTester t, [int s = 3]) async {
+      for (var i = 0; i < s; i++) {
+        await t.pump(const Duration(seconds: 1));
+      }
+    }
+    Future<void> tap(WidgetTester t, Finder f) async {
+      await t.ensureVisible(f.first);
+      await wait(t, 1);
+      await t.tap(f.first);
+      await wait(t);
+    }
+
+    testWidgets('the page, and an answer to a vote', (t) => open(t, const NetworksScreen(), 'net-page', ready: ready, then: () async {
+      await wait(t);
+      for (final s in ['Pine Road', 'Sam', 'Valley', 'Remove the tower Dam', 'Mill tower']) {
+        expect(find.text(s), findsOneWidget, reason: s);
+      }
+      expect(find.text('Lake tower'), findsNothing); // joined already
+      expect(find.textContaining('Your vote is missing'), findsOneWidget);
+      await tap(t, find.text('Remove the tower Dam'));
+      expect(find.text('Why: Always off'), findsOneWidget);
+      expect(find.text('3 days left'), findsOneWidget);
+      you = false;
+      await tap(t, find.text('Yes'));
+      expect(net.heard, isEmpty);
+      you = true;
+      await tap(t, find.text('Yes'));
+      expect(net.heard, ['net yes ${PretendNet.id('c1')}']);
+      expect(find.text('You voted yes.'), findsOneWidget);
+      expect(find.text('No'), findsNothing);
+      await t.pageBack();
+      await wait(t);
+    }));
+
+    testWidgets('one vote', (t) => open(t, VoteScreen(PretendNet.id('c1')), 'net-vote', ready: ready, then: () => wait(t)));
+
+    testWidgets('someone asks to come in, and another network to join', (t) => open(t, const NetworksScreen(), 'net-asks', ready: ready, then: () async {
+      await wait(t);
+      await tap(t, find.text('Sam'));
+      expect(find.textContaining('Code: K7QF-2M9X'), findsOneWidget);
+      await tap(t, find.text('Yes, as a user'));
+      await tap(t, find.text('Valley'));
+      await tap(t, find.text('Yes, join our networks'));
+      await tap(t, find.text('Mill tower'));
+      await tap(t, find.text('Ask'));
+      expect(net.heard, ['network allow K7QF-2M9X 1', 'net accept ${PretendNet.id('55')}', 'net ask ${PretendNet.id('44')}']);
+      expect(asked, hasLength(3));
+    }));
+
+    testWidgets('starting a vote about the limits', (t) => open(t, const NetworksScreen(), 'net-limits', ready: ready, then: () async {
+      await wait(t);
+      await tap(t, find.text('Limits'));
+      await tap(t, find.text('15 seconds'));
+      await tap(t, find.text('No files'));
+      await tap(t, find.text('12 hours (now)'));
+      await t.enterText(find.byType(TextField).last, 'Busy at night');
+      await tap(t, find.text('Next'));
+      expect(net.heard, ['net vote limits 15 0 12 Busy at night']);
+    }));
+
+    testWidgets('another network: only votes, and the end of the link', (t) => open(t, NetworkScreen(PretendNet.id(PretendNet.lakes)), 'net-other', ready: ready, then: () async {
+      await wait(t);
+      expect(find.text('Voted out'), findsOneWidget);
+      expect(find.text('Barn hill'), findsNothing);
+      await tap(t, find.text('Alex'));
+      expect(find.text('Remove from my network'), findsNothing);
+      await tap(t, find.text('Start a vote to ban them from every tower'));
+      await t.enterText(find.byType(TextField).last, 'Spam');
+      await tap(t, find.text('Next'));
+      await tap(t, find.text('Old mill'));
+      await tap(t, find.text('Start a vote to let it back in'));
+      await t.enterText(find.byType(TextField).last, 'Fixed');
+      await tap(t, find.text('Next'));
+      await tap(t, find.text('End our link'));
+      await tap(t, find.text('End it'));
+      expect(net.heard, ['net vote ban ${PretendNet.id('b2')} Spam', 'net vote back ${PretendNet.id('a3')} Fixed', 'net end ${PretendNet.id(PretendNet.lakes)}']);
+    }));
+
+    testWidgets('your own network: removing without a vote', (t) => open(t, NetworkScreen(PretendNet.id(PretendNet.mine)), 'net-own', ready: ready, then: () async {
+      await wait(t);
+      await tap(t, find.text('Robin'));
+      await tap(t, find.text('Remove from my network'));
+      await t.enterText(find.byType(TextField).last, 'Moved away');
+      await tap(t, find.text('Next'));
+      await tap(t, find.text('Let someone back in'));
+      await tap(t, find.text('Max'));
+      expect(net.heard, ['network remove ${PretendNet.id('b1')} Moved away', 'network unban ${PretendNet.id('d1')} Allowed back']);
+    }));
+
+    testWidgets('making one', (t) {
+      net.owner = false;
+      return open(t, const NetworksScreen(), 'net-new', ready: ready, then: () async {
+        await wait(t);
+        expect(find.text('Mill tower'), findsNothing); // only an owner asks
+        await tap(t, find.text('Make your own network'));
+        await tap(t, find.text('Make my own'));
+        await t.enterText(find.byType(TextField).last, 'Pine Road');
+        await tap(t, find.text('Make it'));
+        expect(net.heard, ['network new Pine Road']);
+        expect(find.text('Keep a copy of its key'), findsOneWidget);
+        await tap(t, find.text('Cancel'));
+      });
+    });
+
+    testWidgets('a tower comes onto it, and its key stays out of every list', (t) => open(t, const AccessScreen(), 'net-tower', ready: () => radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 7, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]), then: () async {
+      await tap(t, find.text('Put it on my network'));
+      expect(Networks.instance.tower?.key, 'e1' * 32);
+      expect(Networks.instance.tower?.hardware, 'f2' * 6);
+      radio.status(tower: false);
+      unawaited(pages.currentState!.push(MaterialPageRoute<void>(builder: (_) => const NetworksScreen())));
+      await wait(t);
+      await tap(t, find.text('Put it on your network'));
+      await t.enterText(find.byType(TextField).last, 'Dam');
+      await tap(t, find.text('Next'));
+      expect(net.heard, ['network tower ${'e1' * 32} ${'f2' * 6} Dam']);
+      expect(find.text('Its key is ready'), findsOneWidget);
+      await t.pageBack();
+      await wait(t);
+      radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 7, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]);
+      await wait(t);
+      await tap(t, find.text('Finish: put it on my network'));
+      expect(Networks.instance.setup, isNull);
+      expect(link.lines.join().contains('08' * 32), isFalse);
+      expect(link.events.join().contains('08' * 32), isFalse);
+    }));
+
+    testWidgets('it is read once connected, its limits count, and news shows once', (t) async {
+      final told = <String>[];
+      final before = Networks.instance.onNews;
+      Networks.instance.onNews = told.add;
+      await connect(t);
+      radio.status(tower: false);
+      await wait(t, 9);
+      expect(Networks.instance.now?.name, 'Pine Road');
+      expect((link.voiceMost, link.fileMost), (10, 50 * 1024));
+      expect(Networks.instance.channel, 37);
+      expect(keepsOwn(37), '');
+      expect(keepsOwn(44), contains('voted for channel 37'));
+      expect(await link.sendFile(9, null, 'big.bin', Uint8List(60 * 1024)), isNotNull);
+      radio.text(0xD1, 'news|Valley asks to join your networks.');
+      await wait(t, 4);
+      expect(told, ['Valley asks to join your networks.']);
+      expect(Networks.instance.news.single.$2, told.single);
+      expect(link.lines.any((l) => l.startsWith('news|')), isFalse);
+      Networks.instance.onNews = before;
+      await leave(t);
+      expect(Networks.instance.now, isNull);
+      expect((link.voiceMost, link.fileMost), (30, maxFile));
+      expect(Networks.instance.channel, 37); // a tower's owner is still warned
+      forget();
+    });
+
+    test('half a report is not believed, and a damaged line is left out', () {
+      net.whole = false;
+      expect(NetReport.read(net.report), isNull);
+      net.whole = true;
+      net.more.addAll(['net|vote|x', 'net|me', 'net|limits|a|b|c', 'net|new thing|1']);
+      final r = NetReport.read(net.report)!;
+      expect(r.votes, hasLength(2));
+      expect(r.limits, (10, 50, 12));
+      expect(NetReport.read(['net|none'])!.made, isFalse);
+      expect(NetReport.read([]), isNull);
+    });
+
+    test('a saved key, from the app or the computer', () {
+      final app = PretendNet.backup.split('|').skip(1).join('\n');
+      expect(restoreLine(app), 'network restore winternet-owner-1 ${'ab' * 64} ${'cd' * 32} Pine Road');
+      expect(restoreLine('winternet-owner-1\r\n${'ab' * 64}\r\n${'cd' * 32}\r\n'), endsWith(' My network'));
+      expect(restoreLine('winternet-owner-1\n${'ab' * 63}\n${'cd' * 32}'), isNull);
+      expect(restoreLine('hello'), isNull);
+    });
+
+    test('time left in words', () {
+      expect(timeLeft(now.add(const Duration(days: 5)), now), '5 days left');
+      expect(timeLeft(now.add(const Duration(hours: 30)), now), '30 hours left');
+      expect(timeLeft(now.add(const Duration(seconds: 20)), now), '1 minute left');
+      expect(timeLeft(now.subtract(const Duration(seconds: 1)), now), 'ending now');
     });
   });
   testWidgets('damaged frames are ignored', (t) async {

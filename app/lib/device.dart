@@ -8,6 +8,7 @@ import 'channels.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'networks.dart';
 import 'radio/frames.dart';
 import 'screens.dart';
 import 'settings.dart';
@@ -45,7 +46,7 @@ class DeviceScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _pick(BuildContext context, String title, Map<String, String> all, String Function(String) line) async {
+  Future<void> _pick(BuildContext context, String title, Map<String, String> all, String Function(String) line, {String? about}) async {
     final v = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -55,6 +56,7 @@ class DeviceScreen extends StatelessWidget {
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * .7),
           child: ListView(shrinkWrap: true, children: [
             Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), child: Text(title, style: smallTitle(c))),
+            if (about != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), child: Text(about, style: softText(c, 15.5))),
             for (final e in all.entries) ListTile(title: Text(e.value), onTap: () => Navigator.pop(c, e.key)),
           ]),
         ),
@@ -91,7 +93,7 @@ class DeviceScreen extends StatelessWidget {
                 : [
                     Panel(children: [
                       if (tower) ...[
-                        row('HaLow channel', 'Linked towers need the same one', () => _pick(context, 'HaLow channel', {'44': '44, 8 MHz wide', for (final c in [37, 39, 41, 43, 45, 47, 49]) '$c': '$c, 1 MHz wide'}, (v) => 'channel $v')),
+                        row('HaLow channel', 'Linked towers need the same one', () => _pick(context, 'HaLow channel', {'44': '44, 8 MHz wide', for (final c in [37, 39, 41, 43, 45, 47, 49]) '$c': '$c, 1 MHz wide'}, (v) => 'channel $v', about: Networks.instance.channel == 0 ? null : keepsOwn(0).trim())),
                         row('LoRa', 'Frequency, speed and power', () async {
                           final now = await _said('lora');
                           final n = RegExp(r'\d+').allMatches(now.join(' ')).map((m) => m[0]).take(5).join(' ');

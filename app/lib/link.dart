@@ -155,6 +155,8 @@ class HopCellLink extends ChangeNotifier {
       status = null;
       devices = [];
       ready = [];
+      voiceMost = 30;
+      fileMost = maxFile;
       people.clear();
       _file = null;
       updateProgress = null;
@@ -205,16 +207,28 @@ class HopCellLink extends ChangeNotifier {
   }
 
   /// Runs a command and returns what the radio said to it.
-  Future<List<String>> ask(String line) async {
+  /// The answer to a [secret] one holds a key: it doesn't stay in the command line's list.
+  Future<List<String>> ask(String line, {bool secret = false}) async {
     if (!isHopCell) return [];
+    final hidden = secret ? _hidden = <String>[] : null;
     final before = _lineCount;
     final answer = _done.stream.firstWhere((d) => d.$1 == 0xC1).timeout(const Duration(seconds: 8), onTimeout: () => (0xC1, false));
-    await _line(line);
-    await answer;
+    try {
+      await _line(line);
+      await answer;
+    } finally {
+      if (secret) _hidden = null;
+    }
+    if (hidden != null) return hidden;
     return lines.sublist(max(0, lines.length - (_lineCount - before)));
   }
 
   int _lineCount = 0;
+  List<String>? _hidden;
+
+  /// What the joined networks agreed on (networks.dart).
+  int voiceMost = 30, fileMost = maxFile;
+  void Function(String text)? onNews;
   final _part = BytesBuilder();
 
   /// Why the radio isn't on the network (0: it is), and the nearest tower's signal.
@@ -268,7 +282,10 @@ class HopCellLink extends ChangeNotifier {
           _part.add(f.sublist(1));
         case 0xD1:
           _part.add(f.sublist(1));
-          lines.add(utf8.decode(_part.takeBytes(), allowMalformed: true));
+          final said = utf8.decode(_part.takeBytes(), allowMalformed: true);
+          if (said.startsWith('news|')) return onNews?.call(said.substring(5));
+          if (_hidden != null) return _hidden!.add(said);
+          lines.add(said);
           _lineCount++;
           if (lines.length > 400) lines.removeAt(0);
           notifyListeners();
@@ -525,7 +542,7 @@ class HopCellLink extends ChangeNotifier {
     if ((status?.version ?? 0) < 2) return 'Your radio needs newer firmware for files. See Settings > Updates.';
     if (status?.connected != true) return 'Files need a HopCell tower in range.';
     if (sendingFile != null) return 'Another file is still going to your radio.';
-    if (content.isEmpty || content.length > maxFile || !goodFileName(name)) return 'That file can\'t be sent.';
+    if (content.isEmpty || content.length > fileMost || !goodFileName(name)) return 'That file can\'t be sent.';
     sendingFile = 0;
     notifyListeners();
     try {

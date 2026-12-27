@@ -61,6 +61,7 @@ mixin HoldToTalk<T extends StatefulWidget> on State<T> {
     _clock?.cancel();
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => seconds++);
+      if (!_live && seconds >= link.voiceMost) unawaited(holdEnd());
     });
     setState(() {
       talking = true;
@@ -79,7 +80,7 @@ mixin HoldToTalk<T extends StatefulWidget> on State<T> {
     if (_live || !mounted) return;
     if (sound.length < 100) return say('Hold the button while you talk.');
     setState(() => sending = true);
-    final wrong = await HopCellLink.instance.sendRecording(to.place, to.key, to.place == winternetPublic ? _range : 0, false, recorder.seconds.clamp(1, 30), sound);
+    final wrong = await HopCellLink.instance.sendRecording(to.place, to.key, to.place == winternetPublic ? _range : 0, false, recorder.seconds.clamp(1, HopCellLink.instance.voiceMost), sound);
     if (!mounted) return;
     setState(() => sending = false);
     say(wrong ?? 'On its way to ${to.name}.');

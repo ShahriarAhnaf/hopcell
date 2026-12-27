@@ -251,7 +251,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           mainAxisSize: MainAxisSize.min,
           children: [
             item(Icons.photo_outlined, 'Photo', 'Made smaller. Where it was taken is left out', true),
-            item(Icons.insert_drive_file_outlined, 'File', 'Up to 100 KB', false),
+            item(Icons.insert_drive_file_outlined, 'File', HopCellLink.instance.fileMost == 0 ? 'The networks voted for no files' : 'Up to ${HopCellLink.instance.fileMost ~/ 1024} KB', false),
           ],
         ),
       );
@@ -718,7 +718,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                         alignment: Alignment.centerLeft,
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         decoration: BoxDecoration(color: l.card, borderRadius: BorderRadius.circular(14), border: Border.all(color: l.red, width: 1.5)),
-                        child: Text(sending ? 'Sending...' : _mayLive && _live ? 'Live, $seconds of 60 seconds' : 'Recording, $seconds of 30 seconds', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600, color: l.red)),
+                        child: Text(sending ? 'Sending...' : _mayLive && _live ? 'Live, $seconds of 60 seconds' : 'Recording, $seconds of ${HopCellLink.instance.voiceMost} seconds', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600, color: l.red)),
                       )
                     : TextField(
                         controller: _text,

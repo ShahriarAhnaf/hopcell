@@ -84,12 +84,13 @@ Future<((String, Uint8List)?, String?)> pickFile({required bool photo}) async {
       final p = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1280, maxHeight: 1280, imageQuality: 85, requestFullMetadata: false);
       if (p == null) return (null, null);
       final small = await compute(shrinkPhoto, await p.readAsBytes());
+      if (small != null && small.length > most) return (null, most == 0 ? 'The joined networks voted for no files.' : 'That photo is ${fileSize(small.length)}. The joined networks agreed on ${most ~/ 1024} KB.');
       return small == null ? (null, 'That photo can\'t be made small enough.') : (('photo.jpg', small), null);
     }
     final f = await openFile();
     if (f == null) return (null, null);
     final size = await f.length();
-    if (size > maxFile) return (null, 'That file is ${fileSize(size)}. The limit is 100 KB.');
+    if (size > most) return (null, most == 0 ? 'The joined networks voted for no files.' : 'That file is ${fileSize(size)}. The limit is ${most ~/ 1024} KB.');
     if (size == 0) return (null, 'That file is empty.');
     return ((cleanFileName(f.name), await f.readAsBytes()), null);
   } catch (_) {

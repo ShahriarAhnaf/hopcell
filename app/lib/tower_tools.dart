@@ -9,6 +9,7 @@ import 'boxes.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'networks.dart';
 import 'radio/radio.dart';
 import 'screens.dart';
 import 'settings.dart';
@@ -201,7 +202,7 @@ class _QuietScreenState extends State<QuietScreen> with _Doing {
   });
 
   Future<void> _use(_Doer d, int channel) async {
-    if (!await sure(context, 'Move ${d.name} to channel $channel?', 'Towers only link to each other on the same channel. If it is linked to others, it loses them until they move too, and you may lose it from here.', 'Move it')) return;
+    if (!await sure(context, 'Move ${d.name} to channel $channel?', 'Towers only link to each other on the same channel. If it is linked to others, it loses them until they move too, and you may lose it from here.${keepsOwn(channel)}', 'Move it')) return;
     await _do((d) async => _problem = (await d.ask('channel $channel')).join(' '));
   }
 

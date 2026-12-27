@@ -11,6 +11,7 @@ import 'link.dart';
 import 'look.dart';
 import 'map_things.dart';
 import 'message_tools.dart';
+import 'networks.dart';
 import 'notices.dart';
 import 'old.dart';
 import 'place.dart';
@@ -29,6 +30,7 @@ Future<void> main() async {
   PhoneGps.instance.start();
   Air.instance.start();
   Boxes.instance.start();
+  Networks.instance.start();
   Later.instance.start();
   MapThings.instance.start();
   CheckIns.instance.start();
