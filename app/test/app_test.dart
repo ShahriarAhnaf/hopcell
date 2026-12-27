@@ -199,6 +199,7 @@ class PretendRadio extends Pipe {
   final sent = <List<int>>[];
   final _start = <int>[]; // of a line that comes in parts
   bool empty = false, hopcell = true, helps = true;
+  bool gone = false; // the connection just broke, and the app doesn't know yet
   int battery = 4000; // millivolts
   int version = 5, share = 0;
   double lat = 51.01, lon = -104;
@@ -304,7 +305,7 @@ class PretendRadio extends Pipe {
 
   @override
   Future<void> send(Uint8List data) async {
-    if (_ended.isCompleted) throw const SocketException.closed();
+    if (_ended.isCompleted || gone) throw const SocketException.closed();
     sent.add(data);
     scheduleMicrotask(() {
       if (refused.contains(data[0])) return say([1, 1]);
@@ -512,6 +513,9 @@ class PretendRadio extends Pipe {
     say([0xD8, 0xFF, ...utf8.encode('1,2,7,8,9,15,16,17,18,21,38,39,40,41,42,47,48')]);
     for (final (n, type, to, words) in [(1, 1, 'Public', 'I made it to camp'), (2, 1, 'Public', 'Running late'), (3, 2, 'Family', 'Please come and get me'), (4, 4, 'Public', 'Testing over LoRa')]) {
       say([0xD8, n, type, ...utf8.encode(to), 0, ...utf8.encode(words)]);
+    }
+    for (var n = 5; n <= 12; n++) {
+      say([0xD8, n, 0, 0]); // a real radio tells about its empty places too
     }
   }
 
@@ -4152,6 +4156,18 @@ void main() {
 
     testWidgets('one vote', (t) => open(t, VoteScreen(PretendNet.id('c1')), 'net-vote', ready: ready, then: () => wait(t)));
 
+    testWidgets('a question to a radio that just went away has no answer, and the report still has its log', (t) async {
+      await connect(t);
+      radio.status(tower: false);
+      expect(link.ready, hasLength(12));
+      expect(link.written.map((m) => m.number), [1, 2, 3, 4]);
+      radio.gone = true;
+      addTearDown(() => radio.gone = false);
+      expect(await link.ask('report'), isEmpty);
+      expect(link.events.last, contains('Command not sent'));
+      radio.gone = false;
+      await leave(t);
+    });
     testWidgets('a network with hundreds of admins, and two questions at once', (t) async {
       net.more.addAll([for (var i = 0; i < 900; i++) 'net|person|${i.toRadixString(16).padLeft(32, '0')}|Admin $i|${PretendNet.id(PretendNet.lakes)}|CCCC-DDDD']);
       await connect(t);

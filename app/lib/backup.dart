@@ -69,9 +69,9 @@ class Backup {
       [for (final c in _radio.channels) (c.name, c.secret)],
       me == null ? null : {'name': me.name, 'khz': me.khz, 'hz': me.bandwidth, 'sf': me.spreading, 'cr': me.coding, 'power': me.power, 'knobs': knobs,
         // What a HopCell radio has besides: lines that it understands itself.
-        if (hop && [..._link.devices.where((d) => d.current.isNotEmpty), ..._link.ready.where((m) => m.type != 0)].isNotEmpty) 'lines': [
+        if (hop && [..._link.devices.where((d) => d.current.isNotEmpty), ..._link.written].isNotEmpty) 'lines': [
           for (final d in _link.devices) if (d.current.isNotEmpty) 'device ${d.current}',
-          for (final m in _link.ready) if (m.type != 0) 'message ${m.number} ${m.target}: ${m.text}',
+          for (final m in _link.written) 'message ${m.number} ${m.target}: ${m.text}',
         ],
       },
     );

@@ -709,14 +709,14 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           ),
         CheckInBar(_id(_person, _group)),
         ..._publicVoice(l),
-        if (empty && !talking && draft == null && _link.ready.isNotEmpty && _link.isHopCell)
+        if (empty && !talking && draft == null && _link.written.isNotEmpty && _link.isHopCell)
           SizedBox(
             height: 48,
             child: ListView(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               children: [
-                for (final r in _link.ready)
+                for (final r in _link.written)
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ActionChip(label: Text(r.text), onPressed: () => _text.value = TextEditingValue(text: r.text, selection: TextSelection.collapsed(offset: r.text.length))),

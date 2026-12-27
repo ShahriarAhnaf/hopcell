@@ -167,6 +167,7 @@ class _MapTabState extends State<MapTab> {
       final towers = want.isEmpty ? <NetSpot>[] : spots.where((s) => s.name.toLowerCase().contains(want) && _radio.contact(s.key) == null).take(6).toList();
       final picked = _picked == null ? null : _radio.contact(_picked!);
       final spot = spots.where((s) => s.key == _picked).firstOrNull;
+      final live = _things.live(), liveNames = {for (final p in live) p.name}; // looks through many messages: once is enough
       final trail = _trails.now ?? _trails.shown, way = _way;
       final start = middle ?? const LatLng(56, -96);
       if (middle != null && !_placed) {
@@ -219,9 +220,9 @@ class _MapTabState extends State<MapTab> {
                   if (_things.shows('pins'))
                     for (final p in _things.pins)
                       Marker(point: p.at, width: 120, height: 74, child: GestureDetector(onTap: () => pinSheet(context, p), child: _named(l, Icon(Icons.push_pin, size: 36, color: l.blaze), p.name))),
-                  for (final p in _things.live())
+                  for (final p in live)
                     Marker(point: p.at, width: 120, height: 74, child: GestureDetector(onTap: () => _live(p), child: _named(l, PersonIcon(p.name, size: 40, color: l.card, ring: l.blaze), '${p.name}, now'))),
-                  for (final c in known.where((c) => !_things.live().any((p) => p.name == c.name)))
+                  for (final c in known.where((c) => !liveNames.contains(c.name)))
                     Marker(
                       point: _at(c),
                       width: 120,

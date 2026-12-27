@@ -607,7 +607,12 @@ class NetworkScreen extends StatelessWidget {
   Future<void> _vote(BuildContext c, String what, NetMember m) => _voteAbout(c, what, m.id, m.name);
 
   Future<void> _backIn(BuildContext c) async {
-    final out = {for (final l in await _link.ask('network banned')) if (l.trim().split('|') case ['banned', final id, final name]) id: name};
+    final said = await _link.ask('network banned'); // ends with "banned|end", also when there is nobody
+    if (said.isEmpty) {
+      if (c.mounted) say(c, 'The radio didn\'t answer. Try again.');
+      return;
+    }
+    final out = {for (final l in said) if (l.trim().split('|') case ['banned', final id, final name]) id: name};
     if (!c.mounted) return;
     if (out.isEmpty) return say(c, 'This radio hasn\'t banned anyone.');
     final id = await _choose(c, 'Let someone back in', out);

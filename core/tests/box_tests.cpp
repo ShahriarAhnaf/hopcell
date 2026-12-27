@@ -866,6 +866,7 @@ static void update_asks_owner() {
   CHECK(g.t.w.tower->should_restart() && line("Ana").empty());
   g.t.w.boot_tower();
   g.t.w.tower->command("time " + std::to_string(g.t.w.time()));
+  g.boot();  // the panel holds on to its tower, so it starts again with it
   air.run(5);
   CHECK(g.t.w.tower->waiting() == 1);
 }

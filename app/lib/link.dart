@@ -135,7 +135,8 @@ class HopCellLink extends ChangeNotifier {
   final List<String> lines = [];
   final Map<String, (bool here, int level)> people = {};
   List<WiredPart> devices = [];
-  List<ReadyMessage> ready = [];
+  List<ReadyMessage> ready = []; // one for each place of the rotary switch, the empty ones too
+  List<ReadyMessage> get written => [for (final m in ready) if (m.type != 0) m];
   List<int> freePins = [];
   final List<Recording> recordings = [];
   String? emergencyFrom;
@@ -237,10 +238,16 @@ class HopCellLink extends ChangeNotifier {
 
   /// Runs a command and returns what the radio said to it.
   /// The answer to a [secret] one holds a key: it doesn't stay in the command line's list.
+  /// Nothing said means no answer. That includes a radio that is just gone, so a page never has to catch that.
   Future<List<String>> ask(String line, {bool secret = false}) async {
     if (!isHopCell) return [];
     final t = _Typed(secret: secret);
-    await _line(line, t);
+    try {
+      await _line(line, t);
+    } catch (e) {
+      event('Command not sent: ${e.runtimeType}');
+      return [];
+    }
     // A network with many people is a long answer: wait for as long as something still comes.
     for (var had = -1; !t.done.isCompleted && had != _heardLines;) {
       had = _heardLines;
