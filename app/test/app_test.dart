@@ -154,6 +154,7 @@ class PretendNet {
   List<String> command(String line) {
     if (!on) return const [];
     if (line == 'net') return report;
+    if (line == 'owner') return ['owner ${'77' * 32}'];
     if (line == 'network backup') return [backup];
     if (line == 'network banned') return ['banned|${id('d1')}|Max', 'banned|end'];
     if (line == 'id') return ['signing key  ${'e1' * 32}', 'hardware ID  ${'f2' * 6}', 'request code K7QF-2M9X'];
@@ -3566,6 +3567,9 @@ void main() {
       }
       expect(find.text('Lake tower'), findsNothing); // joined already
       expect(find.textContaining('Your vote is missing'), findsOneWidget);
+      await tap(t, find.text('Let someone join'));
+      expect(find.textContaining('owner ${'77' * 32}'), findsOneWidget);
+      await tap(t, find.text('Close'));
       await tap(t, find.text('Remove the tower Dam'));
       expect(find.text('Why: Always off'), findsOneWidget);
       expect(find.text('3 days left'), findsOneWidget);

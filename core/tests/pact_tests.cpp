@@ -587,6 +587,7 @@ static void letting_people_in() {
   CHECK(n.all["Ana"].says.has("news|Bob asks to join your network"));
   const std::string bob = request_code(n.node("Bob").key()), cat = request_code(n.node("Cat").key());
   CHECK(n.shows("Ana", "net|wait|" + bob + "|Bob|"));
+  CHECK(n.say("Ana", "owner", "owner " + n.id_of_owner("Ana")) != "");
   CHECK(n.say("Ana", "network allow " + bob + " 5", "Allowed in") != "" && n.say("Ana", "network decline " + cat, "Declined") != "");
   n.air.run(70);
   CHECK(n.all["Bob"].radio->connected() && n.all["Bob"].radio->level() == Level::admin && !n.all["Cat"].radio->connected());

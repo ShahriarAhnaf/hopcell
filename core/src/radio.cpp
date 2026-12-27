@@ -773,7 +773,9 @@ std::optional<Id> RadioNode::find(const std::string& who, bool groups_too) {
 
 bool RadioNode::run(const std::string& word, const std::string& given) {
   std::string rest = given;
-  if (word == "owner") {
+  if (word == "owner" && rest.empty() && owner_) {  // public: it is for whoever wants to join
+    print_("owner " + to_hex(owner_->data(), owner_->size()));
+  } else if (word == "owner") {
     const auto o = exactly<32>(from_hex(rest));
     if (!o) { print_("Use: owner <the network owner's public key>"); return true; }
     if (!save("owner", bytes_of(*o))) return true;

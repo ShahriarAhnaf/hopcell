@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:share_plus/share_plus.dart';
+import 'link.dart';
 
 const int maxFile = 100 * 1024;
 const int maxFileName = 64;
@@ -79,6 +80,7 @@ Uint8List? shrinkPhoto(Uint8List photo) {
 
 /// Lets the person choose. Returns the file, or what went wrong, or neither if they changed their mind.
 Future<((String, Uint8List)?, String?)> pickFile({required bool photo}) async {
+  final most = HopCellLink.instance.fileMost;
   try {
     if (photo) {
       final p = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1280, maxHeight: 1280, imageQuality: 85, requestFullMetadata: false);

@@ -5,13 +5,13 @@ import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'boxes.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
-import 'radio/radio.dart';
 import 'screens.dart';
 import 'settings.dart';
 
@@ -333,6 +333,24 @@ class NetworksScreen extends StatelessWidget {
     if (c.mounted) say(c, said.any((l) => l.startsWith('network|made|')) ? 'Your network is back on this radio.' : said.firstOrNull ?? 'The radio didn\'t answer.');
   }
 
+  /// The public key: what others type to choose this network. An admin still has to let them in.
+  Future<void> _invite(BuildContext c) async {
+    final line = (await _link.ask('owner')).where((l) => RegExp(r'^owner [0-9a-f]{64}$').hasMatch(l.trim())).firstOrNull?.trim();
+    if (!c.mounted) return;
+    if (line == null) return say(c, 'The radio didn\'t answer. Try again.');
+    final copy = await showDialog<bool>(
+      context: c,
+      builder: (d) => AlertDialog(
+        title: const Text('Let someone join'),
+        content: SingleChildScrollView(child: Text('Send them this. They paste it under Settings > Network access > Choose the network, and go near a tower. Then you see them here and let them in.\n\nIt isn\'t secret.\n\n$line')),
+        actions: [TextButton(onPressed: () => Navigator.pop(d), child: const Text('Close')), FilledButton(onPressed: () => Navigator.pop(d, true), child: const Text('Copy'))],
+      ),
+    );
+    if (copy != true) return;
+    await Clipboard.setData(ClipboardData(text: line));
+    if (c.mounted) say(c, 'Copied.');
+  }
+
   Future<void> _addTower(BuildContext c) async {
     final t = _nets.tower!;
     final name = await askText(c, 'Name of this tower', max: 24, button: 'Next');
@@ -372,6 +390,7 @@ class NetworksScreen extends StatelessWidget {
       if (r.made)
         Panel(children: [
           row(Icons.hub_outlined, r.name, r.owner ? 'Your own network' : 'You are on it as ${r.level == 0 ? 'nobody yet' : levelNames[r.level.clamp(0, 5)].toLowerCase()}', () => goTo(c, NetworkScreen(r.id))),
+          if (admin) row(Icons.person_add_alt, 'Let someone join', 'What to send them', () => unawaited(_invite(c))),
           if (r.owner) row(Icons.save_outlined, 'Back up its key', 'Without a copy, a lost radio is a lost network', () => unawaited(_backup(c))),
         ]),
       if (!r.owner) ...[
