@@ -11,6 +11,7 @@ constexpr uint16_t day = 24 * 60;
 constexpr Time clock_slack = 600;
 constexpr const char* domain = "Winternet message";
 
+// Each message has a one-time key pair, so no two messages share a key. This mixes in both public keys.
 Arr<32> key_for(const Arr<32>& shared, const PublicKey& once, const PublicKey& to) {
   Writer w;
   w.arr(once);
@@ -18,6 +19,7 @@ Arr<32> key_for(const Arr<32>& shared, const PublicKey& once, const PublicKey& t
   return keyed_hash(shared, "Winternet message key", w.out);
 }
 
+// The signature covers the outside of the envelope too, so nobody can put these words in another one.
 Bytes to_sign(const Envelope& e, const Bytes& plain) {
   Writer w;
   w.raw(e.signed_part());
@@ -68,12 +70,14 @@ Group Group::create(const std::string& name) {
   return g;
 }
 
+// In seconds. 0 also when this device has no clock yet, or the message comes from the future.
 Time Envelope::time_left(Time now) const {
   if (now == 0 || uint64_t(created) > uint64_t(now) + clock_slack) return 0;
   const uint64_t end = uint64_t(created) + uint64_t(std::min(minutes, day)) * 60;
   return end > now ? Time(end - now) : 0;
 }
 
+// Everything on the outside except relays_left, which every tower lowers by one.
 Bytes Envelope::signed_part() const {
   Writer w;
   w.u8(version);
@@ -176,6 +180,8 @@ std::optional<Envelope> public_text(const SigningKey& from, const std::string& t
   return to_all(Kind::text, from, Bytes(text.begin(), text.end()), now);
 }
 
+// Opens a message and checks it. `sender` is a network key that was checked before. The order matters:
+// first whether it is for me, then the seal, then the signature inside, and only then what it says.
 Read open_message(const Envelope& e, const SigningKey& me, const Pass& sender, Time now, Opened& out, const Group* group) {
   if (e.from != sender.id()) return Read::wrong_sender;
   if (e.time_left(now) == 0) return Read::expired;

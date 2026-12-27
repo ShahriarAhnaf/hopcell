@@ -125,6 +125,8 @@ std::optional<Credential> Credential::decode(const Bytes& b) {
   return c;
 }
 
+// A network key is signed by the owner, or by an admin whose own key is signed by the owner. That is the
+// whole chain: an admin can't make other admins. Bans are not checked here, but in notice.cpp.
 Result check_credential(const PublicKey& owner, const Credential& c, Time now) {
   if (now == 0) return Result::no_clock;
   const Pass& p = c.pass;

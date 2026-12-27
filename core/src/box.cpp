@@ -293,6 +293,7 @@ bool Box::capture(const std::string& line) {
   return true;
 }
 
+// Runs a line for someone far away, and gives back what it printed. Who it is was checked in receive().
 std::vector<std::string> Box::order(const std::string& line, const PublicKey& who) {
   std::vector<std::string> out;
   auto* const before = taking_;
@@ -309,6 +310,8 @@ std::vector<std::string> Box::order(const std::string& line, const PublicKey& wh
   return out;
 }
 
+// Everything that arrives from a distance. An order only counts with a code that this box made up for this
+// person less than 15 seconds ago, sealed for this box and signed by them. Each code works once.
 void Box::receive(const Id& from, const Bytes& body) {
   Reader r(body);
   const auto step = BoxStep(r.u8());
@@ -475,6 +478,8 @@ void Box::forget_code() {
 
 // --- Commands ---
 
+// What a phone may do that is connected to a tower of somebody else. A command that isn't here is for
+// the owner only, so a new one is safe by default.
 bool Box::open_to_all(const std::string& line) {
   std::string rest = line;
   const std::string word = first_word(rest);
@@ -517,6 +522,8 @@ bool Box::usb_command(const std::string& line) {
   return true;
 }
 
+// What the app's page of this box shows. One thing on each line, with bars between its parts. The app
+// reads it in app/lib/boxes.dart, and skips lines that it doesn't know.
 void Box::describe(const PublicKey* who) {
   const bool owner = who && owned_by(*who);
   say("box|" + box_name() + "|" + (tower ? "tower" : "radio") + "|" + std::to_string(version) + "|" + (claimed() ? "locked" : "free") + "|" + (owner ? "owner" : "") + "|" + (health ? health() : "|") + "|" + std::to_string(seconds_));

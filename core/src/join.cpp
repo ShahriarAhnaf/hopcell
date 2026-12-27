@@ -1,3 +1,13 @@
+// How a radio and a tower prove who they are to each other. Four messages:
+//
+//   radio  hello    a one-time public key, and which network it wants
+//   tower  reply    its own one-time key, then sealed: its network key and a signature
+//   radio  proof    sealed: its network key, or a request to be let in, its hardware ID, and a signature
+//   tower  answer   sealed: yes or no, and a new network key if a request was approved
+//
+// Each side signs the transcript, a hash of everything said so far, so a message copied from another
+// conversation doesn't fit. The keys for what follows come from the one-time keys, which are wiped, so
+// a radio that is stolen later can't open what was recorded today.
 #include "hopcell/join.h"
 
 #include <algorithm>
@@ -9,6 +19,7 @@ constexpr uint8_t kind_join = 1, kind_request = 2;
 constexpr const char* tower_domain = "Winternet join tower v1";
 constexpr const char* radio_domain = "Winternet join radio v1";
 
+// Adds a message to the transcript.
 Arr<32> mix(const Arr<32>& before, const Bytes& message) {
   Writer w;
   w.arr(before);
@@ -22,6 +33,7 @@ Arr<32> base_key(Arr<32>& shared, const Arr<32>& transcript) {
   wipe(shared.data(), shared.size());
   return k;
 }
+// A separate key for each use, so that a message can't be sent back to where it came from.
 Arr<32> derive(const Arr<32>& base, const char* use, const Arr<32>& transcript) {
   return keyed_hash(base, use, as_bytes(transcript));
 }
@@ -29,6 +41,7 @@ Id tag_of(const Credential& c) { return c.pass.hardware; }
 }  // namespace
 
 // --- access requests ---
+// People without a key who asked to be let in. They wait here until an admin approves or declines.
 
 void RequestDesk::expire(Time now) {
   auto old = [now](Time t, Time keep) { return now > t && now - t >= keep; };
@@ -120,6 +133,8 @@ std::optional<Bytes> TowerJoin::on_hello(const Bytes& hello) {
   return w.out;
 }
 
+// What the radio proves. `proven` becomes true once its signature is good. Until then the tower says
+// nothing back, so a stranger learns nothing about who is banned.
 Result TowerJoin::handle(const Bytes& plain, const Arr<32>& before, Time now, bool& proven, Bytes& new_key) {
   if (plain.size() < 64) return Result::malformed;
   const Bytes body(plain.begin(), plain.end() - 64);
