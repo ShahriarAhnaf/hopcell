@@ -177,6 +177,7 @@ class PretendRadio extends Pipe {
   late StreamController<Uint8List> _out = StreamController.broadcast(sync: true);
   Completer<void> _ended = Completer();
   final sent = <List<int>>[];
+  final _start = <int>[]; // of a line that comes in parts
   bool empty = false, hopcell = true, helps = true;
   int battery = 4000; // millivolts
   int version = 5, share = 0;
@@ -252,8 +253,11 @@ class PretendRadio extends Pipe {
       if (refused.contains(data[0])) return say([1, 1]);
       if (data[0] < 0xC0) return _meshcore(data);
       switch (data[0]) {
+        case 0xCB:
+          _start.addAll(data.sublist(1));
         case 0xC1:
-          final line = utf8.decode(data.sublist(1));
+          final line = utf8.decode([..._start, ...data.sublist(1)]);
+          _start.clear();
           if (line == 'requests') {
             text(0xD1, 'K7QF-2M9X  key ${'a1' * 32}  tag ${'b2' * 16}  "Sam"  ""');
             text(0xD1, '1 waiting');
