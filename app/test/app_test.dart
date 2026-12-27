@@ -4449,7 +4449,7 @@ void main() {
       });
     }
 
-    testWidgets('a tower comes onto it, and its key stays out of every list', (t) => open(t, const AccessScreen(), 'net-tower', ready: () => radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 8, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]), then: () async {
+    testWidgets('a tower comes onto it, and its key stays out of every list', (t) => open(t, const AccessScreen(), 'net-tower', ready: () => radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 9, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]), then: () async {
       await tap(t, find.text('Put it on my network'));
       expect(Networks.instance.tower?.key, 'e1' * 32);
       expect(Networks.instance.tower?.hardware, 'f2' * 6);
@@ -4463,7 +4463,7 @@ void main() {
       expect(find.text('Its key is ready'), findsOneWidget);
       await t.pageBack();
       await wait(t);
-      radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 8, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]);
+      radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 9, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]);
       await wait(t);
       await tap(t, find.text('Finish: put it on my network'));
       expect(Networks.instance.setup, isNull);
