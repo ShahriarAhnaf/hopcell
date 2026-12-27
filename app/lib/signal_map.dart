@@ -666,7 +666,7 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
                   about: [
                     if (why.isNotEmpty) why else if (got != null) 'Updated ${shortTime(context, got)}',
                     if (_map.waiting > 0) '${squares(_map.waiting)} of yours not sent yet',
-                  ].join('. '),
+                  ].join('. ').replaceAll('.. ', '. '), // some reasons are whole sentences
                   trailing: _map._syncing != null ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 3)) : IconButton(tooltip: 'Update now', onPressed: _map.whyNot != null ? null : () { unawaited(_map.sync().catchError((Object _) {})); setState(() {}); }, icon: const Icon(Icons.refresh)),
                 ),
               ]),
