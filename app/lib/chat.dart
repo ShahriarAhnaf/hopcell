@@ -14,11 +14,13 @@ import 'files.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'map.dart';
 import 'notices.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'radio/reactions.dart';
 import 'radio/saved.dart';
+import 'settings.dart' show attempt;
 import 'voice.dart';
 
 final _link = HopCellLink.instance;
@@ -339,10 +341,66 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     );
   }
 
+  Future<void> _react(_Item i, String emoji) async {
+    try {
+      await _radio.react(_id(_person, _group), i.message!, emoji);
+    } catch (_) {
+      say('That was not sent. Check the connection to your radio.');
+    }
+  }
+
+  void _allEmoji(_Item i) => unawaited(showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheet) => SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(sheet).height * .55,
+        child: GridView.extent(
+          maxCrossAxisExtent: 56,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          children: [
+            for (final e in reactionChoices)
+              InkWell(
+                borderRadius: BorderRadius.circular(28),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(_react(i, e));
+                },
+                child: Center(child: Text(e, textScaler: TextScaler.noScaling, style: const TextStyle(fontSize: 28))),
+              ),
+          ],
+        ),
+      ),
+    ),
+  ));
+
+  /// The people with this name. A name in a channel proves nothing, so more than one can fit.
+  static List<Contact> _named(String name) => [..._radio.contacts, ..._radio.heard.values].where((c) => c.kind == Kind.person && c.name == name).toList();
+
+  Future<void> _writeTo(String name) async {
+    final all = _named(name);
+    var c = all.firstOrNull;
+    if (all.length > 1) {
+      c = await showDialog<Contact>(
+        context: context,
+        builder: (d) => SimpleDialog(title: Text('Which $name?'), children: [
+          for (final x in all) SimpleDialogOption(onPressed: () => Navigator.pop(d, x), child: Text('Key ${x.id.substring(0, 8)}${x.lastHeard == null ? '' : ', last heard ${shortTime(d, x.lastHeard!)}'}')),
+        ]),
+      );
+    }
+    if (c == null || !mounted) return;
+    if (_radio.contact(c.id) == null && !await attempt(context, () => _radio.put(c!))) return;
+    if (mounted) goTo(context, ConversationScreen(person: _radio.contact(c.id) ?? c));
+  }
+
   void _menu(_Item i) => unawaited(showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
+    isScrollControlled: true,
     builder: (sheet) {
+      final l = Look.of(sheet), theirs = _person?.kind != Kind.person && !i.mine && (i.message?.who.isNotEmpty ?? i.voice != null || i.file != null);
+      final known = theirs ? _named(i.who) : const <Contact>[];
       Widget item(IconData icon, String t, VoidCallback f) => ListTile(
         leading: Icon(icon),
         title: Text(t),
@@ -352,10 +410,50 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         },
       );
       return SafeArea(
-        child: Column(
+        child: SingleChildScrollView(child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (theirs) Padding(padding: const EdgeInsets.symmetric(horizontal: 24), child: Text(i.who, maxLines: 1, overflow: TextOverflow.ellipsis, style: smallTitle(sheet))),
+            if (i.message != null && !i.failed && _radio.isOn && !(_person?.kind == Kind.person && i.mine))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    for (final e in reactionChoices.take(6))
+                      InkWell(
+                        borderRadius: BorderRadius.circular(24),
+                        onTap: () {
+                          Navigator.pop(sheet);
+                          unawaited(_react(i, e));
+                        },
+                        child: Padding(padding: const EdgeInsets.all(8), child: Text(e, textScaler: TextScaler.noScaling, style: const TextStyle(fontSize: 28))),
+                      ),
+                    IconButton(
+                      tooltip: 'More emoji',
+                      icon: Icon(Icons.add_reaction_outlined, color: l.ink),
+                      onPressed: () {
+                        Navigator.pop(sheet);
+                        _allEmoji(i);
+                      },
+                    ),
+                  ],
+                ),
+              ),
             if (_person == null && i.message != null && !i.mine && i.message!.who.isNotEmpty) item(Icons.reply, 'Reply to ${i.who}', () => setState(() => _answering = i.who)),
+            if (theirs)
+              ListTile(
+                enabled: known.isNotEmpty,
+                leading: const Icon(Icons.chat_bubble_outline),
+                title: const Text('Private message'),
+                subtitle: known.isEmpty ? const Text('Your radio needs their key first. It gets it when it hears them say they are here') : null,
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(_writeTo(i.who));
+                },
+              ),
+            if (known.length == 1 && _radio.contact(known.first.id) != null) item(Icons.person_outline, 'Contact options', () => contactSheet(context, known.first)),
+            if (known.length == 1 && known.first.hasPlace && _radio.contact(known.first.id) != null) item(Icons.map_outlined, 'Show on the map', () => showOnMap(known.first)),
             if (i.file != null) item(Icons.download_outlined, 'Save or share', () => fileSheet(context, i.file!, say)),
             if (i.isText) item(Icons.copy, 'Copy', () => unawaited(Clipboard.setData(ClipboardData(text: i.text)))),
             if (i.isText && i.mine) item(Icons.refresh, 'Send again', () => unawaited(_again(i))),
@@ -365,7 +463,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               if (i.message != null) _radio.delete(_id(_person, _group), i.message!);
             }),
           ],
-        ),
+        )),
       );
     },
   ));
@@ -483,7 +581,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       crossAxisAlignment: i.mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: [
         if (day) Center(child: Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text(MaterialLocalizations.of(context).formatMediumDate(i.at), style: softText(context, 13.5).copyWith(fontWeight: FontWeight.w600)))),
-        if (!i.mine && _person?.kind != Kind.person && (first || day)) Padding(padding: const EdgeInsets.fromLTRB(4, 8, 4, 3), child: Text(i.who, style: softText(context, 14).copyWith(fontWeight: FontWeight.w700))),
+        if (!i.mine && _person?.kind != Kind.person && (first || day)) InkWell(borderRadius: BorderRadius.circular(8), onTap: () => _menu(i), child: Padding(padding: const EdgeInsets.fromLTRB(4, 8, 12, 5), child: Text(i.who, style: softText(context, 14).copyWith(fontWeight: FontWeight.w700)))),
         Padding(
           padding: const EdgeInsets.only(bottom: 4),
           child: ConstrainedBox(
@@ -497,7 +595,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                     ? () => unawaited(_again(i))
                     : i.file != null
                     ? () => fileSheet(context, i.file!, say)
-                    : null,
+                    : () => _menu(i),
                 onLongPress: () => _menu(i),
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: i.voice != null ? 8 : 14, vertical: i.voice != null ? 6 : 10),

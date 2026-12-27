@@ -21,6 +21,9 @@ final _emoji = (
   '📻 🎵 🎶 🚀'
 ).split(' ');
 
+/// What can be picked. A few are in the list twice.
+final List<String> reactionChoices = _emoji.toSet().toList();
+
 class Reaction {
   final String emoji, hash;
   final bool _short; // the r: kind
@@ -41,6 +44,10 @@ class Reaction {
     if (emoji.characters.length != 1 || !(emoji.runes.first >= 0x2000 || emoji.runes.any((r) => r == 0xFE0F || r == 0x20E3))) return null;
     return Reaction._(emoji, lines[1].toLowerCase(), false, name?[1]);
   }
+
+  /// The text that puts [emoji] on a message, in the form most apps read. [who] as in [isFor].
+  static String write(String emoji, int stamp, String? who, String text) =>
+      'r:${_shortHash('$stamp${who ?? ''}${text.length > 5 ? text.substring(0, 5) : text}')}:${_emoji.indexOf(emoji).toRadixString(16).padLeft(2, '0')}';
 
   /// Whether it is about this message. [who] wrote it, or null in a conversation between two people.
   bool isFor(int stamp, String? who, String text) {

@@ -193,18 +193,30 @@ class SelfInfo {
 }
 
 class AboutRadio {
-  final int protocol, channels;
+  final int protocol, channels, pin;
   final String board, version;
-  AboutRadio._(this.protocol, this.channels, this.board, this.version);
+  final bool repeats; // passes on what others send
+  final int? idSize; // 0 to 2: one to three bytes in a route
+  AboutRadio._(this.protocol, this.channels, this.board, this.version, {this.pin = 0, this.repeats = false, this.idSize});
   static AboutRadio read(Uint8List f) {
     final r = FrameReader(f);
     final protocol = r.u8();
     if (r.left < 78) return AboutRadio._(protocol, 8, '', ''); // very old firmware says no more than this
     r.u8();
     final channels = r.u8();
-    r.at += 16;
-    return AboutRadio._(protocol, channels, r.padded(40), r.padded(20));
+    final pin = r.u32();
+    r.at += 12;
+    final board = r.padded(40), version = r.padded(20);
+    return AboutRadio._(protocol, channels, board, version, pin: pin, repeats: r.left > 0 && r.u8() != 0, idSize: r.left > 0 ? r.u8() : null);
   }
+}
+
+/// A radio that a repeater hears by itself.
+class Neighbour {
+  final Uint8List key; // the start of it
+  final int ago; // seconds
+  final double snr;
+  Neighbour(this.key, this.ago, this.snr);
 }
 
 /// How a repeater, room or sensor is doing.

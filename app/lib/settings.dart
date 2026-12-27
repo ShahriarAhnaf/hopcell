@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'connect.dart';
 import 'home.dart';
+import 'knob_screens.dart';
 import 'link.dart';
 import 'look.dart';
 import 'notices.dart';
@@ -159,6 +160,7 @@ class SettingsTab extends StatelessWidget {
                 act(Icons.badge_outlined, 'Name', me.name, () => unawaited(_name(context))),
                 act(Icons.cell_tower, 'LoRa', '${loraWords(me)}, ${me.power} dBm', () => goTo(context, const LoraScreen())),
                 act(Icons.place_outlined, 'Position', _radio.hasPlace ? '${me.lat.toStringAsFixed(5)}, ${me.lon.toStringAsFixed(5)}' : 'Not set', () => goTo(context, const PlaceScreen())),
+                if (!hop) act(Icons.tune, 'All radio settings', 'Everything this radio can be set to', () => goTo(context, const RadioSettingsScreen())),
                 act(Icons.campaign_outlined, 'Tell others you are here', 'Sends your name over LoRa', () => unawaited(sayHello(context))),
                 act(Icons.restart_alt, 'Restart the radio', _radio.about?.board ?? '', () => unawaited(_restart(context))),
               ]),

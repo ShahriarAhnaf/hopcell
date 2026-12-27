@@ -14,6 +14,14 @@ import 'radio/radio.dart';
 import 'screens.dart';
 import 'settings.dart';
 
+final _wanted = ValueNotifier<String?>(null);
+
+/// Goes to the map, with this contact picked.
+void showOnMap(Contact c) {
+  _wanted.value = c.id;
+  showTab(2);
+}
+
 class MapTab extends StatefulWidget {
   /// The picture under the markers. Tests give an empty one.
   final Widget? ground;
@@ -45,7 +53,26 @@ class _MapTabState extends State<MapTab> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    _wanted.addListener(_go);
+    _go();
+  }
+
+  void _go() {
+    if (_wanted.value == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final c = _wanted.value == null || !mounted ? null : _radio.contact(_wanted.value!) ?? _radio.heard[_wanted.value!];
+      _wanted.value = null;
+      if (c == null) return;
+      _placed = true;
+      _show(c);
+    });
+  }
+
+  @override
   void dispose() {
+    _wanted.removeListener(_go);
     _find.dispose();
     _map.dispose();
     super.dispose();
@@ -179,7 +206,7 @@ class _MapTabState extends State<MapTab> {
                         about: [if (!picked.hasPlace) 'No place shared', if (picked.lastHeard != null) 'Last heard ${shortTime(context, picked.lastHeard!)}'].join('. '),
                         trailing: FilledButton(
                           onPressed: () => openContact(context, picked),
-                          child: Text(picked.kind == Kind.person ? 'Chat' : 'Open'),
+                          child: Text(switch (picked.kind) { Kind.person => 'Chat', Kind.room => 'Open', _ => 'Settings' }),
                         ),
                       ),
                     ])

@@ -16,6 +16,8 @@ import 'package:hopcell/contacts.dart';
 import 'package:hopcell/data_dot.dart';
 import 'package:hopcell/files.dart';
 import 'package:hopcell/home.dart';
+import 'package:hopcell/knob_screens.dart';
+import 'package:hopcell/knobs.dart';
 import 'package:hopcell/link.dart';
 import 'package:hopcell/look.dart';
 import 'package:hopcell/main.dart';
@@ -59,6 +61,27 @@ class PretendRadio extends Pipe {
   final texts = <String>[];
   final held = <List<int>>[]; // messages waiting in the radio
   final refused = <int>{}; // commands it doesn't know
+  int protocol = 10;
+  bool far = true; // whether a repeater answers
+  final asked = <String>[]; // commands sent to a repeater, without their tags
+  static const asSet = {
+    'get name': '> Ridge', 'get lat': '> 51.08', 'get lon': '> -103.9', 'get advert.loc': '> prefs', 'get owner.info': '> Jo|Call me', 'get radio': '> 910.525,62.5,7,5',
+    'get tx': '> 22', 'get radio.rxgain': '> on', 'get dutycycle': '> 50.0%', 'get af': '> 1.0', 'get int.thresh': '> 0', 'get repeat': '> on', 'get flood.max': '> 64', 'get flood.max.unscoped': '> 64',
+    'get flood.max.advert': '> 8', 'get loop.detect': '> moderate', 'get path.hash.mode': '> 0', 'get txdelay': '> 0.5', 'get direct.txdelay': '> 0.3', 'get rxdelay': '> 0.0',
+    'get advert.interval': '> 0', 'get flood.advert.interval': '> 47', 'get guest.password': '> hello', 'get ro.password': '> ', 'get allow.read.only': '> off', 'get bridge.type': '> none',
+    'gps': '> on, active, no fix, continuous', 'gps period': '> 0 (continuous)', 'sensor list': '2 vars\nfan=1\nlimit=40', 'board': 'Some board', 'ver': 'v1.16.0 (Build: 1 Dec 2026)', 'get role': '> repeater',
+    'clock': '09:11 - 27/12/2026 UTC', 'powersaving': 'off', 'get public.key': '> 0404', 'region': '*^ F\n lakes F\n  north\n', 'region default': ' default scope is lakes',
+  };
+  late final Map<String, String> answers = {...asSet};
+  String cli(String line) {
+    asked.add(line);
+    final set = RegExp(r'^set (\S+) (.*)$').firstMatch(line);
+    if (set == null) return answers[line] ?? (line.startsWith('get ') ? '??: ${line.substring(4)}' : RegExp(r'^(advert|clock sync|region |setperm |neighbor|discover|password |tempradio |sensor set )').hasMatch(line) ? 'OK' : 'Unknown command');
+    if (!answers.containsKey('get ${set[1]}')) return 'unknown config: ${set[1]}';
+    if (line == 'set flood.max 63') return 'Error, max 62';
+    answers['get ${set[1]}'] = '> ${set[2]}';
+    return 'OK';
+  }
   String name = 'Jordan';
   final people = [
     person(1, 'Robin', lat: 51.04, lon: -104.02),
@@ -133,7 +156,7 @@ class PretendRadio extends Pipe {
   void _meshcore(Uint8List f) {
     switch (f[0]) {
       case 22:
-        say([13, 10, 50, 16, ...List.filled(16, 0), ...fixedText(hopcell ? 'HopCell radio' : 'Some board', 40), ...fixedText('1', 20)]);
+        say([13, protocol, 50, 16, ...List.filled(16, 0), ...fixedText(hopcell ? 'HopCell radio' : 'Some board', 40), ...fixedText('1', 20), 0, 1]);
       case 1:
         say([5, 1, 20, 22, ...key(99), ...le32(empty ? 0 : 51010000), ...le32(empty ? 0 : -104000000), 0, 1, 0, 0, ...le32(910525), ...le32(62500), 7, 5, ...utf8.encode(name)]);
       case 4:
@@ -156,6 +179,29 @@ class PretendRadio extends Pipe {
       case 31:
         final c = empty ? null : groups.where((c) => c.number == f[1]).firstOrNull;
         say([18, f[1], ...(c ?? Channel(f[1], '', Uint8List(16))).frame.skip(2)]);
+      case 2 when f[1] == 1:
+        say([6, 0, 1, 2, 3, 4, ...le32(1000)]);
+        if (!far) return;
+        final line = utf8.decode(f.sublist(13)), tagged = RegExp(r'^\d\d\|').hasMatch(line);
+        held.add([16, 0, 0, 0, ...f.sublist(7, 13), 0, 1, ...le32(1700000000 + asked.length), ...utf8.encode('${tagged ? line.substring(0, 3) : ''}${cli(tagged ? line.substring(3) : line)}')]);
+        say([0x83]);
+      case 50:
+        say([6, 0, 9, 9, 9, f[33], ...le32(1000)]);
+        if (!far) return;
+        say([0x8C, 0, 9, 9, 9, f[33], if (f[33] == 6) ...[2, 0, 2, 0, ...key(5).take(6), ...le32(90), 26, ...key(77).take(6), ...le32(7200), 0xF8] else ...[...key(99).take(6), 3, ...key(1).take(6), 2]]);
+      case 59:
+        say([25, 2, 0]);
+      case 43:
+        say([23, ...le32(0), ...le32(1000)]);
+      case 40:
+        say([21, ...utf8.encode('gps:1,gps_interval:60')]);
+      case 64:
+        say([28]);
+      case 56:
+        say([24, f[1], ...switch (f[1]) { 0 => [0xA0, 0x0F, ...le32(90000), 0, 0, 0], 1 => [0x88, 0xFF, 0xA6, 40, ...le32(4000), ...le32(9000)], _ => [...le32(1200), ...le32(800)] }]);
+      case 66:
+        final said = cli(utf8.decode(f.sublist(1)));
+        say([29, ...utf8.encode(said)]);
       case 2:
         texts.add(utf8.decode(f.sublist(13)));
         say([6, 0, 1, 2, 3, 4, ...le32(wait)]);
@@ -860,6 +906,246 @@ void main() {
       expect(mesh.saved.app['old'], isNull);
       await t.pump(const Duration(seconds: 1));
     });
+  });
+
+  group('every setting of a device', () {
+    final ridge = radio.people[3];
+    setUp(() {
+      forget();
+      forgetKnobs();
+      radio.asked.clear();
+      radio.sent.clear();
+      radio.held.clear();
+      radio.far = true;
+      radio.answers
+        ..clear()
+        ..addAll(PretendRadio.asSet);
+    });
+    tearDown(() {
+      radio.protocol = 10;
+      radio.hopcell = true;
+      radio.far = true;
+      mesh.signedIn.clear();
+      forgetKnobs();
+      forget();
+    });
+    Future<void> settle(WidgetTester t, [int n = 40]) async {
+      for (var i = 0; i < n; i++) {
+        await t.pump(const Duration(milliseconds: 200));
+      }
+    }
+
+    Future<void> tall(WidgetTester t, Widget w) async {
+      t.view.physicalSize = const Size(1080, 9000);
+      t.view.devicePixelRatio = 2.6;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(app(w));
+      await settle(t);
+    }
+
+    testWidgets('a repeater shows what it has, and nothing else', (t) async {
+      await connect(t);
+      await tall(t, SectionScreen(ridge, 'Repeating'));
+      for (final there in ['Pass on messages', 'Most hops', 'Stop messages that go in circles', 'Wait before passing on']) {
+        expect(find.text(there), findsOneWidget, reason: there);
+      }
+      expect(find.text('Confirm twice'), findsNothing); // this one doesn't have it
+      expect(find.text('More'), findsOneWidget);
+      expect(mesh.saved.of(ridge.id).messages, isEmpty); // the app's own questions are not in the command line
+
+      await t.tap(find.text('Most hops'));
+      await settle(t, 5);
+      await t.enterText(find.byType(TextField), '65');
+      await t.tap(find.text('Save'));
+      await settle(t, 5);
+      expect(radio.asked.where((x) => x.startsWith('set ')), isEmpty); // out of range is never sent
+      await settle(t);
+      await t.tap(find.text('Most hops'));
+      await settle(t, 5);
+      await t.enterText(find.byType(TextField), '12');
+      await t.tap(find.text('Save'));
+      await settle(t);
+      expect(radio.asked.last, 'set flood.max 12');
+      expect(find.textContaining('12. Messages'), findsOneWidget);
+
+      await t.tap(find.text('Pass on messages')); // off: asked first
+      await settle(t, 5);
+      await t.tap(find.text('Cancel'));
+      await settle(t, 5);
+      expect(radio.asked.last, 'set flood.max 12');
+      await t.tap(find.text('Pass on messages'));
+      await settle(t, 5);
+      await t.tap(find.text('Change it'));
+      await settle(t);
+      expect(radio.asked.last, 'set repeat off');
+      await leave(t);
+    });
+    testWidgets('no answer: sign in first', (t) async {
+      radio.far = false;
+      await connect(t);
+      await tall(t, SectionScreen(ridge, 'Announcements'));
+      await settle(t, 120);
+      expect(find.textContaining('Sign in with its admin password'), findsOneWidget);
+      radio.far = true;
+      await t.tap(find.text('Sign in'));
+      await settle(t, 5);
+      await t.enterText(find.byType(TextField), 'hello');
+      await t.tap(find.text('Sign in').last);
+      await settle(t);
+      expect(mesh.signedIn[ridge.id], isTrue);
+      expect(find.text('47 hours. 0 is off'), findsOneWidget);
+      await leave(t);
+    });
+    for (final kind in Kind.values.skip(1)) {
+      testWidgets('all of a ${kind.words.toLowerCase()}', (t) async {
+        await connect(t);
+        final c = person(4, 'Ridge', kind: kind);
+        for (final s in farSections(kind)) {
+          await tall(t, SectionScreen(c, s.title));
+          await settle(t, 80);
+          expect(t.takeException(), isNull, reason: s.title);
+          expect(find.textContaining('No answer'), findsNothing, reason: s.title);
+          await t.pumpWidget(const SizedBox());
+        }
+        await leave(t);
+      });
+    }
+    testWidgets('neighbours, access and regions', (t) async {
+      await connect(t);
+      await tall(t, NeighboursScreen(ridge));
+      expect(find.text('Hilltop'), findsOneWidget);
+      expect(find.text('6.5 dB, heard 90 seconds ago'), findsOneWidget);
+      expect(find.text('Key 4d4d4d4d'), findsOneWidget);
+      await tall(t, PeopleScreen(ridge));
+      expect(find.text('You'), findsOneWidget);
+      await t.tap(find.text('Robin'));
+      await settle(t, 5);
+      await t.tap(find.text('Admin').last);
+      await settle(t);
+      expect(radio.asked, contains('setperm 010101010101 3'));
+      await tall(t, RegionsScreen(ridge));
+      expect(find.text('Everywhere'), findsOneWidget);
+      expect(find.text('Passed on, its own messages go here'), findsOneWidget);
+      expect(find.text('Not passed on'), findsOneWidget);
+      await t.tap(find.byType(Switch).last);
+      await settle(t);
+      expect(radio.asked, containsAllInOrder(['region allowf north', 'region save', 'region']));
+      await leave(t);
+    });
+    testWidgets('LoRa values are tried first', (t) async {
+      await connect(t);
+      await tall(t, SectionScreen(ridge, 'LoRa radio'));
+      expect(find.text('910.525 MHz, 62.5 kHz, SF7, 4/5'), findsOneWidget);
+      expect(find.text('Airtime factor'), findsNothing); // the newer name for it is there
+      await t.tap(find.text('Frequency and speed'));
+      await settle(t, 5);
+      await t.tap(find.text('Try for 10 minutes'));
+      await settle(t);
+      expect(radio.asked.last, 'tempradio 910.525,62.5,7,5,10');
+      await leave(t);
+    });
+    for (final protocol in [10, 14]) {
+      testWidgets('all of a connected MeshCore radio, protocol $protocol', (t) async {
+        radio.hopcell = false;
+        radio.protocol = protocol;
+        await connect(t);
+        await tall(t, const RadioSettingsScreen());
+        for (final s in hereSections(mesh)) {
+          expect(find.text(s.title), findsOneWidget);
+        }
+        for (final s in hereSections(mesh)) {
+          await t.pumpWidget(const SizedBox());
+          await tall(t, SectionScreen(null, s.title));
+          expect(t.takeException(), isNull, reason: s.title);
+          expect(find.textContaining('answer'), findsNothing, reason: s.title);
+          if (s.title == 'Device') expect(find.text('25 hours'), findsOneWidget);
+          if (s.title == 'Sensors and GPS') expect(find.text('gps_interval'), findsOneWidget);
+          if (s.title == 'LoRa radio') expect(find.text('Most time on the air'), protocol == 14 ? findsOneWidget : findsNothing);
+          if (s.title == 'New contacts') {
+            radio.sent.clear();
+            await t.tap(find.text('Repeaters'));
+            await settle(t);
+            expect(radio.sent.where((f) => f[0] == 58).single, [58, 6, 0]);
+          }
+        }
+        await leave(t);
+      });
+    }
+    testWidgets('a repeater opens from the map', (t) async {
+      await connect(t);
+      await tall(t, shell(2));
+      showOnMap(ridge);
+      await settle(t, 5);
+      await t.tap(find.widgetWithText(FilledButton, 'Settings'));
+      await settle(t, 5);
+      expect(find.text('Repeating'), findsOneWidget);
+      expect(find.text('Command line'), findsOneWidget);
+      await leave(t);
+    });
+    testWidgets('picture', (t) => open(t, SectionScreen(ridge, 'Repeating'), 'repeater-settings', then: () => settle(t)));
+    test('answers are understood', () async {
+      Future<String?> said(Knob k, String v) async {
+        try {
+          return await k.load((_) async => v);
+        } on NotHere catch (_) {
+          return null;
+        }
+      }
+
+      final hops = farSections(Kind.repeater).expand((s) => s.knobs).firstWhere((k) => k.id == 'flood.max');
+      expect([for (final v in ['> 64', '> 0.0', '> 910.5,62.5,7,5', '??: flood.max', 'Unknown command']) await said(hops, v)], ['64', '0', null, null, null]);
+      const gps = Knob.toggle('gps', 'GPS', get: 'gps');
+      expect([for (final v in ['> off, continuous', 'Error, gps provider not found']) await said(gps, v)], ['off', null]);
+      expect([for (final r in Region.read('* F\n lakes^ F\n  north\n east')) (r.name, r.parent, r.allowed, r.home)], [('*', '', true, false), ('lakes', '*', true, true), ('north', 'lakes', false, false), ('east', '*', false, false)]);
+      expect(readSensors('9 vars\na=1\nb=x=y\n... next:2'), isA<(Map<String, String>, int?)>().having((x) => x.$1, 'values', {'a': '1', 'b': 'x=y'}).having((x) => x.$2, 'next', 2));
+    });
+  });
+
+  testWidgets('a name in a channel: reply, react, write to them', (t) async {
+    forget();
+    await connect(t);
+    final public = mesh.channels.firstWhere((c) => c.number == 0);
+    mesh.saved.of(public.id).messages.addAll([
+      Message(mine: false, who: 'Robin', text: 'Anyone up at the lake?', at: ago(3), stamp: 1700000000),
+      Message(mine: false, who: 'Stranger', text: 'Hello', at: ago(2), stamp: 1700000001),
+    ]);
+    await t.pumpWidget(app(ConversationScreen(group: public)));
+    await t.pump(const Duration(seconds: 1));
+    Future<void> menu(String who) async {
+      await t.tap(find.text(who));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    await menu('Robin');
+    radio.sent.clear();
+    await t.tap(find.text('👍'));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+    final sent = utf8.decode(radio.sent.firstWhere((f) => f[0] == 3).sublist(7));
+    expect(Reaction.read(sent)!.emoji, '👍');
+    expect(Reaction.read(sent)!.isFor(1700000000, 'Robin', 'Anyone up at the lake?'), isTrue);
+    expect(mesh.saved.of(public.id).messages.first.reactions, {'👍': ['Jordan']});
+    expect(mesh.saved.of(public.id).messages.length, 2);
+
+    await menu('Robin');
+    await t.tap(find.text('Reply to Robin'));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('Replying to Robin'), findsOneWidget);
+
+    await menu('Stranger');
+    expect(find.textContaining('needs their key'), findsOneWidget);
+    await t.tapAt(const Offset(10, 10));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+
+    await menu('Robin');
+    await t.tap(find.text('Private message'));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('Message Robin'), findsOneWidget);
+    await leave(t);
+    forget();
   });
 
   group('emoji reactions', () {

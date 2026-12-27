@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 
 import 'contacts.dart';
 import 'home.dart';
+import 'knob_screens.dart';
+import 'knobs.dart' show long;
 import 'link.dart';
 import 'look.dart';
 import 'radio/frames.dart';
@@ -24,8 +26,6 @@ Future<bool> signIn(BuildContext context, Contact c) async {
   say(context, answer == null ? 'No answer. It may be out of range, or the password is wrong.' : !answer!.$1 ? 'It refused that password.' : answer!.$2 ? 'Signed in as admin.' : 'Signed in.');
   return answer?.$1 ?? false;
 }
-
-String _long(int seconds) => seconds >= 172800 ? '${seconds ~/ 86400} days' : seconds >= 7200 ? '${seconds ~/ 3600} hours' : '${seconds ~/ 60} minutes';
 
 class RemoteScreen extends StatefulWidget {
   final Contact contact;
@@ -85,7 +85,7 @@ class _RemoteScreenState extends State<RemoteScreen> {
               ]),
               const SizedBox(height: 16),
               Row(children: [
-                Expanded(child: FilledButton(onPressed: on ? () => unawaited(signIn(context, c)) : null, child: const Text('Sign in'))),
+                Expanded(child: FilledButton(onPressed: on ? () => unawaited(signIn(context, c)) : null, child: Text(_radio.signedIn[c.id] == null ? 'Sign in' : 'Sign in again'))),
                 const SizedBox(width: 12),
                 Expanded(child: OutlinedButton(onPressed: on && !_asking ? () => unawaited(_ask()) : null, child: Text(_asking ? 'Asking...' : 'Status'))),
               ]),
@@ -93,14 +93,20 @@ class _RemoteScreenState extends State<RemoteScreen> {
                 const SizedBox(height: 16),
                 Panel(margin: EdgeInsets.zero, children: [
                   PanelRow(title: 'Battery', about: '${(s.millivolts / 1000).toStringAsFixed(2)} V'),
-                  PanelRow(title: 'Running for', about: _long(s.uptime)),
+                  PanelRow(title: 'Running for', about: long(s.uptime)),
                   PanelRow(title: 'Signal of the last packet', about: '${s.rssi} dBm. Background noise: ${s.noise} dBm'),
                   PanelRow(title: 'Packets', about: '${s.received} received, ${s.sent} sent, ${s.waiting} waiting'),
-                  PanelRow(title: 'Time on air', about: _long(s.airtime)),
+                  PanelRow(title: 'Time on air', about: long(s.airtime)),
                 ]),
               ],
               const SizedBox(height: 20),
-              Text('Commands', style: smallTitle(context)),
+              Text('Settings', style: smallTitle(context)),
+              const SizedBox(height: 4),
+              Text(switch (_radio.signedIn[c.id]) { true => 'You are signed in as admin.', false => 'You are signed in, but only admins can change settings.', null => 'Sign in with the admin password first.' }, style: softText(context)),
+              const SizedBox(height: 10),
+              SectionRows(c),
+              const SizedBox(height: 20),
+              Text('Command line', style: smallTitle(context)),
               const SizedBox(height: 4),
               Text('For admins. For example: ver, clock, neighbors, advert.', style: softText(context)),
               const SizedBox(height: 10),

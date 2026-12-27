@@ -446,6 +446,11 @@ class MeshRadio extends ChangeNotifier {
       who = t.author.isNotEmpty ? withKey(t.author)?.name ?? 'Someone' : c?.name ?? 'Someone';
     }
     final here = saved.of(id), command = t.type == 1;
+    if (command && RegExp(r'^\d\d\|').hasMatch(text)) {
+      final q = _question;
+      if (q != null && q.$1 == id && text.startsWith(q.$2) && !q.$3.isCompleted) q.$3.complete(text.substring(3));
+      return; // an answer to the app, not to something the person typed
+    }
     if (here.messages.reversed.take(60).any((m) => !m.mine && m.stamp == t.stamp && m.text == text && m.who == who)) return;
     final now = DateTime.now(), sent = DateTime.fromMillisecondsSinceEpoch(t.stamp * 1000);
     // The other radio's clock can be wrong. A held message can really be a day old.
@@ -476,6 +481,24 @@ class MeshRadio extends ChangeNotifier {
       return true;
     }
     return false;
+  }
+
+  /// Puts an emoji on someone's message, and tells the others.
+  Future<void> react(String id, Message m, String emoji) async {
+    final who = m.reactions[emoji] ?? const <String>[];
+    if (who.contains(myName)) return;
+    final c = contact(id), group = channels.where((x) => x.id == id).firstOrNull;
+    final text = Reaction.write(emoji, m.stamp, group != null || c?.kind == Kind.room ? m.who : null, m.text);
+    if (group != null) {
+      await ask([3, 0, group.number, ...le32(_stamp()), ...utf8.encode(text)], {0, 6});
+    } else if (c != null) {
+      await ask([2, 0, 0, ...le32(_stamp()), ...c.key.sublist(0, 6), ...utf8.encode(text)], {6});
+    } else {
+      throw RadioRefused(2);
+    }
+    m.reactions[emoji] = [...who, myName];
+    saved.changed(id);
+    notifyListeners();
   }
 
   /// The same for reactions that were kept as messages.
@@ -601,7 +624,10 @@ class MeshRadio extends ChangeNotifier {
   /// Whether the password was right, and if it was the admin's. Null: no answer.
   Future<(bool ok, bool admin)?> signIn(Contact c, String password) async {
     final f = await _farAnswer(c, [26, ...c.key, ...utf8.encode(password)], const {0x85, 0x86});
-    return f == null ? null : (f[0] == 0x85, f[0] == 0x85 && f[1] & 1 != 0);
+    if (f == null) return null;
+    final ok = f[0] == 0x85, admin = ok && f[1] & 1 != 0;
+    ok ? signedIn[c.id] = admin : signedIn.remove(c.id);
+    return (ok, admin);
   }
 
   Future<NodeStatus?> askStatus(Contact c) async {
@@ -634,6 +660,80 @@ class MeshRadio extends ChangeNotifier {
       _mark(c.id, m, Sent.failed);
       rethrow;
     }
+  }
+
+  /// Whom you are signed in to, and whether as admin. For as long as the app runs.
+  final Map<String, bool> signedIn = {};
+
+  (String id, String tag, Completer<String> answer)? _question;
+  Future<void> _questions = Future.value();
+  int _tag = 0;
+
+  /// Asks a repeater, room or sensor something and waits for the answer. One at a time. Null: no answer.
+  Future<String?> askCommand(Contact c, String line, {int tries = 2}) {
+    final turn = _questions.then((_) async {
+      for (var i = 0; i < tries; i++) {
+        final tag = '${(_tag = (_tag + 1) % 100).toString().padLeft(2, '0')}|', answer = Completer<String>(); // it puts this before its answer
+        _question = (c.id, tag, answer);
+        try {
+          final wait = FrameReader(await ask([2, 1, 0, ...le32(_stamp()), ...c.key.sublist(0, 6), ...utf8.encode('$tag$line')], {6}), 6).u32();
+          return await answer.future.timeout(Duration(milliseconds: wait.clamp(1000, 30000) * 3 ~/ 2 + 5000));
+        } on TimeoutException catch (_) {
+        } finally {
+          _question = null;
+        }
+      }
+      return null;
+    });
+    _questions = turn.then((_) {}, onError: (Object _) {});
+    return turn;
+  }
+
+  /// The same for the connected radio itself, from MeshCore's protocol 14 on.
+  Future<String?> askHere(String line) async => utf8.decode((await ask([66, ...utf8.encode(line)], {29})).sublist(1), allowMalformed: true);
+
+  /// Asks for a list that has no command. Null: no answer.
+  Future<FrameReader?> askList(Contact c, List<int> what) async {
+    final came = <Uint8List>[];
+    final sub = frames.listen((f) {
+      if (f[0] == 0x8C && f.length >= 6) came.add(f);
+    });
+    try {
+      final f = await ask([50, ...c.key, ...what], {6}), wait = FrameReader(f, 6).u32().clamp(1000, 30000) * 3 ~/ 2 + 5000;
+      for (var t = 0; t < wait; t += 100) {
+        final right = came.where((x) => listEquals(x.sublist(2, 6), f.sublist(2, 6))).firstOrNull;
+        if (right != null) return FrameReader(right, 6);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      return null;
+    } finally {
+      unawaited(sub.cancel());
+    }
+  }
+
+  /// Which radios a repeater hears by itself, newest first. Null: no answer.
+  Future<List<Neighbour>?> askNeighbours(Contact c) async {
+    final all = <Neighbour>[];
+    while (true) {
+      final r = await askList(c, [6, 0, 11, all.length & 255, all.length >> 8, 0, 6, ...le32(_stamp())]);
+      if (r == null) return all.isEmpty ? null : all;
+      final total = r.u16(), here = r.u16();
+      for (var i = 0; i < here; i++) {
+        all.add(Neighbour(r.bytes(6), r.u32(), r.i8() / 4));
+      }
+      if (here == 0 || all.length >= total) return all;
+    }
+  }
+
+  /// Who has more than a guest's access: the start of each key, and the level. Null: no answer.
+  Future<List<(Uint8List key, int level)>?> askAccess(Contact c) async {
+    final r = await askList(c, [5, 0, 0]);
+    if (r == null) return null;
+    final all = <(Uint8List, int)>[];
+    while (r.left >= 7) {
+      all.add((r.bytes(6), r.u8() & 3));
+    }
+    return all;
   }
 
   // --- Changing contacts and channels ---
@@ -716,7 +816,20 @@ class MeshRadio extends ChangeNotifier {
   }
 
   Future<void> rename(String name) => _change([8, ...shortText(name, 31)]);
-  Future<void> setLora(int khz, int hz, int spreading, int coding) => _change([11, ...le32(khz), ...le32(hz), spreading, coding]);
+  Future<void> setLora(int khz, int hz, int spreading, int coding, {bool? repeat}) async {
+    final on = repeat ?? about?.repeats ?? false; // left out, the radio would turn it off
+    await _change([11, ...le32(khz), ...le32(hz), spreading, coding, if ((about?.protocol ?? 0) >= 9) on ? 1 : 0]);
+    await readAbout();
+  }
+
+  Future<void> readAbout() async => about = AboutRadio.read(await ask([22, 3], {13}));
+
+  /// Who is added by itself, what others may read, and double confirmations.
+  Future<void> setOther({int? addByHand, int? telemetry, int? acks}) {
+    final s = self!;
+    return _change([38, addByHand ?? s.addByHand, telemetry ?? s.telemetry, s.sharePlace, acks ?? s.acks]);
+  }
+
   Future<void> setPower(int dbm) => _change([12, dbm & 255]);
 
   /// [share]: whether adverts say where this radio is. Without a place there is nothing to share.
