@@ -175,7 +175,7 @@ class RangeTest extends ChangeNotifier {
       final place = PhoneGps.instance.last, answer = await Air.instance.trace([c.id.substring(0, 2)]);
       final here = place != null && place.fresh ? LatLng(place.lat, place.lon) : null;
       // The weaker of the two ways is what counts.
-      final snr = answer == null ? null : answer.map((s) => s.snr).reduce((a, b) => a < b ? a : b);
+      final snr = answer?.map((s) => s.snr).reduce((a, b) => a < b ? a : b);
       tries.insert(0, RangeTry(now, snr, here == null || !c.hasPlace ? null : const Distance(roundResult: false).as(LengthUnit.Meter, here, LatLng(c.lat!, c.lon!))));
       Coverage.instance.add(place, snr, now);
       if (tries.length >= most) stop();
