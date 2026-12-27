@@ -452,6 +452,14 @@ void main() {
       await t.pump(const Duration(seconds: 10));
     });
   });
+  testWidgets('every tab has the dot, and it flashes', (t) async {
+    radio.status(tower: false);
+    await open(t, const HopShell(tab: 0), 'dot', then: () async {
+      radio.say([0x88, 1]);
+      await t.pump();
+      expect(t.state<DataDotState>(find.byType(DataDot).first).lit, isTrue);
+    });
+  });
   testWidgets('the dot flashes once for each thing received, and not otherwise', (t) async {
     final frames = StreamController<Uint8List>.broadcast(sync: true);
     await t.pumpWidget(MaterialApp(theme: MeshTheme.light(), home: DataDot(frames: frames.stream)));

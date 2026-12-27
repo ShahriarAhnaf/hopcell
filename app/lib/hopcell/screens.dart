@@ -10,6 +10,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../widgets/connect_sheet.dart';
+import 'data_dot.dart';
 import 'link.dart';
 import 'look.dart';
 
@@ -528,7 +529,9 @@ void showSignal(BuildContext context) => unawaited(showModalBottomSheet<void>(co
 /// Five bars, like a phone, with HaLow and LoRa beside them. Green: this radio has a key for the
 /// network. Red: it doesn't. Tap it to see why, and what to do.
 class SignalPill extends StatelessWidget {
-  const SignalPill({super.key});
+  /// Whether to flash when something is received. Screens that have their own dot say no.
+  final bool dot;
+  const SignalPill({super.key, this.dot = true});
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -580,6 +583,7 @@ class SignalPill extends StatelessWidget {
                                 ),
                             ],
                           ),
+                        if (on && dot) ...[const SizedBox(width: 8), DataDot(frames: _link.connector.receivedFrames)],
                       ],
                     ),
                   ),

@@ -91,7 +91,7 @@ class QuickSwitchBar extends StatelessWidget {
 edit("lib/widgets/app_bar.dart",
      ("import '../l10n/l10n.dart';\n", "import '../hopcell/screens.dart';\nimport '../l10n/l10n.dart';\n"),
      ("                  if (showBattery) BatteryIndicator(connector: connector),\n                  if (showSnr) SNRIndicator(connector: connector),\n                  if (connector.supportsCompanionRadioStats)\n",
-      "                  if (availableWidth >= 220) const SignalPill(),\n                  if (showBattery && (availableWidth < 220 || availableWidth >= 300))\n                    BatteryIndicator(connector: connector),\n                  if (showSnr && availableWidth < 220)\n                    SNRIndicator(connector: connector),\n                  if (connector.supportsCompanionRadioStats)\n"))
+      "                  if (availableWidth >= 220) const SignalPill(dot: false),\n                  if (showBattery && (availableWidth < 220 || availableWidth >= 300))\n                    BatteryIndicator(connector: connector),\n                  if (showSnr && availableWidth < 220)\n                    SNRIndicator(connector: connector),\n                  if (connector.supportsCompanionRadioStats)\n"))
 edit("lib/screens/connect_screen.dart",
      # No ads: theirs is a shop link, with its text looked up on the internet at every start.
      ("import '../widgets/get_node_banner.dart';\n", ""),
