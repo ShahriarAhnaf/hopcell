@@ -232,6 +232,7 @@ Future<void> connect([WidgetTester? t]) async {
   await mesh.start(radio, const LastRadio('network', 'pretend:5000', 'HopCell Jordan'));
   // More than once: some steps wait for something outside the test's own clock.
   for (var i = 0; t != null && i < 6; i++) {
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
     await t.pump(const Duration(seconds: 1));
   }
 }

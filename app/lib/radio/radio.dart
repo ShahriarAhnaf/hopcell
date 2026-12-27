@@ -247,7 +247,7 @@ class MeshRadio extends ChangeNotifier {
     try {
       await ask([4], {4}, wait: const Duration(seconds: 60));
     } finally {
-      await sub.cancel();
+      unawaited(sub.cancel());
     }
     _contacts
       ..clear()
