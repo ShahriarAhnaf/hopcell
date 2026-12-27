@@ -35,7 +35,9 @@ class VoiceDraft {
   final VoiceTo to;
   final int seconds;
   final Uint8List sound;
-  const VoiceDraft(this.to, this.seconds, this.sound);
+  /// Why it could not be sent or played. It stands above the buttons: a message at the bottom would cover them.
+  String? wrong;
+  VoiceDraft(this.to, this.seconds, this.sound);
 }
 
 mixin HoldToTalk<T extends StatefulWidget> on State<T> {
@@ -92,10 +94,12 @@ mixin HoldToTalk<T extends StatefulWidget> on State<T> {
   }
 
   Future<void> replayDraft() async {
+    final d = draft;
+    if (d == null) return;
     try {
-      await HopCellLink.instance.playSound(draft!.sound);
+      await HopCellLink.instance.playSound(d.sound);
     } catch (_) {
-      say('This phone could not play it.');
+      if (mounted) setState(() => d.wrong = 'This phone could not play it.');
     }
   }
 
@@ -114,9 +118,10 @@ mixin HoldToTalk<T extends StatefulWidget> on State<T> {
     if (!mounted) return;
     setState(() {
       sending = false;
+      d.wrong = wrong;
       if (wrong == null) draft = null;
     });
-    say(wrong ?? 'On its way to ${d.to.name}.');
+    if (wrong == null) say('On its way to ${d.to.name}.');
   }
 
   @override

@@ -3236,14 +3236,15 @@ void main() {
         await record();
         await tap(t, find.text('Replay'));
         expect((talk.draft != null, sent()), (true, false));
-        await t.pump(const Duration(seconds: 5)); // this computer can't play it, and says so on top of the buttons
-        await t.pump(const Duration(seconds: 1));
+        expect(find.text('This phone could not play it.'), findsOneWidget); // no sound library here. It must not cover the buttons
         // Without an answer from the radio it isn't lost.
         await tap(t, find.text('Send'));
         expect(sent(), isTrue);
         await t.pump(const Duration(seconds: 60));
         await t.pump(const Duration(seconds: 1));
         expect(talk.draft, isNotNull);
+        expect(find.text('The radio did not get all of it. Try again.'), findsOneWidget);
+        expect(find.text('Send').hitTestable(), findsOneWidget);
       }));
     }
 

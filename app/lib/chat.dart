@@ -337,6 +337,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Semantics(liveRegion: true, child: Text('Recorded ${d.seconds == 1 ? '1 second' : '${d.seconds} seconds'} for ${d.to.name}. Not sent yet.', style: softText(context, 15.5))),
+        if (d.wrong case final w?) Semantics(liveRegion: true, child: Text(w, style: softText(context, 15.5).copyWith(color: l.red, fontWeight: FontWeight.w600))),
         const SizedBox(height: 8),
         Row(children: [
           Expanded(child: OutlinedButton.icon(style: OutlinedButton.styleFrom(minimumSize: size, padding: pad), onPressed: () => unawaited(replayDraft()), icon: const Icon(Icons.play_arrow), label: words('Replay'))),
