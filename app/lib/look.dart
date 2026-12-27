@@ -226,7 +226,9 @@ class PanelRow extends StatelessWidget {
   final String? about;
   final VoidCallback? onTap, onLongPress;
   final bool strong;
-  const PanelRow({super.key, this.leading, required this.title, this.about, this.trailing, this.onTap, this.onLongPress, this.strong = false});
+  /// Explains something, so its text may take a second line. A list of names and messages keeps to one.
+  final bool explains;
+  const PanelRow({super.key, this.leading, required this.title, this.about, this.trailing, this.onTap, this.onLongPress, this.strong = false, this.explains = false});
   @override
   Widget build(BuildContext context) => InkWell(
     onTap: onTap,
@@ -240,11 +242,11 @@ class PanelRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, maxLines: bigLetters(context) ? 2 : 1, overflow: TextOverflow.ellipsis, style: rowTitle(context)),
+                Text(title, maxLines: explains || bigLetters(context) ? 2 : 1, overflow: TextOverflow.ellipsis, style: rowTitle(context)),
                 if (about != null && about!.isNotEmpty)
                   Text(
                     about!,
-                    maxLines: leading is Icon || bigLetters(context) ? 2 : 1,
+                    maxLines: explains || leading is Icon || bigLetters(context) ? 2 : 1,
                     overflow: TextOverflow.ellipsis,
                     style: strong ? softText(context).copyWith(color: Look.of(context).ink, fontWeight: FontWeight.w600) : softText(context),
                   ),

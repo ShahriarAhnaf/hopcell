@@ -661,6 +661,7 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
                   onChanged: (v) => _map.share = v,
                 ),
                 PanelRow(
+                  explains: true,
                   title: 'From the towers: ${both(_map.towers)}',
                   about: [
                     if (why.isNotEmpty) why else if (got != null) 'Updated ${shortTime(context, got)}',
@@ -671,9 +672,9 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
               ]),
               Padding(padding: const EdgeInsets.fromLTRB(16, 22, 16, 8), child: Text('Colours for LoRa', style: smallTitle(context))),
               // Nothing records "sent only" or "no route" yet, so they would only raise questions here.
-              Panel(children: [for (final k in Found.values) if (k != Found.sent && k != Found.dead) PanelRow(leading: _Dot(k), title: k.words, about: k.about)]),
+              Panel(children: [for (final k in Found.values) if (k != Found.sent && k != Found.dead) PanelRow(explains: true, leading: _Dot(k), title: k.words, about: k.about)]),
               Padding(padding: const EdgeInsets.fromLTRB(16, 22, 16, 8), child: Text('Colours for HaLow', style: smallTitle(context))),
-              Panel(children: [for (final k in const [Found.twoWay, Found.dropped]) PanelRow(leading: _Dot(k), title: k.wordsOf(halow: true).$1, about: k.wordsOf(halow: true).$2)]),
+              Panel(children: [for (final k in const [Found.twoWay, Found.dropped]) PanelRow(explains: true, leading: _Dot(k), title: k.wordsOf(halow: true).$1, about: k.wordsOf(halow: true).$2)]),
               if (mine > 0)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),

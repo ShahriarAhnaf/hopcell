@@ -2665,8 +2665,9 @@ void main() {
     }, then: () async {
       await tap(t, find.byTooltip('Layers'));
       await t.pump(const Duration(seconds: 1));
-      await t.ensureVisible(find.text('HaLow'));
-      await tap(t, find.text('HaLow'));
+      final choice = find.descendant(of: find.byType(SegmentedButton<bool>), matching: find.text('HaLow')); // the signal pill says it too
+      await t.ensureVisible(choice);
+      await tap(t, choice);
       expect(SignalMap.instance.showsHalow, isTrue);
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/reach-halow-layers.png'));
       final c = t.element(find.byType(MapTab)), m = SignalMap.instance, both = m.mine.where((s) => s.halow && s.signal != null).first;
@@ -3235,6 +3236,8 @@ void main() {
         await record();
         await tap(t, find.text('Replay'));
         expect((talk.draft != null, sent()), (true, false));
+        await t.pump(const Duration(seconds: 5)); // this computer can't play it, and says so on top of the buttons
+        await t.pump(const Duration(seconds: 1));
         // Without an answer from the radio it isn't lost.
         await tap(t, find.text('Send'));
         expect(sent(), isTrue);
@@ -3681,7 +3684,8 @@ void main() {
         expect(file.contains(secret), isFalse);
       }
       final again = (await TowerBackup.open(file, 'correct horse 7'))!;
-      expect((again.key, again.name, again.lines), (b.key, b.name, saved));
+      expect((again.key, again.name), (b.key, b.name));
+      expect(again.lines, saved);
       expect(await TowerBackup.open(file, 'correct horse 8'), isNull);
       // A recovery file is something else, both ways.
       expect(RecoveryCode.isOne(file), isFalse);
