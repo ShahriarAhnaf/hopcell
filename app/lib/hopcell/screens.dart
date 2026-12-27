@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -13,6 +12,7 @@ import '../widgets/connect_sheet.dart';
 import 'data_dot.dart';
 import 'link.dart';
 import 'look.dart';
+import 'update.dart';
 
 final _link = HopCellLink.instance;
 const _repo = 'bclml/hopcell';
@@ -768,45 +768,28 @@ class _PlacementScreenState extends State<PlacementScreen> {
   }
 }
 
-/// The newest release on GitHub, over the phone's own connection.
-class AppUpdate {
-  static String? newer, page;
-  static Future<void> check() async {
-    try {
-      final r = await http.get(Uri.parse('https://api.github.com/repos/$_repo/releases/latest'), headers: {'Accept': 'application/vnd.github+json'}).timeout(const Duration(seconds: 10));
-      if (r.statusCode != 200) return;
-      final j = jsonDecode(r.body) as Map<String, dynamic>;
-      final tag = (j['tag_name'] as String).replaceFirst('v', '');
-      final mine = (await PackageInfo.fromPlatform()).version;
-      if (_isNewer(tag, mine)) {
-        newer = tag;
-        page = 'https://github.com/$_repo/releases/latest';
-      }
-    } catch (e) {
-      _link.event('App update check failed: ${e.runtimeType}');
-    }
-  }
+bool _told = false;
 
-  static bool _isNewer(String a, String b) {
-    List<int> n(String s) => s.split('.').map((x) => int.tryParse(x) ?? 0).toList();
-    final x = n(a), y = n(b);
-    for (var i = 0; i < 3; i++) {
-      final p = i < x.length ? x[i] : 0, q = i < y.length ? y[i] : 0;
-      if (p != q) return p > q;
-    }
-    return false;
-  }
-
-  static bool _told = false;
-  static Future<void> tell(BuildContext context) async {
-    if (_told) return;
-    _told = true;
-    await check();
-    if (newer == null || !context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(duration: const Duration(seconds: 12), content: Text('HopCell $newer is out.'), action: SnackBarAction(label: 'Get it', onPressed: () => unawaited(launchUrl(Uri.parse(page!), mode: LaunchMode.externalApplication)))),
-    );
-  }
+/// Says once that a new version is out.
+Future<void> tellAboutUpdate(BuildContext context) async {
+  if (_told) return;
+  _told = true;
+  final u = AppUpdate.instance;
+  await u.check();
+  if (u.newer == null || !context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      duration: const Duration(seconds: 12),
+      content: Text('HopCell ${u.newer} is out.'),
+      action: SnackBarAction(
+        label: 'Update',
+        onPressed: () {
+          if (context.mounted) _go(context, const UpdatesScreen());
+          unawaited(u.install());
+        },
+      ),
+    ),
+  );
 }
 
 class UpdatesScreen extends StatefulWidget {
@@ -826,7 +809,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
 
   Future<void> _look() async {
     final p = await PackageInfo.fromPlatform();
-    await AppUpdate.check();
+    await AppUpdate.instance.check();
     if (mounted) setState(() { _app = p.version; _checked = true; });
   }
 
@@ -845,13 +828,34 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
       final what = s?.isTower == true ? 'tower' : 'radio';
       return [
         _head(context, 'App'),
-        ListTile(
-          leading: const Icon(Icons.phone_android),
-          title: Text('HopCell $_app'),
-          subtitle: Text(AppUpdate.newer != null ? 'Version ${AppUpdate.newer} is out' : _checked ? 'No newer version found' : 'Checking...'),
-          trailing: AppUpdate.newer == null ? null : FilledButton(onPressed: () => launchUrl(Uri.parse(AppUpdate.page!), mode: LaunchMode.externalApplication), child: const Text('Get it')),
+        ListenableBuilder(
+          listenable: AppUpdate.instance,
+          builder: (context, _) {
+            final u = AppUpdate.instance;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.phone_android),
+                  title: Text('HopCell $_app'),
+                  subtitle: Text(u.progress != null
+                      ? 'Downloading ${u.newer}, ${(u.progress! * 100).floor()}%'
+                      : u.busy
+                      ? 'Opening the installer...'
+                      : u.newer != null
+                      ? 'Version ${u.newer} is out, ${(u.size / 1000000).ceil()} MB'
+                      : _checked
+                      ? 'No newer version found'
+                      : 'Checking...'),
+                  trailing: u.newer == null || u.busy ? null : FilledButton(onPressed: () => unawaited(u.install()), child: const Text('Update now')),
+                ),
+                if (u.busy) LinearProgressIndicator(value: u.progress),
+                if (u.wrong != null) _note(context, u.wrong!),
+              ],
+            );
+          },
         ),
-        _note(context, 'This check uses your phone\'s own internet. The radio network never does.'),
+        _note(context, 'Android asks before it installs. Your messages stay. This uses your phone\'s own internet. The radio network never does.'),
         _head(context, 'Connected $what'),
         if (s == null) _note(context, 'Connect to a HopCell radio or tower to see its firmware.'),
         if (s != null) ...[

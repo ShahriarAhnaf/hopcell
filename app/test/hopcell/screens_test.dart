@@ -4,16 +4,20 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
 import 'package:meshcore_open/connector/meshcore_connector.dart';
 import 'package:meshcore_open/hopcell/chat.dart';
 import 'package:meshcore_open/hopcell/connect.dart';
 import 'package:meshcore_open/hopcell/data_dot.dart';
 import 'package:meshcore_open/hopcell/files.dart';
+import 'package:meshcore_open/hopcell/update.dart';
 import 'package:meshcore_open/hopcell/home.dart';
 import 'package:meshcore_open/hopcell/link.dart';
 import 'package:meshcore_open/hopcell/map.dart';
@@ -450,6 +454,88 @@ void main() {
         await t.pumpWidget(const SizedBox());
       }
       await t.pump(const Duration(seconds: 10));
+    });
+  });
+  group('updating the app', () {
+    final u = AppUpdate.instance;
+    final apk = Uint8List.fromList(List.generate(300000, (i) => i * 31 & 255));
+    final opened = <String>[];
+    var tag = 'v1.0.2', body = apk, stop = false;
+    final asked = <String?>[];
+    setUp(() {
+      opened.clear();
+      asked.clear();
+      body = apk;
+      stop = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('hopcell/update'), (c) async {
+        opened.add(c.arguments as String);
+        return null;
+      });
+      AppUpdate.client = () => MockClient.streaming((r, _) async {
+        if (r.url.host == 'api.github.com') {
+          return http.StreamedResponse(Stream.value(utf8.encode(jsonEncode({
+            'tag_name': tag,
+            'assets': [{'name': 'hopcell.apk', 'size': apk.length, 'digest': 'sha256:${sha256.convert(apk)}', 'browser_download_url': 'https://github.com/bclml/hopcell/releases/download/$tag/hopcell.apk'}],
+          }))), 200);
+        }
+        final range = r.headers['Range'];
+        asked.add(range);
+        final from = range == null ? 0 : int.parse(range.substring(6, range.length - 1));
+        Stream<List<int>> parts() async* {
+          for (var i = from; i < body.length; i += 10000) {
+            if (stop && i >= 100000) throw const SocketException('lost');
+            yield body.sublist(i, i + 10000);
+          }
+        }
+        return http.StreamedResponse(parts(), range == null ? 200 : 206);
+      });
+    });
+    tearDownAll(() async {
+      AppUpdate.client = http.Client.new;
+      u.newer = null;
+    });
+    test('a newer version is downloaded, checked and handed to the installer', () async {
+      tag = 'v1.0.2';
+      await u.check();
+      expect(u.newer, '1.0.2');
+      await u.install();
+      expect(u.wrong, isNull);
+      expect(File(opened.single).readAsBytesSync(), apk);
+      await u.install(); // the person said no the first time: not downloaded twice
+      expect(opened.length, 2);
+      expect(asked.length, 1);
+    });
+    test('a lost download goes on from where it was', () async {
+      tag = 'v1.0.3';
+      await u.check();
+      stop = true;
+      await u.install();
+      expect(u.wrong, contains('stopped'));
+      expect(opened, isEmpty);
+      stop = false;
+      await u.install();
+      expect(asked, [null, 'bytes=100000-']);
+      expect(File(opened.single).readAsBytesSync(), apk);
+    });
+    test('a changed file is never installed', () async {
+      tag = 'v1.0.4';
+      await u.check();
+      body = Uint8List(apk.length);
+      await u.install();
+      expect(opened, isEmpty);
+      expect(u.wrong, contains('damaged'));
+      body = apk;
+      await u.install();
+      expect(opened.length, 1);
+    });
+    test('the same or an older version is not offered, and old downloads are removed', () async {
+      for (final t in ['v1.0.0', 'v0.9.9']) {
+        tag = t;
+        await u.check();
+        expect(u.newer, isNull);
+      }
+      expect(Directory('${folder.path}/update').existsSync(), isFalse);
+      expect(AppUpdate.isNewer('1.0.10', '1.0.9'), isTrue);
     });
   });
   testWidgets('every tab has the dot, and it flashes', (t) async {

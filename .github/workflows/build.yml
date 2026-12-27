@@ -91,8 +91,8 @@ jobs:
         with:
           name: pictures
           path: app/test/hopcell/pictures/
-      # With no signing key set, the app is signed with a throwaway one. It installs, but a later
-      # version can't replace it: people must uninstall first.
+      # Every release is signed with the same key, so a new version installs over the old one. A copy
+      # of this project without that key signs with a throwaway one.
       - name: Use the signing key, if there is one
         env:
           KEYSTORE: ${{ secrets.APP_KEYSTORE }}
@@ -104,6 +104,10 @@ jobs:
       - run: flutter build apk --release --no-pub --build-name="$(cat ../hopcell/app/version.txt)" --build-number="${{ github.run_number }}"
         working-directory: app
       - run: cp app/build/app/outputs/flutter-apk/app-release.apk hopcell.apk
+      - run: |
+          signer=$($(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/apksigner verify --print-certs hopcell.apk | grep -oE 'SHA-256 digest: [0-9a-f]+' | head -1)
+          echo "$signer"
+          [ "$GITHUB_REPOSITORY" != bclml/hopcell ] || [ "$signer" = "SHA-256 digest: eb0325e16c1e8bcfca249282f19ad66fcef53b72bcb4bc8b2d27c2ed0954a738" ]
       - uses: actions/upload-artifact@v4
         with:
           name: app

@@ -12,6 +12,7 @@ Get it from the [latest release](https://github.com/bclml/hopcell/releases/lates
 | `lib/hopcell/connect.dart`, `chat.dart`, `map.dart` | Find your radio, a conversation, the map |
 | `lib/hopcell/voice.dart` | Hold to talk |
 | `lib/hopcell/files.dart` | Choosing, shrinking and saving small files |
+| `lib/hopcell/update.dart` | Updates the app |
 | `lib/hopcell/data_dot.dart` | The dot that flashes when data arrives |
 | `lib/hopcell/screens.dart` | Signal, access, pins, updates and the other radio screens |
 | `lib/hopcell/opus.dart` | The Opus voice library |

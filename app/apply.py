@@ -147,7 +147,24 @@ for path in (app / "lib").rglob("*.dart"):
     assert not any(x in text for x in ("GetNodeBanner", "NodeBannerService", "_banner.meshcoreopen.org")), f"{path}: an ad"
 edit("android/app/src/main/AndroidManifest.xml",
      ('android:label="MeshCore Open"', 'android:label="HopCell"'),
-     ('    <uses-permission android:name="android.permission.CAMERA"/>\n', '    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n'))
+     ('    <uses-permission android:name="android.permission.CAMERA"/>\n', '    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n'),
+     ('        <!-- Monochrome small icon', '''        <!-- The app's own updates -->
+        <provider
+            android:name=".UpdateFiles"
+            android:authorities="${applicationId}.update"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/hopcell_update" />
+        </provider>
+        <!-- Monochrome small icon'''))
+main = app / "android/app/src/main"
+shutil.copy(here / "android/UpdateInstaller.kt", main / "kotlin/com/meshcore/meshcore_open/UpdateInstaller.kt")
+(main / "res/xml").mkdir(exist_ok=True)
+(main / "res/xml/hopcell_update.xml").write_text('<paths>\n    <cache-path name="update" path="update/" />\n</paths>\n', encoding="utf-8", newline="\n")
+edit("android/app/src/main/kotlin/com/meshcore/meshcore_open/MainActivity.kt",
+     ("        engine.plugins.add(MeshcoreUsbFunctions())\n", "        engine.plugins.add(MeshcoreUsbFunctions())\n        engine.plugins.add(UpdateInstaller())\n"))
 edit("android/app/build.gradle.kts",
      ('applicationId = "com.meshcore.meshcore_open"', 'applicationId = "io.github.bclml.hopcell"'),
      ("    signingConfigs {\n        create", '    externalNativeBuild {\n        cmake {\n            path = file("src/main/hopcell/CMakeLists.txt")\n        }\n    }\n\n    signingConfigs {\n        create'))

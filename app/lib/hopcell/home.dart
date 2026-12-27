@@ -52,7 +52,7 @@ class _HopShellState extends State<HopShell> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(AppUpdate.tell(context));
+      if (mounted) unawaited(tellAboutUpdate(context));
     });
   }
 

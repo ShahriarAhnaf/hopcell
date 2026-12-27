@@ -41,7 +41,7 @@ class _FindRadioScreenState extends State<FindRadioScreen> {
       }
     }, onError: (Object _) {});
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(AppUpdate.tell(context));
+      if (mounted) unawaited(tellAboutUpdate(context));
     });
   }
 
