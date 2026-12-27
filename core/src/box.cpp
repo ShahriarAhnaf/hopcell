@@ -280,6 +280,7 @@ std::vector<std::string> Box::order(const std::string& line, const PublicKey& wh
   std::string rest = line;
   const std::string word = first_word(rest);
   if (word == "claim" || word == "wipe" || word == "lock") say("Only over USB, at the box.");
+  else if (word == "network" || word == "net") say("Only on the radio itself, because it holds a network's key.");
   else if (!command(line, &who)) {
     if (!owned_by(who)) say("Only the owner can do that.");
     else if (run) run(line);
@@ -394,7 +395,7 @@ bool Box::open_to_all(const std::string& line) {
                         "join", "text", "public", "group", "emergency", "packets", "packet"})
     if (word == w) return true;
   // These only look when nothing follows them.
-  for (const char* w : {"device", "devices", "lora", "channel", "uplink", "updates", "message", "messages", "talk", "board", "log", "speed", "quiet", "history", "relay", "own"})
+  for (const char* w : {"device", "devices", "lora", "channel", "uplink", "updates", "message", "messages", "talk", "net", "near", "follow", "board", "log", "speed", "quiet", "history", "relay", "own"})
     if (word == w && rest.empty()) return true;
   // Sending a ready-made message is using the radio, not changing it.
   return word == "message" && rest.size() > 5 && rest.compare(rest.size() - 5, 5, " send") == 0;

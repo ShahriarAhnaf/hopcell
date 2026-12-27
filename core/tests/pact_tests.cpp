@@ -1,6 +1,7 @@
 // Small networks that join together, and their votes: the papers on their own, then whole networks
 // made only with the commands that the app uses.
 #include "pretend.h"
+#include "hopcell/scout.h"
 
 struct Owners {
   std::vector<SigningKey> k;
@@ -570,6 +571,87 @@ static void owner_key() {
   CHECK(n.all["Cat"].radio->is_owner());
 }
 
+// An admin lets somebody in, from their own radio.
+static void letting_people_in() {
+  Net n;
+  n.owner("Ana");
+  n.air.run(20);
+  for (const char* who : {"Bob", "Cat"}) {
+    n.boot(who, false);
+    n.node(who).command(std::string("name ") + who);
+    n.node(who).command("owner " + n.id_of_owner("Ana"));
+    n.air.home[who] = "Anatower";
+  }
+  n.all["Ana"].says.all.clear();
+  n.air.run(5);
+  CHECK(n.all["Ana"].says.has("news|Bob asks to join your network"));
+  const std::string bob = request_code(n.node("Bob").key()), cat = request_code(n.node("Cat").key());
+  CHECK(n.shows("Ana", "net|wait|" + bob + "|Bob|"));
+  CHECK(n.say("Ana", "network allow " + bob + " 5", "Allowed in") != "" && n.say("Ana", "network decline " + cat, "Declined") != "");
+  n.air.run(70);
+  CHECK(n.all["Bob"].radio->connected() && n.all["Bob"].radio->level() == Level::admin && !n.all["Cat"].radio->connected());
+  // Bob is an admin now, but doesn't own the network: no votes, no joining, no new admins.
+  n.air.run(60);
+  CHECK(n.shows("Bob", "net|wait|" + cat));
+  CHECK(n.say("Bob", "network allow " + cat + " 5", "Not allowed in") != "");
+  CHECK(n.say("Bob", "net ask 00", "Only the network's owner") != "" && n.say("Bob", "network backup", "This radio doesn't") != "");
+  CHECK(n.say("Bob", "network allow " + cat, "Allowed in") != "");
+  n.air.run(70);
+  CHECK(n.all["Cat"].radio->connected() && n.all["Cat"].radio->level() == Level::user);
+  CHECK(n.say("Cat", "network allow " + bob, "Only an admin") != "" && !n.shows("Cat", "net|wait|"));
+}
+
+// Which towers to visit and join, as the firmware asks once a second.
+static void scouting() {
+  Net n;
+  n.owner("Ana");
+  n.owner("Bob");
+  n.air.run(5);
+  auto& a = *n.all["Anatower"].tower;
+  auto& b = *n.all["Bobtower"].tower;
+  Scout sa(n.all["Anatower"].flash, a), sb(n.all["Bobtower"].flash, b);
+  const Scout::Address at_a{1}, at_b{2}, silent{3};
+  CHECK(!sa.should_look(10) && sa.should_look(100));
+  sa.looked(100);
+  CHECK(!sa.should_look(5000) && sa.should_look(100 + 6 * hour));
+  sa.found(at_b, 44, -60, 100);
+  sa.found(silent, 44, -50, 100);
+  sb.found(at_a, 44, -60, 100);
+  const auto go = [&](Scout& s, const std::string& from, const std::string& to, uint32_t t) {
+    const auto p = s.to_visit(t);
+    if (!p) return false;
+    if (p->address == silent) { s.visited(silent, std::nullopt, t); return true; }
+    n.meet(from, to);
+    s.visited(p->address, n.all[from].tower->visited(), t);
+    return true;
+  };
+  CHECK(go(sa, "Anatower", "Bobtower", 100) && go(sa, "Anatower", "Bobtower", 100) && !sa.to_visit(101));
+  CHECK(sa.to_visit(100 + 1800)->address == silent);        // tries again later
+  for (uint32_t t = 2000; t < 20000; t += 1800) go(sa, "Anatower", "Bobtower", t);
+  CHECK(!sa.to_visit(20000) && !sa.uplink(44));
+  go(sb, "Bobtower", "Anatower", 100);
+  n.air.run(5);
+  n.node("Ana").command("net ask " + n.network("Bob"));
+  n.air.run(3);
+  CHECK(go(sa, "Anatower", "Bobtower", 20001) && !sa.to_visit(20002) && sa.to_visit(20001 + 1800));  // hands it over at once, then waits for the answer
+  n.air.run(3);
+  CHECK(!sb.to_visit(200));
+  n.node("Bob").command("net accept " + n.network("Ana"));
+  n.air.run(3);
+  CHECK(sb.to_visit(300) && !sa.uplink(44));
+  CHECK(go(sb, "Bobtower", "Anatower", 300) && !sb.to_visit(301));
+  // Only the one that asked joins the other, and only on the same channel.
+  CHECK(sa.uplink(44) == at_b && !sb.uplink(44) && !sa.uplink(37));
+  Scout again(n.all["Anatower"].flash, a);
+  again.load();
+  CHECK(again.uplink(44) == at_b);
+  sa.moved(37);
+  CHECK(sa.uplink(37) == at_b && !sa.uplink(44));
+  n.node("Ana").command("net end " + n.network("Bob"));
+  n.air.run(3);
+  CHECK(!sa.uplink(37));
+}
+
 // A fake tower and a pushy stranger.
 static void strangers() {
   Net n;
@@ -621,7 +703,7 @@ int main(int argc, char** argv) {
   const std::pair<const char*, void (*)()> tests[] = {
       {"both owners must agree", both_must_agree}, {"joined through others", through_others}, {"counting votes", counting}, {"voting", voting},
       {"votes and cheats", votes_and_cheats}, {"papers in any order", any_order}, {"two networks", two_networks}, {"four networks vote", four_networks_vote},
-      {"the owner's key", owner_key}, {"strangers", strangers}};
+      {"the owner's key", owner_key}, {"strangers", strangers}, {"letting people in", letting_people_in}, {"scouting", scouting}};
   for (const auto& t : tests) {
     if (argc > 1 && std::string(t.first).find(argv[1]) == std::string::npos) continue;
     const int before = failures;

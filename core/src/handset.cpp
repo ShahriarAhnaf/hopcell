@@ -578,7 +578,8 @@ void Handset::recorded(const Bytes& sound, uint8_t seconds, bool emergency) {
   const Id to = emergency || talk_.type == Place::everyone ? to_everyone : talk_.type == Place::person ? permanent_id(talk_.key) : narrow(talk_.key);
   const bool good = node_.send_voice(to, Codec::opus, seconds, sound, emergency ? Range::cluster : Range::local, emergency).has_value();
   if (!good) {
-    print_("Not sent. " + std::string(node_.connected() ? "Wait for the last one to finish." : "NO TOWER."));
+    const int most = node_.pact().limits().voice_seconds;
+    print_("Not sent. " + std::string(!emergency && seconds > most ? "The joined networks agreed on " + std::to_string(most) + " seconds at most." : node_.connected() ? "Wait for the last one to finish." : "NO TOWER."));
     if (on_signal) on_signal(Signal::failed, 0);
   }
 }
@@ -639,7 +640,7 @@ void Handset::call_over_lora(const std::string& place) {
   if (!node_.owner()) return;
   calls_.clear();
   for (const Credential& a : admins_) {
-    if (a.pass.key == node_.key() || check_credential(*node_.owner(), a, std::max(node_.now(), a.pass.issued)) != Result::ok) continue;
+    if (a.pass.key == node_.key() || node_.pact().check(a, std::max(node_.now(), a.pass.issued)) != Result::ok) continue;
     Call c;
     const MeshContact* known = mesh.find(a.pass.key.data(), 32);
     if (known) c.admin = *known;

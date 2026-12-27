@@ -117,7 +117,7 @@ class Node {
   // Passing papers on. Each side tells which it has, and the other sends what is missing.
   static constexpr uint32_t papers_every = 60, papers_again = 5;
   static constexpr size_t papers_at_once = 12;
-  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3 };
+  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3, waiting = 4, allow = 5, decline = 6 };
   bool start_pact();
   std::map<Pact::Name, Bytes> papers_for(const Id& network) const;
   std::vector<Bytes> paper_lists(const Id& network) const;
@@ -199,7 +199,7 @@ class TowerNode : public Node {
   // address for a first call, and leaves when visiting() is false.
   struct Near { PublicKey owner{}; Id tower{}; std::string name; Time seen = 0; Pact::Name given{}; };
   static constexpr size_t max_near = 16;
-  static constexpr uint32_t visit_lasts = 12;
+  static constexpr uint32_t visit_lasts = 20;
   bool may_visit() const;                      // false in an emergency, on a low battery, or before setup
   void visit(const Peer& everyone);
   bool visiting() const { return visiting_ && seconds_ - visit_since_ <= visit_lasts; }
@@ -287,6 +287,7 @@ class TowerNode : public Node {
   void save_near();
   void load_near();
   void send_near(Links::iterator to);
+  void send_requests(Links::iterator to);
   void spread_paper(const Bytes& paper, const Peer& except);
   void on_pact(const Peer& from, Reader& r);
   void pact_tick();
@@ -522,6 +523,9 @@ class RadioNode : public Node {
   std::string net_name_;
   uint32_t pact_changes_ = 0;
   std::vector<NearNetwork> near_;
+  struct Asking { AccessRequest request; uint32_t seen; };
+  std::vector<Asking> asking_;               // for access, on the tower this radio is on
+  void answer_request(bool yes, std::string rest);
   std::map<Id, Credential> people_;
   std::map<Id, bool> here_;
   std::vector<Group> groups_;

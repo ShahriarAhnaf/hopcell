@@ -18,7 +18,7 @@ typedef void (*halow_receive_fn)(bool via_uplink, const uint8_t from[6], const u
 struct halow_settings {
   bool tower;
   uint8_t tower_channel;
-  const uint8_t* uplink;  // tower only: the HaLow address of another tower to join, or NULL
+  const uint8_t* uplink;  // the HaLow address of the tower to join, or NULL for none. For a radio, NULL is any tower
   const struct halow_channel* channels;
   size_t count;
   int max_dbm;

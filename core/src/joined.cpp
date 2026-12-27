@@ -256,6 +256,21 @@ void TowerNode::send_near(Links::iterator to) {
   }
 }
 
+// So that an admin sees who is waiting without going to the tower.
+void TowerNode::send_requests(Links::iterator to) {
+  if (is_tower(*to) || !ours(pass_of(*to)) || pass_of(*to).level != Level::admin) return;
+  for (const auto& q : tower_->requests.open(now())) {
+    Writer w;
+    w.u8(uint8_t(Inside::pact));
+    w.u8(uint8_t(PactStep::waiting));
+    w.arr(q.key);
+    w.arr(q.hardware);
+    w.text(q.name);
+    w.text(q.note);
+    send_inside(to, w.out);
+  }
+}
+
 // --- Towers: votes ---
 
 void TowerNode::spread_paper(const Bytes& paper, const Peer& except) {
@@ -287,6 +302,13 @@ void TowerNode::on_pact(const Peer& from, Reader& r) {
     if (const auto p = Pact::proposal_of(paper); p && p->subject && p->subject->pass.key == key_.pub && p->matter == Matter::remove_tower && on_news)
       on_news("The joined networks are voting on removing this tower. The reason given: " + printable(p->reason));
     pact_tick();
+  } else if (!tower && ours(who) && who.level == Level::admin && allowed(l->second.link.session().peer)) {
+    if (step == PactStep::allow) {  // it checks the new key by itself
+      if (const auto c = Credential::decode(r.rest())) tower_->requests.approve(*c, tower_->notices, now());
+    } else if (step == PactStep::decline) {
+      const auto key = r.arr<32>();
+      if (r.done()) tower_->requests.decline(key);
+    }
   }
 }
 
@@ -314,7 +336,7 @@ void TowerNode::pact_tick() {
   card.blob(tower_->credential.encode());
   pact_.take(card.out, now());
   for (auto l = links_.begin(); l != links_.end(); ++l)
-    for (const Bytes& b : paper_lists(pass_of(*l).network)) send_inside(l, b);
+    { for (const Bytes& b : paper_lists(pass_of(*l).network)) send_inside(l, b); send_requests(l); }
 }
 
 int TowerNode::voted_channel() const {
@@ -420,6 +442,7 @@ void RadioNode::pact_tick() {
     }
     if (link_ && !trusted(link_->session().peer)) { print_("This tower is no longer joined to your network."); stop(0); }
   }
+  asking_.erase(std::remove_if(asking_.begin(), asking_.end(), [&](const Asking& a) { return seconds_ - a.seen > 3 * papers_every; }), asking_.end());
   if (pact_.unsaved() && seconds_ - pact_saved_ >= 5) save_pact();
   if (!link_ || seconds_ < papers_at_) return;
   papers_at_ = seconds_ + papers_every;
@@ -439,6 +462,18 @@ void RadioNode::on_pact(Reader& r) {
     const auto old = std::find_if(near_.begin(), near_.end(), [&](const NearNetwork& x) { return x.owner == n.owner; });
     if (old != near_.end()) *old = n;
     else if (near_.size() < TowerNode::max_near) near_.push_back(n);
+  } else if (step == PactStep::waiting) {
+    AccessRequest q;
+    q.key = r.arr<32>();
+    q.hardware = r.arr<16>();
+    q.name = r.text(Pass::max_name);
+    q.note = r.text(AccessRequest::max_note);
+    if (!r.done() || !pact_.home(link_->session().peer.pass) || !signer()) return;
+    const auto old = std::find_if(asking_.begin(), asking_.end(), [&](const Asking& x) { return x.request.key == q.key; });
+    if (old != asking_.end()) { *old = {q, seconds_}; return; }
+    if (asking_.size() >= 20) return;
+    asking_.push_back({q, seconds_});
+    say_news(q.name + " asks to join your network. Code " + request_code(q.key) + ".");
   } else if (step == PactStep::paper) {
     const Bytes paper = r.rest();
     if (r.ok() && take_paper(paper)) paper_news(paper);
@@ -525,6 +560,27 @@ void RadioNode::give_notice(Action a, std::string rest) {
   print_(done[int(a)] + printable(them.name) + (link_ ? "." : ". NO TOWER: it takes effect once this radio is near one. Don't switch it off before."));
 }
 
+// network allow <code> <level 1 to 5>, network decline <code>
+void RadioNode::answer_request(bool yes, std::string rest) {
+  const std::string code = first_word(rest);
+  const auto level = rest.empty() ? std::optional<uint32_t>(1) : number(rest);
+  const auto by = signer();
+  if (!by) { print_("Only an admin can do that."); return; }
+  const auto q = std::find_if(asking_.begin(), asking_.end(), [&](const Asking& a) { return request_code(a.request.key) == code; });
+  if (q == asking_.end() || !link_) { print_("Nobody with that code is waiting on this tower."); return; }
+  Bytes b{uint8_t(Inside::pact), uint8_t(yes ? PactStep::allow : PactStep::decline)};
+  Bytes body = bytes_of(q->request.key);
+  if (yes) {
+    const auto c = level && *level >= 1 && *level <= 5 ? issue(*by, q->request.key, q->request.hardware, Grant{Role::client, Level(*level), q->request.name, 0, 365}, now()) : std::nullopt;
+    if (!c) { print_("Not allowed in. An admin can't make another admin."); return; }
+    body = c->encode();
+  }
+  b.insert(b.end(), body.begin(), body.end());
+  send_inside(b);
+  print_((yes ? "Allowed in: " : "Declined: ") + printable(q->request.name) + ".");
+  asking_.erase(q);
+}
+
 // Only for whoever holds this radio. The backup is the network: never send it anywhere.
 void RadioNode::network_command(std::string rest) {
   const std::string what = first_word(rest);
@@ -563,6 +619,7 @@ void RadioNode::network_command(std::string rest) {
     print_("network|made|" + field(net_name_));
     return;
   }
+  if (what == "allow" || what == "decline") return answer_request(what == "allow", rest);
   if (what == "banned") return give_notice(Action::ban, "");
   static const std::pair<const char*, Action> actions[] = {{"remove", Action::remove}, {"ban", Action::ban}, {"unban", Action::unban}, {"revoke", Action::revoke}, {"restore-voice", Action::restore}};
   for (const auto& a : actions) if (what == a.first) { if (rest.empty()) print_("Use: network " + what + " <code> <reason>"); else give_notice(a.second, rest); return; }
@@ -604,6 +661,7 @@ void RadioNode::show_networks() {
       const Id other = network_id(out ? a.other : a.asker);
       line("ask|" + hex_of(other) + "|" + field(out ? "" : a.asker_name) + "|" + (out ? "out" : "in") + "|" + std::to_string(a.at));
     }
+  for (const auto& a : asking_) line("wait|" + request_code(a.request.key) + "|" + field(a.request.name) + "|" + field(a.request.note));
   for (const auto& t : pact_.towers()) line("tower|" + hex_of(t.second.pass.id()) + "|" + field(t.second.pass.name) + "|" + hex_of(t.second.pass.network) + "|" + (pact_.barred(t.first) ? "1" : "0"));
   for (const auto& p : people_) line("person|" + hex_of(p.first) + "|" + field(p.second.pass.name) + "|" + hex_of(p.second.pass.network) + "|" + request_code(p.second.pass.key));
   for (const auto& x : pact_.cases()) {

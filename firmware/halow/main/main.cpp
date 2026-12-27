@@ -21,6 +21,7 @@
 #include "freertos/queue.h"
 #include "halow_link.h"
 #include "hopcell/handset.h"
+#include "hopcell/scout.h"
 #include "mbedtls/sha256.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -284,7 +285,14 @@ extern "C" void app_main() {
       else print(std::string("This is a ") + (is_tower ? "tower" : "radio") + ". Use: role tower, or role radio");
     } else if (word == "channel" && is_tower) {
       const int c = atoi(rest.c_str());
-      if (canada::allowed_channel(c)) save("channel", {uint8_t(c)});
+      if (canada::allowed_channel(c)) {
+        save("channel", {uint8_t(c)});
+        // Going against the vote is the owner's right, but it has a price.
+        if (const int voted = tower->pact().channel()) {
+          tower->follow(c == voted);
+          if (c != voted) print("The joined networks voted for channel " + std::to_string(voted) + ". On another one, this tower has no links to their towers.");
+        }
+      }
       else print("Channel " + std::to_string(channel) + ". Allowed: 44 (8 MHz wide), or 37, 39, 41, 43, 45, 47, 49 (1 MHz wide). Linked towers need the same one.");
     } else if (word == "address" && is_tower) {
       uint8_t mac[6];
@@ -416,6 +424,14 @@ extern "C" void app_main() {
   halow.count = std::size(channels);
   halow.max_dbm = canada::max_power_dbm;
   halow.receive = on_frame;
+
+  // Other people's towers: finding them, visiting them once, and joining those that agreed.
+  std::unique_ptr<Scout> scout;
+  if (tower) { scout = std::make_unique<Scout>(flash, *tower); scout->load(); }
+  std::optional<Scout::Address> visiting, joined;
+  halow_settings guest = halow;
+  guest.tower = false;
+  if (tower) tower->on_news = [&](const std::string& text) { print("news|" + text); settings->box.tell_owners(text); };
   if (ready && !node->may_transmit())
     print(std::string("The HaLow radio is off. Read the \"IC:\" number on the HaLow module (") + module.model + ") and type: label <number>");
 
@@ -452,6 +468,12 @@ extern "C" void app_main() {
       if (e->type == Event::found && data.size() == 6) {
         const int rssi = int8_t(data[0]), noise = int8_t(data[1]);
         settings->saw_network(to_hex(e->from, 6), int(data[3] | data[4] << 8 | data[5] << 16), data[2], rssi);
+        if (e->flag && scout) {
+          const int khz = data[3] | data[4] << 8 | data[5] << 16;
+          Scout::Address a;
+          std::copy(e->from, e->from + 6, a.begin());
+          for (const auto& c : canada::channels) if (c.centre_khz == khz) scout->found(a, uint8_t(c.number), rssi, uint32_t(esp_timer_get_time() / 1000000));
+        }
         if (e->flag) settings->saw(Method::halow, to_hex(e->from, 6), "", rssi, noise ? (rssi - noise) * 4 : 127, uint32_t(esp_timer_get_time() / 1000000));
       }
       free(e);
@@ -496,10 +518,45 @@ extern "C" void app_main() {
     const bool want = ready && node->may_transmit() && (!tower || tower->wants_radio());
     if (halow_scanning()) {
       // Wait for it to finish.
+    } else if (visiting) {
+      // For a few seconds this tower is a guest on another one. Its own radios wait for it.
+      if (!tower->visiting() || !want) {
+        scout->visited(*visiting, tower->visited(), now);
+        visiting.reset();
+        halow_stop();
+        next_try = now;
+      }
     } else if (want && !halow_running() && now >= next_try) {
       if (!halow_start(&halow)) { node->log_event("HaLow didn't start"); next_try = now + 60; }
     } else if (!want && halow_running()) {
       halow_stop();
+    } else if (scout && want && halow_running()) {
+      if (scout->should_look(now)) {
+        scout->looked(now);
+        halow_scan(&halow, on_found, false);
+      } else if (const auto place = scout->to_visit(now)) {
+        halow_stop();
+        guest.uplink = place->address.data();
+        if (halow_start(&guest)) {
+          visiting = place->address;
+          tower->visit(Peer(6, '\xff'));
+        } else {
+          scout->visited(place->address, std::nullopt, now);
+          halow_stop();
+        }
+      } else if (const int voted = tower->voted_channel(); voted && voted != channel) {
+        print("Moving to channel " + std::to_string(voted) + ", as the joined networks voted.");
+        channel = uint8_t(voted);
+        flash.put("channel", {channel});
+        scout->moved(channel);
+        halow.tower_channel = channel;
+        halow_stop();
+      } else if (const auto up = has_uplink ? std::nullopt : scout->uplink(channel); !has_uplink && up != joined) {
+        joined = up;
+        halow.uplink = joined ? joined->data() : nullptr;
+        tower->link_to(joined ? Peer("U") + Peer(6, '\xff') : Peer());
+        halow_stop();
+      }
     }
     if (tower && tower->should_shut_down()) {
       print("Battery nearly empty. Sleeping, and checking it every 10 minutes.");

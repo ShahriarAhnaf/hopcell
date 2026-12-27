@@ -179,7 +179,7 @@ bool halow_start(const struct halow_settings* s) {
 #else
     return false;
 #endif
-  } else if (!join(NULL)) {
+  } else if (!join(s->uplink)) {
     return false;
   }
   running = true;

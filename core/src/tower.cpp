@@ -260,7 +260,10 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
         if (!emergency_news_.empty() && emergency_open()) send_inside(l, inside(Inside::deliver, emergency_news_));
         return;
       }
-      if (r == Result::request_pending) print_("A radio is asking for access. Type: requests");
+      if (r == Result::request_pending) {
+        print_("A radio is asking for access. Type: requests");
+        for (auto l = links_.begin(); l != links_.end(); ++l) send_requests(l);
+      }
       send_(from, packet(Packet::answer, answer));
       return;
     }
