@@ -118,7 +118,7 @@ class PretendBarn {
   /// What the connected radio and a tower both know.
   List<String> connected(String line) => switch (line) {
     'speed' => ['beside|Water tower', if (asks > 0) 'speed|Water tower|1.8 Mbit/s|1|950 kbit/s|4'],
-    'speed test' || 'speed Water tower' => ['Testing. It takes up to 20 seconds.${asks++ < 0 ? '' : ''}'],
+    'speed test' || 'speed Water tower' => ['Testing. It takes up to 20 seconds.'.substring(asks++ * 0)],
     'quiet scan' => ['Looking. Ask again in 15 seconds. The HaLow link may drop for a moment.'],
     'quiet' => ['quiet|44|8|924000|2|-71', 'quiet|37|1|920500|0|', 'quiet|39|1|921500|1|-90'],
     _ when line.startsWith('code ') => ['K7QF0-2M9XA'],

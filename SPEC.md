@@ -1,6 +1,6 @@
 # HopCell specification
 
-Version 0.21 (draft), 2026-12-26
+Version 0.22 (draft), 2026-12-27
 
 **[Winternet](https://github.com/bclml/winternet)** links different kinds of wireless connection, such as HaLow, LoRa and ham radio, into one network that is separate from the regular internet. **HopCell** is a set of radios and an app that connect to it. The network's rules and protocol have their own repository. **If the two ever differ, the Winternet repository is right.** HopCell radios include the towers.
 
@@ -14,7 +14,7 @@ People use it through the **HopCell app** on their phone, connected by Bluetooth
 
 It needs no internet, cellular service, ordinary WiFi network or central hub.
 
-**What the first release does** (2026-12-26). Where it differs from the plan below:
+**What the first release does** (2026-12-27). Where it differs from the plan below:
 
 | Topic | In the first release |
 |---|---|
@@ -24,6 +24,9 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 | LoRa | A separate RAK4631 running MeshCore's modem firmware |
 | Towers | Each joins one other tower, so links form a tree. At most 20 HaLow connections each |
 | Low battery | HaLow turns off below 25% and comes back at 35% |
+| Own towers | A tower can be locked to its owner's radio. Only that radio changes its settings, its relays and its sensors (5.10) |
+| Relays and sensors | Three connections, each a relay or a sensor, off until someone sets them up (5.10) |
+| Bulletin board | Up to 40 short notes on a tower, 1 to 30 days each |
 | Updates | Signed by the owner, spread from tower to tower and to radios. Automatic updates can be turned off on each device. An unsigned file from the app updates only that device |
 | Pins | People choose which light, beeper, button, sensor, GPS or switch is on which pin |
 | Ready-made messages | 16, each with its own destination, chosen with a rotary switch or knob |
@@ -152,7 +155,7 @@ From ISED **RSS-247 Issue 4**, section 6, for 902-928 MHz:
 | HaLow, spread-out towers | 7 channels, 1 MHz wide, centred at 920.5 to 926.5 MHz (the chosen module isn't certified at 927.5) | The same, with the longest range |
 | LoRa | The local MeshCore channel, 909.000 MHz here | Text between towers, repeaters and clients out of HaLow range, using that network's settings |
 
-- All towers in a cluster share one HaLow channel and width. **8 MHz is the choice where towers are close; 1 MHz is for spread-out clusters.** The owner or an admin sets it.
+- All towers in a cluster share one HaLow channel and width. **8 MHz is the choice where towers are close; 1 MHz is for spread-out clusters.** Each tower's own owner sets it (5.10). Admins can't.
 - **On an 8 MHz channel, each link still uses the width it can manage.** Close towers and clients use the full 8 MHz. Far ones drop to 4, 2 or 1 MHz. Morse Micro's software chooses the width for each packet, but doing this well on an ESP32-S3 while linking towers is unproven (M1a).
 - **The cost of 8 MHz:** it fills the whole plan, so nearby clusters share the channel and take turns, including 1 MHz clusters. It also picks up more interference, and a far client at 1 MHz keeps the channel busy about 5 times longer for the same message.
 - A second 8 MHz channel at 912-920 MHz would sit only about 3 MHz from the local MeshCore channel, so it isn't planned.
@@ -198,7 +201,7 @@ The MeshCore channel belongs to everyone using it. HopCell clients and towers:
 - Towers in HaLow range of each other link up and form a cluster. A link needs 10 dB of spare signal.
 - Emergency live voice should cross **3 tower links or fewer. 5 is the limit.** Voice messages can cross any number.
 - Each tower measures how busy the HaLow channel is. Voice messages may use up to half of the channel's time and wait their turn beyond that. **Emergency live voice goes first**, and voice messages pause while it runs.
-- **Growth:** more towers in one area share the same airtime, so they don't add capacity by themselves. When a 1 MHz channel stays busy, admins move the cluster to 8 MHz if its links allow. If it is still too busy, split it across channels, which needs a second HaLow module in the towers that join them.
+- **Growth:** more towers in one area share the same airtime, so they don't add capacity by themselves. When a 1 MHz channel stays busy, the towers' owners agree to move to 8 MHz if their links allow. If it is still too busy, split it across channels, which needs a second HaLow module in the towers that join them.
 - If two clusters come into HaLow range, they move to one channel when no emergency is active.
 - **Clusters are joined for text only**, through MeshCore. Voice between them comes after version 1 (section 10).
 
@@ -357,6 +360,7 @@ Limits: one open request per device, and at most 5 new requests per tower per ho
 - **Join:** same request process, approved by the owner or an admin. Once 5.7 is in use, the tower starts on probation.
 - **Create:** the installer becomes owner of a new, separate network.
 - Removing a tower works like removing a client.
+- **An admin only decides who is allowed on the network,** towers included. An admin can't change another person's tower: that is up to its owner (5.10).
 
 ### 5.7 Operators and tower probation
 
@@ -411,6 +415,37 @@ Clusters share no HaLow link, so changes such as removals must be carried betwee
 - **By MeshCore:** an admin can also send a notice on the network's private MeshCore channel. Towers and clients that hear it use it.
 - New passes need no notice. Any tower can check a pass using the owner's public key and the admin's pass.
 - Until a notice arrives, a removed or banned device can still connect in a cluster that hasn't heard. Passes also expire after one year.
+
+### 5.10 Your own towers, relays and sensors
+
+Someone who puts up a tower can **lock it to their own radio**. This is separate from the network's owner and admins (5.2).
+
+**Owner of a tower**
+
+- The owner is a radio's public key. It is set with `claim` **over USB only**, so nobody can take a tower from a distance. The tower then shows its 10-character code, and the app shows the same code for that tower before it is first used.
+- Only the owner can change its settings, name, relays, sensors and people lists, restart it, or unlock it. A person connected to it by Bluetooth can't, and **neither can the network's admins**.
+- There can be one backup owner. An owner can hand the tower over. That empties the people lists and the log.
+- If the owner's radio is lost and there is no backup, the tower can only be erased over USB. It starts again as a new one.
+- A locked tower still relays everyone's messages and SOS.
+
+**Three connections**
+
+- Relay 1, 2 and 3, or Sensor 1, 2 and 3. People choose what is on them and name them. All are off until the tower has an owner and that owner sets them up.
+- **A relay** switches on and off, gives a short press of 1 to 10 seconds, or stays on for a set time of up to a day. **It is always off after a restart.**
+- **A sensor** is a contact to ground. The owner writes the alert for when it closes and when it opens, chooses who gets it, and sets the shortest time between alerts.
+- Each connection has its own list of up to 8 people. The list is in the tower. Taking someone off it counts from the moment the tower confirms it, and any code they still had stops working.
+- The tower keeps the last 40 uses, with the name and time. It can also alert its owners at each use.
+
+**How an order is protected**
+
+1. The person's radio asks the tower for a code.
+2. The tower answers with a random code that works **once, for 15 seconds, for that person only**.
+3. The radio signs the tower's key, the code and the order with its own secret key, and seals it so only that tower can read it.
+4. The tower checks the signature, the code and its own list, does it once, and sends a sealed answer.
+
+A recorded, changed or late order does nothing. The app asks for the phone's fingerprint, face or PIN before it uses a relay. Orders go over HaLow, not over LoRa.
+
+**What remains:** someone who holds both your unlocked radio and your phone, or who opens the box and touches the wires. A relay that could hurt someone needs its own safety, such as a gate that stops when it is blocked.
 
 ## 6. Voice and text
 
@@ -490,7 +525,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 
 **Connection:** the pocket radio speaks MeshCore's standard app protocol over Bluetooth for text and settings. Voice uses a separate Bluetooth service that other apps ignore. That is why ordinary MeshCore apps also work with it. Only one app can be connected at a time.
 
-**Main tabs:** Contacts, Channels, Map and Settings, each on its own. The top of these tabs always shows the signal bars, whether the radio is registered, and whether HaLow and LoRa are each connected. Screens are plain, like the MeshCore app's, with nothing behind the text.
+**Main tabs:** Contacts, Channels, Map, Tools and Settings, each on its own. The top of these tabs always shows the signal bars, whether the radio is registered, and whether HaLow and LoRa are each connected. Screens are plain, like the MeshCore app's, with nothing behind the text.
 
 **Matching features**
 
@@ -519,7 +554,8 @@ Every tower in range must repeat a Public message, which uses battery and channe
 - **Voice or Text only** beside every contact, and HaLow or LoRa at the top of the screen.
 - **Map layers:** HopCell towers, links between them, and places where you have had HaLow signal.
 - **Access:** request access, show your code, and see your level. Admins approve, decline and remove people here.
-- **Tower owners:** battery, charging, health, traffic and settings for their own tower.
+- **My repeaters:** the towers that are locked to this radio, with their relays, sensors, people, settings and log (5.10).
+- **Tools:** nearby repeaters, path trace, packet log, background noise, range test, coverage recorder, LoRa settings scan, duplicate IDs, bulletin board, HaLow link test, quietest HaLow channel, and a week of each tower's battery, sun and signal.
 - **Emergency** screen (section 7). Admins also see the alert log, the emergency channel list, and Revoke and Restore.
 
 **Rules**
@@ -545,6 +581,7 @@ Towers keep texts and voice messages for their own clients who are out of reach,
 - A MeshCore private message names its receiver by only one byte, so a tower also holds some meant for other people. The client discards what it can't decrypt.
 - The sender sees **"Not confirmed"** until the message arrives. Confirmation may come too late for their app to show it, so a message marked failed can still arrive.
 - Emergency texts are held too, but are shown with the time they were sent.
+- **In the first release** a tower holds MeshCore private texts for people of its network who are away: 24 hours, up to 100 in total and 20 for each person. They are kept in working memory, so a restart loses them.
 - **Limit:** a tower can only hold what it hears. This makes delivery more likely, not certain.
 
 ## 7. Emergencies
@@ -623,6 +660,8 @@ LoRa-only companions have no Winternet key. They can still text for help over Me
 | Tower battery drained by constant messages | Limits per person and per tower; low-battery steps (2.1) | A determined attacker can still shorten its life |
 | False or abusive emergency messages | Every use alerts admins and is logged; admins can revoke voice and channels; limits per person and per tower | Private emergency texts can't be fully blocked |
 | Banned radio is wiped and tries to rejoin | The ban covers its hardware ID, and joining needs an admin (5.4, 5.5) | Changed firmware can report a false ID, and people can buy another radio; an admin must still approve either |
+| Someone tries to open another person's gate | Only people on the tower's own list, with a signed order and a code that works once (5.10) | Someone holding both an allowed radio and its unlocked phone, or opening the box |
+| Someone tries to take over a tower | It is locked to its owner over USB only; admins have no access | Someone with a USB cable at the tower can erase it, but not use its relays as its owner |
 | Jamming | Voice and text use different parts of the band | Can't be fully prevented |
 
 Voice encryption: X25519 key agreement and ChaCha20-Poly1305, using an existing, reviewed library. On-air tags are shortened to 8 bytes end to end and 4 bytes per hop.

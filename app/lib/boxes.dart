@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 
 import 'link.dart';
 import 'radio/frames.dart';
-import 'radio/radio.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;
