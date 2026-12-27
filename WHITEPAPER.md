@@ -74,6 +74,8 @@ Everyone can start their own small network. When towers come within HaLow reach 
 
 **Towers announce themselves, so nobody has to connect to find them.** A tower that another tower hears over HaLow shows on the map, and its owner can be asked to join with a tap. Its place also travels over LoRa, once a day at most, so people farther away see it too. Each owner chooses whether to give a tower's place, because everyone who hears it can read it.
 
+**A tower asks its owner before it updates.** New firmware still spreads by itself from tower to tower, and only if the network's owner signed it. But a tower that belongs to someone keeps the new version waiting until that person says yes. The same update also carries the program of the tower's LoRa board, so nobody has to climb up with a cable.
+
 **Once three or more networks are joined, every admin has one equal vote.** Joining another network then takes a vote on each side that has three or more, counted separately. Admins also vote on removing a tower, banning a person everywhere, letting either back in, the HaLow channel, usage limits and the voting rules.
 
 A vote ends at once when 80% say yes or 80% say no. Otherwise it ends after 5 days and passes if 80% of the answers are yes. At least half of the admins must have voted.

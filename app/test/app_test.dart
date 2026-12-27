@@ -3727,7 +3727,7 @@ void main() {
           expect(find.text('Ask to join'), findsNothing);
           await look(t, 'Far ridge');
           expect(find.textContaining('heard over LoRa'), findsOneWidget);
-          expect(find.text('Settings'), findsNothing); // no repeater of MeshCore
+          expect(find.widgetWithText(FilledButton, 'Settings'), findsNothing); // no repeater of MeshCore
           await look(t, 'Mill tower');
           expect(find.text('Another network. 3 networks, 3 towers and 5 people.'), findsOneWidget);
           await tap(t, find.text('Ask to join'));

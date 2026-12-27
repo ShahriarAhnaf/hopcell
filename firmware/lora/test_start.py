@@ -10,6 +10,7 @@ from unicorn import UC_ARCH_ARM, UC_HOOK_INTR, UC_HOOK_MEM_WRITE, UC_MODE_MCLASS
 from unicorn.arm_const import UC_ARM_REG_MSP, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP
 
 START, PROGRAM, MAX, NEXT, MARK, PAGE = 0x26000, 0x27000, 0x62000, 0x89000, 0xEC000, 0x1000
+ENTRY = PROGRAM + 0x200  # where the pretend programs below begin
 code = open(sys.argv[1], "rb").read()
 rnd = random.Random(7)
 
@@ -80,11 +81,10 @@ class Board:
         uc.hook_add(UC_HOOK_INTR, interrupt)
         sp, pc = struct.unpack_from("<II", self.flash, START)
         uc.reg_write(UC_ARM_REG_SP, sp)
-        entry = struct.unpack_from("<I", self.flash, PROGRAM + 4)[0]
-        uc.emu_start(pc, entry & ~1)
+        uc.emu_start(pc, ENTRY)  # until it reaches the program
         if at["end"]:
             return at["end"]
-        assert uc.reg_read(UC_ARM_REG_PC) == entry & ~1 and at["table"] == PROGRAM and at["mode"] == 0
+        assert uc.reg_read(UC_ARM_REG_PC) == ENTRY and at["table"] == PROGRAM and at["mode"] == 0
         assert uc.reg_read(UC_ARM_REG_MSP) == struct.unpack_from("<I", self.flash, PROGRAM)[0]
         return "started"
 
@@ -93,7 +93,7 @@ class Board:
 
 
 def program(size):
-    return struct.pack("<II", 0x2003F000, PROGRAM + 0x200 + 1) + rnd.randbytes(size - 8)
+    return struct.pack("<II", 0x2003F000, ENTRY + 1) + rnd.randbytes(size - 8)
 
 
 old, new = program(5 * PAGE + 300), program(6 * PAGE + 1234)

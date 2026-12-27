@@ -28,7 +28,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 | Relays and sensors | Three connections, each a relay or a sensor, off until someone sets them up (5.10) |
 | Joined networks | Small networks join when both owners agree. Once three or more are joined, all admins vote on it (5.11) |
 | Bulletin board | Up to 40 short notes on a tower, 1 to 30 days each |
-| Updates | Signed by the owner, spread from tower to tower and to radios. Automatic updates can be turned off on each device. An unsigned file from the app updates only that device |
+| Updates | Signed by the owner, spread from tower to tower and to radios. Automatic updates can be turned off on each device. A tower with an owner asks that owner first, and also updates its LoRa board (5.12). An unsigned file from the app updates only that device |
 | Pins | People choose which light, beeper, button, sensor, GPS or switch is on which pin |
 | Ready-made messages | 16, each with its own destination, chosen with a rotary switch or knob |
 | Signal | Bars that also show whether the radio is registered, and a placement test for new towers |
@@ -537,6 +537,27 @@ After a ban on their own towers, the other owners get a warning with the reason,
 - Radios with older firmware don't take part in votes. A device that joins later doesn't get decisions that were voted with firmware 7.
 - A banned person who erases their radio looks new. They still need an owner to approve them, and towers they have used before recognise the radio.
 - Voice and file limits are kept by each radio. Towers only limit how much one person sends in a minute, because they can't look inside private messages.
+
+### 5.12 Updates
+
+A release names a version, a size and a SHA-256, signed by the network's owner. Towers offer it to each other and to radios, which fetch it in pieces and check it.
+
+**A tower that is locked to its owner asks that owner.**
+
+- It fetches the new version by itself and checks it, but doesn't run it. It passes it on to others in the meantime, so an owner who is away holds up only their own towers.
+- It tells its owners, again after a restart, and once a week for as long as it waits.
+- Only an order from the owner starts it (5.10). The order names the start of the hash, so a yes never counts for another version.
+- An unsigned file, sent from a phone nearby, always waits for the owner and never takes the place of a signed one. The owner's app shows that it isn't signed.
+- The owner can let a tower update without asking.
+- A tower that nobody has locked follows its own switch, which is on at first.
+
+**The LoRa board's program comes inside the firmware.** Once the new firmware runs, it asks the board for its version over the two wires, and sends the new program if the board's is older.
+
+- The board (RAK4631) puts the new program in the free half of its flash, checks its SHA-256, and only then writes a mark and restarts.
+- A small start program, which is never overwritten, copies it into place. If the power fails, it copies again at the next start.
+- LoRa packets go first. Nothing is written in an emergency, or at 40% battery or less. After three failures it waits a day between tries.
+- A board with MeshCore's own modem, or with the file of HopCell 1.0.8 or older, needs the new file once over USB.
+- There is no way back to the board's old program. A new one that starts badly needs USB.
 
 ## 6. Voice and text
 
