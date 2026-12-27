@@ -1284,6 +1284,19 @@ void main() {
       mesh.setAlerts(public, Alerts.mentions);
       expect([wanted(public, 'Hi'), wanted(public, 'Hi @Jordan'), wanted(robin, 'Hi')], [false, true, true]);
       mesh.setAlerts(public, Alerts.muted);
+      for (final sos in ['SOS. EMERGENCY. I need help.', 'SOS. I am at 51.02000, -104.03000, within 12 m.', '*** EMERGENCY. Robin needs help.']) {
+        expect(wanted(public, sos), isTrue); // rings in a muted channel
+      }
+      expect(wanted(public, 'What does SOS. mean'), isFalse);
+      // The channel and its SOS are set apart from each other.
+      const sos = 'SOS. EMERGENCY. I need help.';
+      mesh.setSos(public, false);
+      expect([wanted(public, sos), wanted(radio.groups[3].id, sos)], [false, true]);
+      mesh.setAlerts(public, Alerts.all);
+      expect([wanted(public, 'Hi'), wanted(public, sos), mesh.sosRings(public)], [true, true, false]); // like any other message
+      mesh.setSos(public, true);
+      expect(mesh.saved.app['quietSos'], isEmpty);
+      mesh.setAlerts(public, Alerts.muted);
       expect([wanted(public, 'Hi @Jordan'), wanted(radio.groups[3].id, 'Hi')], [false, true]);
       mesh.setAlerts(public, Alerts.all);
       expect(mesh.saved.app['alerts'], isEmpty);
@@ -1343,6 +1356,13 @@ void main() {
       await t.tap(find.byTooltip('Notifications: All messages'));
       await t.pump();
       await t.pump(const Duration(seconds: 1));
+      await t.tap(find.text('SOS alarm'));
+      await t.pump(const Duration(seconds: 1));
+      expect([mesh.sosRings(radio.groups[3].id), mesh.alerts(radio.groups[3].id)], [false, Alerts.all]);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/sos-alarm.png'));
+      await t.tap(find.text('SOS alarm'));
+      await t.pump(const Duration(seconds: 1));
+      expect(mesh.sosRings(radio.groups[3].id), isTrue);
       await t.tap(find.text('Muted'));
       await t.pump(const Duration(seconds: 1));
       expect(mesh.alerts(radio.groups[3].id), Alerts.muted);
@@ -1485,6 +1505,7 @@ void main() {
       expect(radio.texts, ['SOS. EMERGENCY. I need help.', 'SOS. I am at 51.02000, -104.03000, within 12 m.']);
       expect(find.textContaining('SOS sent to Public over LoRa'), findsOneWidget);
       expect(find.textContaining('Your place was sent too'), findsOneWidget);
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/sos-sent.png'));
       await leave(t);
     });
     testWidgets('without GPS it sends the saved place, and says so', (t) async {

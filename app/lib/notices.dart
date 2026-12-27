@@ -34,10 +34,14 @@ bool mentions(String text, String name) {
   return RegExp('(?<!$letter)@(\\[$n\\]|$n(?!$letter))', caseSensitive: false, unicode: true).hasMatch(text);
 }
 
-/// Whether a new message makes a notification.
+/// The emergency button's message: the app's own, or the one a HopCell radio sends.
+bool isSos(String text) => RegExp(r'^(\*\*\* )?(SOS|EMERGENCY)\. ').hasMatch(text);
+
+/// Whether a new message makes a notification. An SOS has its own switch in each channel.
 bool wanted(String id, String text) {
   if (!_radio.choice('notify')) return false;
   if (!_radio.channels.any((c) => c.id == id)) return _radio.choice('notifyPeople');
+  if (isSos(text) && _radio.sosRings(id)) return true;
   if (!_radio.choice('notifyChannels')) return false;
   return switch (_radio.alerts(id)) { Alerts.all => true, Alerts.mentions => mentions(text, _radio.myName), Alerts.muted => false };
 }
@@ -57,7 +61,7 @@ abstract final class Notices {
       final where = group != null ? channelName(group) : person?.name ?? who;
       unawaited(_call<void>('show', {
         'where': id, 'title': where, 'text': where == who || who.isEmpty ? inWords(text) : '$who: ${inWords(text)}',
-        'kind': group != null ? 'channel_messages' : 'messages', 'reply': group != null || person != null,
+        'kind': isSos(text) && _radio.sosRings(id) ? 'sos' : group != null ? 'channel_messages' : 'messages', 'reply': group != null || person != null,
       }));
     };
     _radio.onRead = (id) => unawaited(_call<void>('clear', id));
@@ -135,8 +139,9 @@ String alertWords(Channel c) => _ways[_radio.alerts(c.id)]!.$2;
 void alertSheet(BuildContext context, Channel c) => unawaited(showModalBottomSheet<void>(
   context: context,
   showDragHandle: true,
+  isScrollControlled: true,
   builder: (sheet) => SafeArea(
-    child: Column(
+    child: SingleChildScrollView(child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         Padding(padding: const EdgeInsets.fromLTRB(24, 0, 24, 8), child: Text('Notifications from ${channelName(c)}', textAlign: TextAlign.center, style: smallTitle(sheet))),
@@ -151,8 +156,19 @@ void alertSheet(BuildContext context, Channel c) => unawaited(showModalBottomShe
               _radio.setAlerts(c.id, e.key);
             },
           ),
+        const Divider(),
+        ListenableBuilder(
+          listenable: _radio,
+          builder: (context, _) => SwitchListTile(
+            secondary: const Icon(Icons.sos),
+            title: const Text('SOS alarm'),
+            subtitle: Text(_radio.sosRings(c.id) ? 'An SOS here rings like an alarm, even if the channel is muted' : 'An SOS here is treated like any other message'),
+            value: _radio.sosRings(c.id),
+            onChanged: (v) => _radio.setSos(c.id, v),
+          ),
+        ),
       ],
-    ),
+    )),
   ),
 ));
 
@@ -238,7 +254,7 @@ class _NoticesScreenState extends State<NoticesScreen> {
                     PanelRow(
                       leading: Icon(alertIcon(c), color: on && _radio.choice('notifyChannels') ? l.ink : l.soft),
                       title: channelName(c),
-                      about: alertWords(c),
+                      about: '${alertWords(c)}${_radio.sosRings(c.id) ? '' : '. SOS alarm off'}',
                       trailing: Icon(Icons.chevron_right, color: l.soft),
                       onTap: () => alertSheet(context, c),
                     ),

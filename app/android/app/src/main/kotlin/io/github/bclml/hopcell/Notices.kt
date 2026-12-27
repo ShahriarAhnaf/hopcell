@@ -10,6 +10,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -35,7 +37,7 @@ class Notices(private val activity: MainActivity, messenger: BinaryMessenger) {
                     show(activity, call.argument("where")!!, call.argument("title")!!, call.argument("text")!!, call.argument("kind")!!, call.argument<Boolean>("reply") == true)
                     result.success(null)
                 }
-                "clear" -> { manager.cancel(call.arguments as String, 1); result.success(null) }
+                "clear" -> { clear(activity, call.arguments as String); result.success(null) }
                 "opened" -> { // the message that started the app, if there was one
                     result.success(activity.intent?.getStringExtra("where"))
                     activity.intent?.removeExtra("where")
@@ -83,9 +85,10 @@ class Notices(private val activity: MainActivity, messenger: BinaryMessenger) {
                 .setSmallIcon(R.drawable.ic_stat_notification)
                 .setContentTitle(title).setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setCategory(if (reply) NotificationCompat.CATEGORY_MESSAGE else NotificationCompat.CATEGORY_STATUS)
+                .setCategory(if (kind == "sos") NotificationCompat.CATEGORY_ALARM else if (reply) NotificationCompat.CATEGORY_MESSAGE else NotificationCompat.CATEGORY_STATUS)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setAutoCancel(true)
+                .setPriority(if (kind == "sos") NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
                 .setContentIntent(PendingIntent.getActivity(context, where.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             if (reply) {
                 notice.addAction(
@@ -96,7 +99,13 @@ class Notices(private val activity: MainActivity, messenger: BinaryMessenger) {
                 notice.addAction(0, "Mark as read", press(context, where, "read"))
                 if (kind == "channel_messages") notice.addAction(0, "Mute channel", press(context, where, "mute"))
             }
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(where, 1, notice.build())
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(where, if (kind == "sos") 2 else 1, notice.build()) // a later message doesn't replace an SOS
+        }
+
+        fun clear(context: Context, where: String) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.cancel(where, 1)
+            manager.cancel(where, 2)
         }
 
         private fun press(context: Context, where: String, what: String): PendingIntent {
@@ -115,6 +124,15 @@ fun makeChannels(context: Context) {
     manager.createNotificationChannel(NotificationChannel("channel_messages", "Channel messages", NotificationManager.IMPORTANCE_HIGH))
     manager.createNotificationChannel(NotificationChannel("adverts", "New contacts", NotificationManager.IMPORTANCE_DEFAULT))
     manager.createNotificationChannel(NotificationChannel("low_battery", "Low battery", NotificationManager.IMPORTANCE_HIGH))
+    // An SOS sounds like an alarm, so it is heard on a silenced phone too.
+    manager.createNotificationChannel(NotificationChannel("sos", "SOS", NotificationManager.IMPORTANCE_HIGH).apply {
+        setSound(
+            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: Settings.System.DEFAULT_NOTIFICATION_URI,
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+        )
+        enableVibration(true)
+        vibrationPattern = longArrayOf(0, 800, 300, 800, 300, 800, 300, 800)
+    })
     manager.createNotificationChannel(NotificationChannel("connection", "Radio connection", NotificationManager.IMPORTANCE_LOW))
 }
 
@@ -127,7 +145,7 @@ class NoticeButton : BroadcastReceiver() {
         val app = Notices.live
         if (app != null) app.act(where, what, text)
         else if (what == "reply") Notices.show(context, where, "Answer not sent", "HopCell is closed. Open it and send your answer again: $text", "messages", false)
-        else (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(where, 1)
+        else Notices.clear(context, where)
     }
 }
 

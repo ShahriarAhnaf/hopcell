@@ -110,6 +110,14 @@ class MeshRadio extends ChangeNotifier {
   }
 
   Alerts alerts(String channel) => Alerts.values.asNameMap()[(saved.app['alerts'] as Map?)?[channel]] ?? Alerts.all;
+  /// Whether an SOS in this channel rings, apart from how the channel itself is set.
+  bool sosRings(String id) => !(saved.app['quietSos'] as List? ?? const []).contains(id);
+  void setSos(String id, bool rings) {
+    saved.app['quietSos'] = [for (final x in saved.app['quietSos'] as List? ?? const []) if (x != id) x, if (!rings) id];
+    saved.changed('app');
+    notifyListeners();
+  }
+
   void setAlerts(String channel, Alerts how) {
     saved.app['alerts'] = <String, dynamic>{...?(saved.app['alerts'] as Map?)?.cast<String, dynamic>(), channel: how.name}..removeWhere((_, v) => v == Alerts.all.name);
     saved.changed('app');
@@ -842,6 +850,7 @@ class MeshRadio extends ChangeNotifier {
     channels = [for (final x in channels) if (x.number != c.number) x];
     await saved.remove(c.id);
     setAlerts(c.id, Alerts.all);
+    setSos(c.id, true);
     _keep();
     notifyListeners();
   }
