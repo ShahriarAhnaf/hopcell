@@ -99,7 +99,6 @@ class SettingsTab extends StatelessWidget {
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             const TabTop('Settings'),
-            const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 20), child: EmergencyButton()),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
               child: Column(

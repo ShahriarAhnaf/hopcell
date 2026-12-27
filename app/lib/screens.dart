@@ -75,7 +75,11 @@ class EmergencyButton extends StatefulWidget {
   State<EmergencyButton> createState() => _EmergencyButtonState();
 }
 
-class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProviderStateMixin {
+class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProviderStateMixin, AutomaticKeepAliveClientMixin {
+  /// Scrolling it out of sight must not stop a recording.
+  @override
+  bool get wantKeepAlive => true;
+
   late final AnimationController _hold = AnimationController(vsync: this, duration: const Duration(seconds: 3))
     ..addStatusListener((s) {
       if (s == AnimationStatus.completed) unawaited(_call());
@@ -139,6 +143,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final on = _link.isHopCell && _radio.isOn && _link.status?.isTower == false;
     final red = Theme.of(context).colorScheme.error;
     if (_recording) {

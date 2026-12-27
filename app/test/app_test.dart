@@ -1418,6 +1418,9 @@ void main() {
         radio.status(tower: false);
         await t.pumpWidget(app(shell(3)));
         await t.pump(const Duration(seconds: 1));
+        expect(find.byType(EmergencyButton).hitTestable(), findsNothing); // not in Settings
+        await t.pumpWidget(app(shell(1)));
+        await t.pump(const Duration(seconds: 1));
         final g = await t.startGesture(t.getCenter(find.descendant(of: find.byType(EmergencyButton), matching: find.textContaining('mergency')).last));
         for (var i = 0; i < 40; i++) {
           await t.pump(const Duration(milliseconds: 100));
