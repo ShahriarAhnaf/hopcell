@@ -503,6 +503,7 @@ static void quietest_channel() {
   Gate g;
   bool looked = false;
   g.p->on_survey = [&] { return looked = true; };
+  CHECK(g.ask("Ana", "code 12") == "Use: code <a key>" && g.ask("Ana", "code " + std::string(64, 'a')).size() == 11);
   CHECK(g.ask("Ana", "quiet") == "Use: quiet scan" && g.ask("Ana", "quiet scan").find("Looking") == 0 && looked);
   g.p->saw_network("a", 924000, 8, -80);
   g.p->saw_network("b", 921500, 1, -60);

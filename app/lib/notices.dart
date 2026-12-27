@@ -5,6 +5,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'box_screens.dart';
+import 'boxes.dart';
 import 'channels.dart';
 import 'chat.dart';
 import 'home.dart';
@@ -78,6 +80,9 @@ abstract final class Notices {
     MapThings.instance.onArea = (title, text) {
       if (_radio.choice('notify')) unawaited(_call<void>('show', {'where': 'map', 'title': title, 'text': text, 'kind': 'messages'}));
     };
+    Boxes.instance.onAlert = (id, name, text) {
+      if (_radio.choice('notify')) unawaited(_call<void>('show', {'where': 'box', 'title': name, 'text': text, 'kind': 'messages'}));
+    };
     CheckIns.instance.onNews = (id, title, text, {required alarm}) {
       if (alarm || _radio.choice('notify')) unawaited(_call<void>('show', {'where': id, 'title': title, 'text': text, 'kind': alarm ? 'sos' : 'messages'}));
     };
@@ -109,6 +114,10 @@ abstract final class Notices {
     if (id == 'new') return showTab(0);
     if (id == 'battery') return showTab(4);
     if (id == 'map') return showTab(2);
+    if (id == 'box') {
+      showTab(4);
+      return unawaited(pages.currentState?.push(MaterialPageRoute<void>(builder: (_) => const BoxesScreen())));
+    }
     final person = _radio.contact(id), group = _group(id);
     if ((person == null && group == null) || _radio.open == id) return;
     showTab(group != null ? 1 : 0);

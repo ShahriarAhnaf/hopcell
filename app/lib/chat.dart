@@ -90,7 +90,8 @@ class _Item {
   final Message? message;
   final Recording? voice;
   final SmallFile? file;
-  _Item(this.at, this.mine, this.who, this.text, {this.message, this.voice, this.file});
+  final bool away; // it is for someone who isn't on the network now
+  _Item(this.at, this.mine, this.who, this.text, {this.message, this.voice, this.file, this.away = false});
 
   bool get isText => voice == null && file == null;
 
@@ -110,7 +111,7 @@ class _Item {
     return switch (message!.state) {
       Sent.no => '',
       Sent.waiting => 'Sending',
-      Sent.sent => message!.ack == 0 ? 'Sent' : 'Sent, not delivered yet',
+      Sent.sent => message!.ack == 0 ? 'Sent' : away ? 'Kept at the tower until they are back' : 'Sent, not delivered yet',
       Sent.delivered => 'Delivered',
       Sent.failed => message!.ack == 0 ? 'Not sent. Tap to send again' : 'Not delivered. Tap to send again',
     };
@@ -184,9 +185,10 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
 
   List<_Item> _items() {
     final p = _person, g = _group;
+    final away = p != null && _link.isHopCell && _link.people[p.id]?.$1 == false;
     return [
       for (final m in _radio.saved.conversations[_id(p, g)]?.messages ?? const <Message>[])
-        if (!m.command) _Item(m.at, m.mine, m.mine ? 'You' : m.who.isEmpty ? 'Someone' : m.who, shown(m.text), message: m),
+        if (!m.command) _Item(m.at, m.mine, m.mine ? 'You' : m.who.isEmpty ? 'Someone' : m.who, shown(m.text), message: m, away: away),
       for (final r in _recordings(p, g)) _Item(r.sent, r.mine, r.mine ? 'You' : _link.nameOf(r.from), '', voice: r),
       for (final f in _files(p, g)) _Item(f.sent, f.mine, f.mine ? 'You' : _link.nameOf(f.from), '', file: f),
     ]..sort((a, b) => a.at.compareTo(b.at));

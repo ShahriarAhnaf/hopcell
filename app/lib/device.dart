@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'boxes.dart';
 import 'channels.dart';
 import 'home.dart';
 import 'link.dart';
@@ -15,11 +16,24 @@ final _link = HopCellLink.instance;
 final _radio = _link.radio;
 
 class DeviceScreen extends StatelessWidget {
-  const DeviceScreen({super.key});
+  /// One of your own repeaters, by its name and a way to ask it. Without them: the connected radio.
+  final String? name;
+  final Ask? ask;
+  const DeviceScreen({super.key, this.name, this.ask});
+
+  Future<List<String>> _said(String line) async {
+    try {
+      return await (ask ?? _link.ask)(line);
+    } on BoxProblem catch (e) {
+      return [e.words];
+    }
+  }
+
+  Future<void> _run(BuildContext context, String line) => runAndShow(context, line, ask: ask);
 
   /// Shows everything it answers, not only one line.
-  static Future<void> _show(BuildContext context, String title, String line) async {
-    final said = await _link.ask(line);
+  Future<void> _show(BuildContext context, String title, String line) async {
+    final said = await _said(line);
     if (!context.mounted) return;
     await showDialog<void>(
       context: context,
@@ -31,7 +45,7 @@ class DeviceScreen extends StatelessWidget {
     );
   }
 
-  static Future<void> _pick(BuildContext context, String title, Map<String, String> all, String Function(String) line) async {
+  Future<void> _pick(BuildContext context, String title, Map<String, String> all, String Function(String) line) async {
     final v = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -46,14 +60,14 @@ class DeviceScreen extends StatelessWidget {
         ),
       ),
     );
-    if (v != null && context.mounted) await runAndShow(context, line(v));
+    if (v != null && context.mounted) await _run(context, line(v));
   }
 
-  static Future<void> _type(BuildContext context, String title, String hint, bool Function(String) good, String Function(String) line) async {
+  Future<void> _type(BuildContext context, String title, String hint, bool Function(String) good, String Function(String) line) async {
     final v = await askText(context, title, hint: hint);
     if (v == null || !context.mounted) return;
     if (!good(v)) return say(context, 'Type $hint.');
-    await runAndShow(context, line(v));
+    await _run(context, line(v));
   }
 
   static bool _between(String v, int least, int most) {
@@ -65,10 +79,10 @@ class DeviceScreen extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: everything(),
     builder: (context, _) {
-      final s = _link.status, tower = s?.isTower ?? false;
+      final s = _link.status, tower = ask != null || (s?.isTower ?? false);
       Widget row(String t, String about, Future<void> Function() f) => ListTile(title: Text(t, style: rowTitle(context)), subtitle: Text(about, style: softText(context)), onTap: () => unawaited(f()));
       return Scaffold(
-        appBar: AppBar(title: Text(tower ? 'All tower settings' : 'All radio settings')),
+        appBar: AppBar(title: Text(name ?? (tower ? 'All tower settings' : 'All radio settings'))),
         body: SafeArea(
           child: ListView(
             padding: const EdgeInsets.only(bottom: 24),
@@ -79,11 +93,11 @@ class DeviceScreen extends StatelessWidget {
                       if (tower) ...[
                         row('HaLow channel', 'Linked towers need the same one', () => _pick(context, 'HaLow channel', {'44': '44, 8 MHz wide', for (final c in [37, 39, 41, 43, 45, 47, 49]) '$c': '$c, 1 MHz wide'}, (v) => 'channel $v')),
                         row('LoRa', 'Frequency, speed and power', () async {
-                          final now = await _link.ask('lora');
+                          final now = await _said('lora');
                           final n = RegExp(r'\d+').allMatches(now.join(' ')).map((m) => m[0]).take(5).join(' ');
                           if (!context.mounted) return;
                           final v = await askText(context, 'kHz, bandwidth in Hz, spreading, coding, dBm', start: n);
-                          if (v != null && v.isNotEmpty && context.mounted) await runAndShow(context, 'lora ${v.replaceAll(',', ' ')}');
+                          if (v != null && v.isNotEmpty && context.mounted) await _run(context, 'lora ${v.replaceAll(',', ' ')}');
                         }),
                         row('Battery level', 'If nothing measures it. A low battery switches HaLow off', () => _type(context, 'Battery level (%)', '0 to 100', (v) => _between(v, 0, 100), (v) => 'battery $v')),
                       ] else ...[
@@ -96,16 +110,16 @@ class DeviceScreen extends StatelessWidget {
                       ],
                       row('Bluetooth code', 'Changes after a restart', () => _type(context, 'Bluetooth code', '6 digits, not starting with 0', (v) => _between(v, 100000, 999999), (v) => 'pin $v')),
                       row('Automatic updates', 'It gets new firmware by itself', () => _pick(context, 'Automatic updates', onOffWords, (v) => 'updates $v')),
-                      row('Set its clock from this phone', 'Only if it is wrong', () => runAndShow(context, 'time ${DateTime.now().millisecondsSinceEpoch ~/ 1000}')),
+                      row('Set its clock from this phone', 'Only if it is wrong', () => _run(context, 'time ${DateTime.now().millisecondsSinceEpoch ~/ 1000}')),
                     ]),
                     if (!tower && s.level == 5) ...[
                       const SizedBox(height: 14),
                       Panel(children: [
-                        row('I am helping', 'Tells the person who called for help', () => runAndShow(context, 'helping')),
+                        row('I am helping', 'Tells the person who called for help', () => _run(context, 'helping')),
                         row('Open an emergency', 'Lets admins speak live to everyone', () async {
-                          if (await sure(context, 'Open an emergency?', 'Everyone on the network is told. This does not call 911.', 'Open it') && context.mounted) await runAndShow(context, 'emergency open');
+                          if (await sure(context, 'Open an emergency?', 'Everyone on the network is told. This does not call 911.', 'Open it') && context.mounted) await _run(context, 'emergency open');
                         }),
-                        row('Close the emergency', 'Ends live voice', () => runAndShow(context, 'emergency close')),
+                        row('Close the emergency', 'Ends live voice', () => _run(context, 'emergency close')),
                       ]),
                     ],
                     const SizedBox(height: 14),
@@ -118,7 +132,7 @@ class DeviceScreen extends StatelessWidget {
                         row('People', 'Who is here, and who is away', () => _show(context, 'People', 'people')),
                         row('Log', 'What happened on this tower', () => _show(context, 'Log', 'log')),
                         row('Restart the tower', 'It is away for a few seconds', () async {
-                          if (await sure(context, 'Restart the tower?', 'It is away for a few seconds.', 'Restart')) await _link.command('restart');
+                          if (await sure(context, 'Restart the tower?', 'It is away for a few seconds.', 'Restart')) ask == null ? await _link.command('restart') : unawaited(_said('restart'));
                         }),
                       ],
                     ]),

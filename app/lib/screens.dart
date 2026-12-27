@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'channels.dart';
 import 'connect.dart';
 import 'data_dot.dart';
+import 'boxes.dart';
 import 'link.dart';
 import 'look.dart';
 import 'place.dart';
@@ -67,8 +68,16 @@ Future<String?> askText(BuildContext context, String title, {String start = '', 
   );
 }
 
-Future<void> runAndShow(BuildContext context, String line) async {
-  final said = await _link.ask(line);
+typedef Ask = Future<List<String>> Function(String line);
+
+/// Without [ask] it goes to the connected radio.
+Future<void> runAndShow(BuildContext context, String line, {Ask? ask}) async {
+  List<String> said;
+  try {
+    said = await (ask ?? _link.ask)(line);
+  } on BoxProblem catch (e) {
+    said = [e.words];
+  }
   if (context.mounted) _say(context, said.isEmpty ? 'No answer from the radio.' : said.join('\n'));
 }
 

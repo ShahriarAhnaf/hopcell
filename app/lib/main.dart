@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'air.dart';
+import 'boxes.dart';
 import 'connect.dart';
 import 'home.dart';
 import 'link.dart';
@@ -27,6 +28,7 @@ Future<void> main() async {
   Notices.start();
   PhoneGps.instance.start();
   Air.instance.start();
+  Boxes.instance.start();
   Later.instance.start();
   MapThings.instance.start();
   CheckIns.instance.start();

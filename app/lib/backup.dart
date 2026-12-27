@@ -8,12 +8,14 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'knobs.dart';
+import 'link.dart';
 import 'look.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'settings.dart';
 
 final _radio = MeshRadio.instance;
+final _link = HopCellLink.instance;
 
 /// Choices of the app that are worth keeping. What only counts for a moment stays out.
 const _kept = ['notify', 'notifyPeople', 'notifyChannels', 'notifyNew', 'phoneGps', 'placeMetres', 'sosMetres', 'alerts', 'quietSos', 'confirmed', 'pins', 'lines', 'areas', 'hidden', 'canadaMap'];
@@ -55,12 +57,23 @@ class Backup {
         }
       }
     }
+    final hop = me != null && _link.isHopCell;
+    if (hop) {
+      doing?.call('Pins and ready-made messages');
+      await _link.refresh();
+    }
     return Backup(
       DateTime.now(),
       {for (final k in _kept) if (_radio.saved.app[k] != null) k: jsonDecode(jsonEncode(_radio.saved.app[k]))},
       _radio.contacts.toList(),
       [for (final c in _radio.channels) (c.name, c.secret)],
-      me == null ? null : {'name': me.name, 'khz': me.khz, 'hz': me.bandwidth, 'sf': me.spreading, 'cr': me.coding, 'power': me.power, 'knobs': knobs},
+      me == null ? null : {'name': me.name, 'khz': me.khz, 'hz': me.bandwidth, 'sf': me.spreading, 'cr': me.coding, 'power': me.power, 'knobs': knobs,
+        // What a HopCell radio has besides: lines that it understands itself.
+        if (hop) 'lines': [
+          for (final d in _link.devices) if (d.current.isNotEmpty) 'device ${d.current}',
+          for (final m in _link.ready) if (m.type != 0) 'message ${m.number} ${m.target}: ${m.text}',
+        ],
+      },
     );
   }
 
@@ -80,6 +93,8 @@ class Backup {
       if (j['HopCell backup'] != 1) return null;
       final app = j['app'] as Map<String, dynamic>, radio = j['radio'] as Map<String, dynamic>?;
       if (radio != null && (radio['name'] is! String || radio['knobs'] is! Map || ['khz', 'hz', 'sf', 'cr', 'power'].any((k) => radio[k] is! int))) return null;
+      // Only pins and messages: a file from somewhere else can't give the radio any other order.
+      if (radio != null) radio['lines'] = [for (final x in radio['lines'] as List? ?? const []) if (x is String && x.length < 250 && RegExp(r'^(device [a-z0-9]+( \d{1,7}){1,12}|message \d{1,2} [^:\n]+: [^\n]+)$').hasMatch(x)) x];
       return Backup(
         DateTime.parse(j['made'] as String).toLocal(),
         {for (final k in _kept) if (app[k] != null && _right(k, app[k])) k: app[k]},
@@ -163,6 +178,17 @@ class Backup {
           }
         }
       }
+    }
+    if (_link.isHopCell && (r['lines'] as List).isNotEmpty) {
+      doing?.call('Pins and ready-made messages');
+      await _link.refresh();
+      final had = {for (final d in _link.devices) 'device ${d.current}'};
+      for (final line in (r['lines'] as List).cast<String>()) {
+        if (had.contains(line)) continue;
+        final said = await _link.ask(line);
+        if (!said.join().contains(RegExp('saved', caseSensitive: false))) no.add(line.startsWith('device') ? 'the pins of ${line.split(' ')[1]}' : 'ready-made message ${line.split(' ')[1]}');
+      }
+      await _link.refresh();
     }
     final me = _radio.self!, power = r['power'] as int;
     try {

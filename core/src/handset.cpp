@@ -117,6 +117,10 @@ bool DeviceSettings::settings_command(const std::string& word, std::string rest)
       // Typed in the app this would be pointless; over USB it is how people find it.
       settings_print_("Bluetooth pairing code: " + std::to_string(pin_code) + ". To change it: pin <6 digits>");
     }
+  } else if (word == "code") {
+    // The short code of anyone's key, to compare with what a box shows.
+    const auto k = exactly<32>(from_hex(rest));
+    settings_print_(k ? request_code(*k) : "Use: code <a key>");
   } else if (word == "sensors") {
     settings_print_(readings_.empty() ? "No sensors." : readings_);
   } else if (word == "quiet") {
@@ -1455,7 +1459,7 @@ void Handset::hopcell_command(const Bytes& f) {
 
 // --- A tower's app side ---
 
-TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print) : DeviceSettings(s, t.signing_key(), board, print), storage_(s), tower_(t), print_(std::move(print)) {
+TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print) : DeviceSettings(s, t.signing_key(), board, print), storage_(s), print_(std::move(print)), tower_(t) {
   box.tower = true;
   box.now = [this] { return tower_.now(); };
   box.own_name = [this] { return tower_.name(); };

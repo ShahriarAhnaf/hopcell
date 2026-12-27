@@ -14,6 +14,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hopcell/air.dart';
 import 'package:hopcell/backup.dart';
+import 'package:hopcell/box_screens.dart';
+import 'package:hopcell/boxes.dart';
 import 'package:hopcell/cards.dart';
 import 'package:hopcell/chat.dart';
 import 'package:hopcell/connect.dart';
@@ -48,6 +50,7 @@ import 'package:hopcell/screens.dart';
 import 'package:hopcell/settings.dart';
 import 'package:hopcell/terrain.dart';
 import 'package:hopcell/tools.dart';
+import 'package:hopcell/tower_tools.dart';
 import 'package:hopcell/update.dart';
 import 'package:hopcell/voice.dart';
 import 'package:http/http.dart' as http;
@@ -66,6 +69,64 @@ Message direct(String text, int minutes, {bool mine = false, Sent state = Sent.d
     Message(who: mine ? 'Jordan' : who, text: text, at: ago(minutes), stamp: minutes, mine: mine, state: mine ? state : Sent.no, ack: 7);
 
 final mesh = MeshRadio.instance;
+
+/// A repeater that is locked to this radio, as core/src/box.cpp answers.
+class PretendBarn {
+  bool kept = false, light = false, gateOpen = false;
+  int silent = 0, board = 0, asks = 0;
+  String name = 'Barn hill', third = 'off';
+  final orders = <String>[];
+  final notes = <List<int>>[];
+  final may = <String>['${'01' * 32}|Robin'];
+
+  void note(String s, int id, int days, {bool mine = false}) {
+    final at = seconds(ago(90)), who = utf8.encode(mine ? 'Jordan' : 'Sam Field');
+    notes.add([0xE6, 4, 0, 0, 0, id, ...le32(at), ...le32(at + days * 86400), mine ? 1 : 0, who.length, ...who, ...utf8.encode(s)]);
+  }
+
+  List<String> get report => [
+    'box|$name|tower|6|locked|owner|78|4|93000', 'owner|${'63' * 32}|Jordan',
+    'port|1|relay|Yard light|switch|1|high|${light ? 1 : 0}|4|||0|1', 'may|1|${may.join('\nmay|1|')}',
+    'port|2|relay|Gate|pulse|2|low|0|5|||0|1', 'port|3|$third|${third == 'off' ? 'Relay 3' : 'Tank'}|switch|1|high|${third == 'sensor' ? 1 : 0}|${third == 'off' ? 0 : 6}|Tank is full|Tank is low|30|0',
+    'used|${seconds(ago(200))}|Gate: pressed, by Robin', 'used|${seconds(ago(20))}|Yard light: off, by Jordan',
+  ].join('\n').split('\n').where((l) => l != 'may|1|').toList();
+
+  List<String> command(String line) {
+    final set = RegExp(r'^relay 1 (on|off)$').firstMatch(line);
+    if (set != null) {
+      light = set[1] == 'on';
+      return ['Yard light: ${set[1]}.'];
+    }
+    if (line == 'relay 2 on') return ['Gate: pressed.'];
+    if (line.startsWith('relay 3 use ')) third = line.substring(12);
+    if (line.startsWith('own name ')) name = line.substring(9);
+    if (line.startsWith('relay 1 remove ')) {
+      may.clear();
+      return ['Removed. Robin can no longer use Yard light.'];
+    }
+    return switch (line) {
+      'box' => report,
+      'history' => [for (var h = 160; h > 0; h--) 'past|${seconds(ago(h * 60))}|3900|${60 + (sin(h / 4) * 20).round()}|${h % 24 < 10 ? 180 : 0}|${h % 24 < 10 ? 400 : 0}|${h % 5}|${-70 - h % 7}'],
+      'low' => ['low|30'],
+      'low 40' => ['low|40'],
+      _ => connected(line).isEmpty ? ['Saved.'] : connected(line),
+    };
+  }
+
+  List<String> gate(String line) => line == 'box' ? ['box|Lake gate|tower|6|locked||64|2|400000', 'port|1|relay|Lake gate|pulse|1|high|0|4|||0|0'] : ['Lake gate: pressed.'];
+
+  /// What the connected radio and a tower both know.
+  List<String> connected(String line) => switch (line) {
+    'speed' => ['beside|Water tower', if (asks > 0) 'speed|Water tower|1.8 Mbit/s|1|950 kbit/s|4'],
+    'speed test' || 'speed Water tower' => ['Testing. It takes up to 20 seconds.${asks++ < 0 ? '' : ''}'],
+    'quiet scan' => ['Looking. Ask again in 15 seconds. The HaLow link may drop for a moment.'],
+    'quiet' => ['quiet|44|8|924000|2|-71', 'quiet|37|1|920500|0|', 'quiet|39|1|921500|1|-90'],
+    _ when line.startsWith('code ') => ['K7QF0-2M9XA'],
+    _ => const [],
+  };
+}
+
+PretendBarn barn = PretendBarn();
 
 /// Answers as a radio does: MeshCore's protocol, and HopCell's own part of it.
 class PretendRadio extends Pipe {
@@ -154,6 +215,9 @@ class PretendRadio extends Pipe {
             text(0xD1, '1 waiting');
           }
           if (line.startsWith('emergency')) text(0xD1, helps ? 'Calling for help. 2 admins. This does not call 911.' : 'You need a network key first.');
+          for (final l in barn.connected(line)) {
+            text(0xD1, l);
+          }
           if (line == 'join') text(0xD1, 'Asking the nearest tower now. Your code is K7QF-2M9X');
         case 0xC4:
           for (final (m, q, rssi, snr, age, id, name) in [
@@ -167,6 +231,32 @@ class PretendRadio extends Pipe {
           }
         case 0xC7:
           _devices();
+        case 0xE1:
+          say([0xE1, 1 | 2 | (barn.kept ? 4 : 0), 7, 6, 0, 0, 0, ...key(50), ...utf8.encode('Barn hill')]);
+          say([0xE1, 2 | 4, 1, 6, 0, 0, 0, ...key(51), ...utf8.encode('Lake gate')]);
+        case 0xE2:
+          final to = data.sublist(1, 33), line = utf8.decode(data.sublist(33));
+          barn.orders.add(line);
+          if (barn.silent != 0) return say([0xE3, ...to.sublist(0, 6), barn.silent]);
+          final answer = utf8.encode((to[0] == 50 ? barn.command(line) : barn.gate(line)).join('\n'));
+          for (var at = 0; at < answer.length; at += 160) {
+            final end = min(at + 160, answer.length);
+            say([0xE3, ...to.sublist(0, 6), end < answer.length ? 1 : 2, ...answer.sublist(at, end)]);
+          }
+          return;
+        case 0xE4:
+          if (data[1] == 50) barn.kept = data[33] == 1;
+        case 0xE5:
+          return;
+        case 0xE6:
+          if (data[1] == 1) {
+            for (final n in barn.notes) {
+              say(n);
+            }
+          }
+          if (data[1] == 2) barn.note(utf8.decode(data.sublist(3)), 9, data[2], mine: true);
+          if (data[1] == 3) barn.notes.removeWhere((n) => n[5] == data[5]);
+          say([0xE6, 5, barn.board]);
         case 0xCC || 0xCD || 0xC9:
           _files(data);
           if (data[0] == 0xCD) return;
@@ -332,6 +422,7 @@ Future<void> connect([WidgetTester? t]) async {
   await mesh.disconnect();
   radio.open();
   link.listen();
+  Boxes.instance.start();
   await mesh.start(radio, const LastRadio('network', 'pretend:5000', 'HopCell Jordan'));
   // More than once: some steps wait for something outside the test's own clock.
   for (var i = 0; t != null && i < 6; i++) {
@@ -3143,9 +3234,234 @@ void main() {
     expect(utf8.decode([for (final f in radio.sent) ...f.skip(1)]), line);
     await leave(t);
   });
+  group('your own repeaters:', () {
+    const lock = MethodChannel('hopcell/lock');
+    final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final asked = <String>[];
+    bool? you = true;
+    setUp(() {
+      barn = PretendBarn();
+      radio.version = 6;
+      you = true;
+      asked.clear();
+      Boxes.instance
+        ..all.clear()
+        ..reports.clear()
+        ..notes.clear();
+      mesh.saved.app.remove('boxAlerts');
+      m.setMockMethodCallHandler(lock, (c) async {
+        asked.add(c.arguments as String);
+        return you;
+      });
+    });
+    tearDown(() {
+      radio.version = 5;
+      m.setMockMethodCallHandler(lock, null);
+    });
+    void ready() => radio.status(tower: false);
+    Box mine() => Box(key(50), 'Barn hill', owner: true, kept: true, version: 6);
+    Future<void> wait(WidgetTester t, [int s = 3]) async {
+      for (var i = 0; i < s; i++) {
+        await t.pump(const Duration(seconds: 1));
+      }
+    }
+
+    testWidgets('the list, and a code to compare before the first use', (t) => open(t, const BoxesScreen(), 'box-list', ready: ready, then: () async {
+      await wait(t, 8);
+      expect(find.text('New. Tap to check its code'), findsOneWidget);
+      expect(find.textContaining('claim ${'63' * 32} Jordan'), findsOneWidget);
+      await t.tap(find.text('Barn hill'));
+      await wait(t);
+      expect(find.textContaining('K7QF0-2M9XA'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await wait(t);
+      expect(barn.kept, isFalse);
+      await t.tap(find.text('Barn hill'));
+      await wait(t);
+      await t.tap(find.text('It\'s the same'));
+      await wait(t);
+      expect(barn.kept, isTrue);
+      expect(find.text('Yard light'), findsOneWidget);
+      await t.pageBack();
+      await wait(t);
+    }));
+
+    testWidgets('a relay asks for the fingerprint first', (t) => open(t, BoxScreen(mine()), 'box-page', ready: ready, then: () async {
+      await wait(t);
+      you = false;
+      await t.tap(find.text('Press'));
+      await wait(t);
+      expect(asked, ['Press Gate']);
+      expect(barn.orders.where((o) => o != 'box'), isEmpty);
+      you = null;
+      await t.tap(find.text('Press'));
+      await wait(t);
+      expect(find.textContaining('Set a screen lock'), findsOneWidget);
+      expect(barn.orders.where((o) => o != 'box'), isEmpty);
+      await wait(t, 6);
+      you = true;
+      await t.tap(find.text('Press'));
+      await wait(t);
+      await t.tap(find.byType(Switch).first);
+      await wait(t);
+      expect(barn.orders.where((o) => o != 'box'), ['relay 2 on', 'relay 1 on']);
+      expect(t.widget<Switch>(find.byType(Switch).first).value, isTrue);
+      await wait(t, 8);
+    }));
+
+    testWidgets('a sensor or relay, its name and its people', (t) => open(t, BoxScreen(mine()), 'box-relay', ready: ready, then: () async {
+      await wait(t);
+      await t.tap(find.byTooltip('Settings of Yard light'));
+      await wait(t);
+      expect(find.text('Who may use it'), findsOneWidget);
+      await t.scrollUntilVisible(find.byTooltip('Remove Robin'), 200, scrollable: find.byType(Scrollable).last);
+      await t.tap(find.byTooltip('Remove Robin'));
+      await wait(t);
+      expect(barn.orders, contains('relay 1 remove ${'01' * 32}'));
+      expect(find.byTooltip('Remove Robin'), findsNothing);
+      await t.pageBack();
+      await wait(t);
+      await t.tap(find.byTooltip('Settings of Relay 3'));
+      await wait(t);
+      await t.tap(find.text('Sensor'));
+      await wait(t);
+      expect(barn.orders, contains('relay 3 use sensor'));
+      expect(find.text('Tank is full'), findsOneWidget);
+      expect(find.text('Who gets the alerts'), findsOneWidget);
+    }));
+
+    testWidgets('someone else\'s gate: only what you may use', (t) => open(t, BoxScreen(Box(key(51), 'Lake gate', kept: true)), 'box-guest', ready: ready, then: () async {
+      await wait(t);
+      expect(find.text('Press'), findsOneWidget);
+      expect(find.text('Owners'), findsNothing);
+      expect(find.byIcon(Icons.settings_outlined).hitTestable(), findsNothing);
+    }));
+
+    testWidgets('no answer is said, and nothing is repeated by itself', (t) => open(t, BoxScreen(mine()), 'box-silent', ready: ready, then: () async {
+      await wait(t);
+      barn.orders.clear();
+      barn.silent = 3;
+      await t.tap(find.text('Press'));
+      await wait(t);
+      expect(barn.orders, ['relay 2 on']);
+      expect(find.textContaining('It didn\'t answer'), findsWidgets);
+      await wait(t, 6);
+    }));
+
+    testWidgets('orders wait for each other', (t) async {
+      await connect(t);
+      ready();
+      final a = Boxes.instance.order(key(50), 'box'), b = Boxes.instance.order(key(50), 'low');
+      await wait(t);
+      expect((await a).first, startsWith('box|'));
+      expect(await b, ['low|30']);
+      radio.status(tower: true);
+      await expectLater(Boxes.instance.order(key(50), 'box'), throwsA(isA<BoxProblem>()));
+      await leave(t);
+    });
+
+    testWidgets('an alert shows once, and the radio hears that it came', (t) async {
+      await connect(t);
+      ready();
+      final shown = <String>[];
+      final before = Boxes.instance.onAlert;
+      Boxes.instance.onAlert = (_, name, text) => shown.add('$name: $text');
+      final alert = [0xE5, ...key(50).sublist(0, 6), ...List.filled(16, 8), ...le32(seconds(ago(1))), 9, ...utf8.encode('Barn hill'), ...utf8.encode('Tank is low')];
+      radio.say(alert);
+      radio.say(alert);
+      await wait(t);
+      expect(shown, ['Barn hill: Tank is low']);
+      expect(radio.sent.where((f) => f[0] == 0xE5).length, 2);
+      expect(Boxes.instance.alerts.single.$3, 'Tank is low');
+      Boxes.instance.onAlert = before;
+      await leave(t);
+    });
+
+    testWidgets('a week of battery and sun', (t) => open(t, HistoryScreen(name: 'Barn hill', ask: (x) => Boxes.instance.order(key(50), x)), 'box-history', ready: ready, then: () async {
+      await wait(t);
+      expect(find.text('Tells the owners below 30%'), findsOneWidget);
+      expect(find.text('Battery'), findsOneWidget);
+      await t.tap(find.text('Low battery alert'));
+      await wait(t);
+      await t.tap(find.text('Below 40%'));
+      await wait(t);
+      expect(find.text('Tells the owners below 40%'), findsOneWidget);
+    }));
+
+    testWidgets('all settings of a repeater go to it, not to the radio', (t) => open(t, DeviceScreen(name: 'Barn hill', ask: (x) => Boxes.instance.order(key(50), x)), 'box-settings', ready: ready, then: () async {
+      radio.sent.clear();
+      await t.tap(find.text('HaLow channel'));
+      await wait(t);
+      await t.tap(find.text('39, 1 MHz wide'));
+      await wait(t);
+      expect(barn.orders, ['channel 39']);
+      expect(radio.sent.where((f) => f[0] == 0xC1), isEmpty);
+      await wait(t, 6);
+    }));
+
+    testWidgets('link test', (t) => open(t, const LinkTestScreen(), 'tool-link', ready: ready, then: () async {
+      await t.tap(find.text('Test the link to its tower'));
+      await wait(t, 12);
+      expect(find.text('To Water tower: 1.8 Mbit/s'), findsOneWidget);
+      expect(find.text('4% lost'), findsOneWidget);
+    }));
+
+    testWidgets('quietest channel', (t) => open(t, const QuietScreen(), 'tool-quiet', ready: ready, then: () async {
+      await t.tap(find.text('Look now'));
+      await wait(t, 18);
+      expect(find.text('920.5 MHz, nobody else'), findsOneWidget);
+      expect(t.getTopLeft(find.text('Channel 37, 1 MHz wide')).dy, lessThan(t.getTopLeft(find.text('Channel 44, 8 MHz wide')).dy));
+    }));
+
+    testWidgets('bulletin board', (t) {
+      barn.note('Free firewood at the end of Pine Road', 1, 7);
+      return open(t, const BoardScreen(), 'tool-board', ready: ready, then: () async {
+        await wait(t);
+        expect(find.text('Free firewood at the end of Pine Road'), findsOneWidget);
+        expect(find.byTooltip('Remove this note'), findsNothing);
+        await t.tap(find.text('Write a note'));
+        await wait(t);
+        await t.enterText(find.byType(TextField).last, 'Potluck on Friday');
+        await t.tap(find.text('Next'));
+        await wait(t);
+        await t.tap(find.text('For 3 days'));
+        await wait(t);
+        expect(find.text('Potluck on Friday'), findsOneWidget);
+        expect(find.byTooltip('Remove this note'), findsOneWidget);
+        barn.board = 2;
+        await t.tap(find.text('Write a note'));
+        await wait(t);
+        await t.enterText(find.byType(TextField).last, 'One more');
+        await t.tap(find.text('Next'));
+        await wait(t);
+        await t.tap(find.text('For a day'));
+        await wait(t);
+        expect(find.text('The board is full.'), findsOneWidget);
+      });
+    });
+
+    testWidgets('towers to look back at', (t) {
+      barn.kept = true;
+      return open(t, const PickHistoryScreen(), 'tool-history', ready: ready, then: () async {
+        await wait(t);
+        expect(find.text('Barn hill'), findsOneWidget);
+        expect(find.text('Lake gate'), findsNothing); // not yours
+      });
+    });
+
+    test('a backup keeps pins and messages, and nothing else that a radio could be told', () {
+      final all = {
+        'HopCell backup': 1, 'made': '2026-12-27T00:00:00Z', 'app': <String, dynamic>{}, 'contacts': <dynamic>[], 'channels': <dynamic>[],
+        'radio': {'name': 'A', 'khz': 910525, 'hz': 62500, 'sf': 7, 'cr': 5, 'power': 22, 'knobs': <String, dynamic>{}, 'lines': ['device gps 17 18', 'message 1 Public: On my way', 'wipe everything', 'relay 1 on', 'device led 47\nrelay 1 on', 7]},
+      };
+      expect(Backup.read(jsonEncode(all))!.radio!['lines'], ['device gps 17 18', 'message 1 Public: On my way']);
+      (all['radio']! as Map).remove('lines');
+      expect(Backup.read(jsonEncode(all))!.radio!['lines'], isEmpty);
+    });
+  });
   testWidgets('damaged frames are ignored', (t) async {
     await connect(t);
-    for (final code in [for (var i = 0; i < 0x20; i++) i, for (var i = 0x80; i < 0x92; i++) i, for (var i = 0xC0; i < 0xE0; i++) i]) {
+    for (final code in [for (var i = 0; i < 0x20; i++) i, for (var i = 0x80; i < 0x92; i++) i, for (var i = 0xC0; i < 0xF0; i++) i]) {
       for (var n = 0; n < 60; n++) {
         radio.say([code, ...List.filled(n, n * 7 & 255)]);
       }

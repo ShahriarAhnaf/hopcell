@@ -13,6 +13,7 @@ import 'radio/radio.dart';
 import 'screens.dart';
 import 'range.dart';
 import 'settings.dart';
+import 'tower_tools.dart';
 
 final _radio = MeshRadio.instance;
 final _air = Air.instance;
@@ -47,6 +48,13 @@ class ToolsTab extends StatelessWidget {
               row(Icons.edit_location_outlined, 'Coverage recorder', 'Writes down the signal wherever you go', const CoverageScreen()),
               row(Icons.tune, 'LoRa settings scan', 'Finds which settings are in use around you', const LoraScanScreen()),
               row(Icons.difference_outlined, 'Duplicate IDs', 'Repeaters a route can\'t tell apart', const SameIdsScreen()),
+            ]),
+            Padding(padding: const EdgeInsets.fromLTRB(16, 22, 16, 8), child: Text('HopCell towers', style: smallTitle(context))),
+            Panel(children: [
+              row(Icons.push_pin_outlined, 'Bulletin board', 'Notes on the tower for everyone', const BoardScreen()),
+              row(Icons.speed, 'HaLow link test', 'Speed and loss between towers', const LinkTestScreen()),
+              row(Icons.graphic_eq, 'Quietest HaLow channel', 'Who else is on each channel', const QuietScreen()),
+              row(Icons.solar_power_outlined, 'Battery, sun and signal', 'The last week of your towers', const PickHistoryScreen()),
             ]),
           ],
         ),

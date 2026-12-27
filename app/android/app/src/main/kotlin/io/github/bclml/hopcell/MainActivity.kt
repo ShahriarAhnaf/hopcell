@@ -14,6 +14,7 @@ class MainActivity : FlutterActivity() {
     private var notices: Notices? = null
     private var place: Place? = null
     private var compass: Compass? = null
+    private var lock: Lock? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -26,6 +27,7 @@ class MainActivity : FlutterActivity() {
         UpdateInstaller(this, messenger)
         place = Place(this, messenger)
         compass = Compass(this, messenger)
+        lock = Lock(this, messenger)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
@@ -40,6 +42,11 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         notices?.opened(intent)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (lock?.answered(requestCode, resultCode) != true) super.onActivityResult(requestCode, resultCode, data)
     }
 
     // --- Permissions: asked when they are first needed ---
