@@ -485,6 +485,68 @@ static void a_locked_radio() {
   CHECK(t["Ben"].connected() && t["Ben"].send_text(permanent_id(t["Ana"].key()), "hi").has_value());
 }
 
+// The app's side of the signal map, and how it gets from tower to tower.
+static Square square_at(int32_t y, int32_t x, uint8_t kinds, int8_t snr, uint8_t who, uint16_t day = uint16_t(today / 86400)) {
+  Square s;
+  s.y = y; s.x = x; s.kinds = kinds; s.snr = snr; s.day = day;
+  s.who = {who, 0, 0}; s.who_size = 1;
+  return s;
+}
+static Bytes give_of(uint8_t number, const std::vector<Square>& all) {
+  Writer w;
+  w.u8(0xE7); w.u8(uint8_t(MapStep::give)); w.u8(number);
+  for (const Square& s : all) s.write(w);
+  return w.out;
+}
+static Bytes ask_of(uint8_t part, uint32_t check) {
+  Writer w;
+  w.u8(0xE7); w.u8(uint8_t(MapStep::ask)); w.u8(part); w.u32(check);
+  return w.out;
+}
+
+static void signal_map_through_a_radio() {
+  Town t({"Ana", "Ben"});
+  Phone a(t, "Ana"), b(t, "Ben");
+  const auto say = [&](Phone& p, const Bytes& f) { p.got.clear(); p.h->from_app(f); t.w.air.run(1); };
+  // Every square of one part, and enough of them that Bluetooth needs several frames.
+  std::vector<Square> all;
+  for (int32_t x = -80000; all.size() < 100; x++)
+    if (SignalMap::part_of(56700, x) == 3) all.push_back(square_at(56700, x, Square::heard, 20, 0x11));
+  for (size_t i = 0; i < all.size(); i += 12) {
+    say(a, give_of(uint8_t(i / 12 + 1), {all.begin() + std::ptrdiff_t(i), all.begin() + std::ptrdiff_t(std::min(all.size(), i + 12))}));
+    CHECK(a.got.back() == (Bytes{0xE7, uint8_t(MapStep::taken), uint8_t(i / 12 + 1), 0}));
+  }
+  CHECK(t.w.tower->signal_map().size() == 100);
+  say(b, ask_of(3, 0));
+  SignalMap copy;
+  for (const Bytes& f : b.got) {
+    CHECK(f.size() <= Handset::max_frame);
+    if (f[0] == 0xE7 && f[1] == uint8_t(MapStep::here)) copy.load(Bytes(f.begin() + 3, f.end()));
+  }
+  CHECK(b.got.back() == (Bytes{0xE7, uint8_t(MapStep::end), 3, 0, 100, 0}));
+  CHECK(copy.size() == 100 && copy.check(3) == t.w.tower->signal_map().check(3));
+  // It has it all now, so nothing more comes.
+  say(b, ask_of(3, copy.check(3)));
+  CHECK(b.got.back() == (Bytes{0xE7, uint8_t(MapStep::end), 3, 0xFF, 0xFF, 0}));
+  // Squares that can't exist, half a square, and steps that only towers may send.
+  const size_t had = t.w.tower->signal_map().size();
+  say(a, give_of(9, {square_at(200000, 0, 1, 0, 1), square_at(5, 5, 0, 0, 1), square_at(5, 6, 1, 0, 1, uint16_t(today / 86400 + 9))}));
+  Bytes half = give_of(9, {square_at(1, 1, 1, 0, 1)});
+  half.pop_back();
+  say(a, half);
+  CHECK(a.got.back() == (Bytes{0xE7, uint8_t(MapStep::taken), 9, uint8_t(MapAnswer::bad)}));
+  Bytes here = give_of(9, {square_at(1, 1, 1, 0, 1)});
+  here[1] = uint8_t(MapStep::here);
+  say(a, here);
+  CHECK(t.w.tower->signal_map().size() == had);
+  // The owner of the tower doesn't want it.
+  t.w.tower->command("map off");
+  say(b, ask_of(3, 0));
+  CHECK(b.got.back() == (Bytes{0xE7, uint8_t(MapStep::end), 3, 0, 0, uint8_t(MapAnswer::off)}));
+  say(a, give_of(7, {all[0]}));
+  CHECK(a.got.back() == (Bytes{0xE7, uint8_t(MapStep::taken), 7, uint8_t(MapAnswer::off)}) && t.w.tower->signal_map().size() == 0);
+}
+
 static void bulletin_board() {
   Town t({"Ana", "Ben"});
   Phone a(t, "Ana"), b(t, "Ben");
@@ -804,7 +866,7 @@ int main() {
       {"claimed only over USB", only_over_usb}, {"the owner and people who are let in", owner_and_friends}, {"removed with a code in hand", removed_with_a_code_in_hand},
       {"admins and strangers", admins_and_strangers}, {"copied and changed orders", copied_orders}, {"late orders", late_orders}, {"lying about who it is", lying_about_who},
       {"orders lost on the way", lost_on_the_way}, {"pulses and restarts", pulses_and_restarts}, {"a damaged owner", damaged}, {"handing over", handing_over}, {"recovery code", recovery_code},
-      {"finding boxes, and alerts", finding_and_alerts}, {"across towers", across_towers}, {"a locked radio", a_locked_radio}, {"bulletin board", bulletin_board},
+      {"finding boxes, and alerts", finding_and_alerts}, {"across towers", across_towers}, {"a locked radio", a_locked_radio}, {"bulletin board", bulletin_board}, {"the signal map through a radio", signal_map_through_a_radio},
       {"link speed", link_speed}, {"MeshCore texts wait", held_meshcore}, {"the quietest channel", quietest_channel}, {"battery and history", battery_and_history}, {"questions for repeaters", questions_for_repeaters}, {"modem numbers", modem_numbers}, {"an update asks the owner", update_asks_owner}};
   for (auto& t : tests) {
     const int before = failures;

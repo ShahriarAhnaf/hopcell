@@ -10,6 +10,7 @@
 #include "hopcell/canada.h"
 #include "hopcell/join.h"
 #include "hopcell/message.h"
+#include "hopcell/signal_map.h"
 #include "hopcell/speed.h"
 #include "hopcell/update.h"
 
@@ -50,7 +51,17 @@ enum class Inside : uint8_t {
   board = 18,    // the tower's bulletin board
   speed = 19,    // a test of this link, see speed.h
   pact = 21,     // joined networks and votes, see pact.h
+  map = 22,      // the signal map, see signal_map.h and MapStep
 };
+// The first byte of an Inside::map. A radio only sends give and ask. Towers use all but taken.
+enum class MapStep : uint8_t {
+  give = 1,      // number (0: no answer wanted), squares
+  ask = 2,       // part, check: send me this part, unless your check is the same
+  here = 3,      // part, squares: some of what was asked for
+  end = 4,       // part, how many squares came (0xFFFF: the check is the same), MapAnswer
+  taken = 5,     // number, MapAnswer: the answer to give
+};
+enum class MapAnswer : uint8_t { ok = 0, off = 1, wait = 2, bad = 3 };  // off: its owner doesn't want the map on it
 enum class Answer : uint8_t { sent = 0, holding = 1, slow_down = 2, unknown_person = 3, no_permission = 4, low_power = 5, line_busy = 6, too_old = 7 };
 
 // Numbers every packet, so a packet sent twice or replayed is dropped.
@@ -241,6 +252,14 @@ class TowerNode : public Node {
   static constexpr size_t max_notes = 40, max_notes_each = 5, max_note = 120;
   static constexpr uint32_t max_note_days = 30;
   bool remove_note(const std::string& id);  // for the tower's owner
+
+  // The signal map that everyone on the network adds to. Its owner can switch it off.
+  const SignalMap& signal_map() const { return map_; }
+  bool keeps_map() const { return map_on_; }
+  void limit_map(size_t squares) { map_.limit(squares); }  // before start()
+  static constexpr uint32_t map_every = 40;       // seconds between comparing a part with the towers beside it
+  static constexpr uint32_t save_map_every = 1800;
+  static constexpr int maps_per_minute = 240;     // for each radio. A first map comes in many small packets
   bool emergency_open() const { return emergency_until_ > now(); }
 
   // MeshCore over LoRa. Packets pass through unchanged.
@@ -265,9 +284,9 @@ class TowerNode : public Node {
     uint8_t hops = 0;             // 0: not reachable through another tower
     uint32_t route_seen = 0;
     uint32_t seen = 0, minute = 0, checked = 0;
-    int texts = 0, pieces = 0, files = 0, receipts = 0, live = 0, emergencies = 0, boxes = 0, papers = 0;
+    int texts = 0, pieces = 0, files = 0, receipts = 0, live = 0, emergencies = 0, boxes = 0, papers = 0, maps = 0;
     Id tag{};                     // their hardware ID here, once they have been on this tower
-    void new_minute(uint32_t s) { if (s - minute >= 60) { minute = s; texts = pieces = files = receipts = live = boxes = papers = 0; } }
+    void new_minute(uint32_t s) { if (s - minute >= 60) { minute = s; texts = pieces = files = receipts = live = boxes = papers = maps = 0; } }
   };
   struct Waiting {
     MessageId id;
@@ -339,11 +358,20 @@ class TowerNode : public Node {
   void on_board(Links::iterator from, Reader& r);
   void load_board();
   void save_board();
+  void on_map(Links::iterator from, Reader& r);
+  void map_tick();
+  void load_map();
+  void save_map();
+  void switch_map(bool on);
+  void forget_saved_map();
+  uint16_t today() const { return uint16_t(now() / 86400); }
   void hold_mesh(const Bytes& packet);
   void send_held_mesh(Links::iterator to);
 
   struct Note { Arr<4> id{}; Id by{}; std::string name; Time at = 0, until = 0; std::string text; };
   std::vector<Note> board_;
+  SignalMap map_;
+  bool map_on_ = true;
   std::deque<Arr<8>> recent_boxes_;
   // MeshCore texts for people who are away. They stay locked: only a MeshCore radio can read them.
   struct MeshHeld { Id to; Bytes packet; uint32_t until; };
@@ -482,6 +510,10 @@ class RadioNode : public Node {
   bool read_board();
   bool post_note(const std::string& text, uint8_t days);
   bool remove_note(const Arr<4>& id);
+  // The signal map, for the app: a MapStep that is give or ask, and what follows it. False if there is no
+  // tower. The answers come to on_map in the same form. The radio itself keeps nothing of it.
+  bool send_map(const Bytes& step);
+  std::function<void(const Bytes&)> on_map;
   // The networks near its tower that haven't joined, for the owner.
   struct NearNetwork { PublicKey owner{}; std::string tower; Time seen = 0; TowerNode::Size size; };
   bool is_owner() const { return issuer_.has_value(); }  // it holds the key of its network

@@ -66,6 +66,10 @@ void Updater::greet(const Peer& p) {
     if (met_.size() >= 64) met_.erase(met_.begin());
     met_.push_back(p);
   }
+  offer_to(p);
+}
+
+void Updater::offer_to(const Peer& p) {
   if (!programs_) return;
   if (held_ && !held_->unsigned_copy()) send_(p, Step::offer, held_->encode());
   else if (mine_) send_(p, Step::offer, mine_->encode());
@@ -216,6 +220,12 @@ bool Updater::approve(const std::string& hash) {
 void Updater::tick(uint32_t seconds) {
   seconds_ = seconds;
   if (coming_ && seconds_ - asked_ >= 3) ask();
+  // Towers stay linked for weeks. If the offer were made only once, one lost packet would keep the other
+  // on its old program for as long.
+  if (seconds_ - offered_ >= offer_every && !paused_) {
+    offered_ = seconds_;
+    for (const Peer& p : met_) offer_to(p);
+  }
 }
 
 }  // namespace hopcell

@@ -46,6 +46,7 @@ class Updater {
   static constexpr size_t piece = 1024;
   static constexpr size_t max_served = 2;       // at the same time, so messages still get through
   static constexpr uint32_t quiet = 20;         // seconds before asking someone else
+  static constexpr uint32_t offer_every = 300;  // seconds before offering it again to whoever is still there
 
   void start(Storage& storage, Programs& programs, uint32_t version, SendTo send, std::function<void(const std::string&)> print);
   bool running() const { return programs_ != nullptr; }
@@ -72,6 +73,7 @@ class Updater {
 
  private:
   void ask();
+  void offer_to(const Peer& p);
   void fetch(const Release& r, const Peer& from);
   bool install(const Release& r);
   void take_offer(const PublicKey& owner, const Peer& from, const Bytes& body);
@@ -84,7 +86,7 @@ class Updater {
   std::optional<Release> mine_, coming_, held_;
   std::vector<Peer> met_;
   Peer source_;
-  uint32_t got_ = 0, asked_ = 0, heard_ = 0, bad_until_ = 0;
+  uint32_t got_ = 0, asked_ = 0, heard_ = 0, bad_until_ = 0, offered_ = 0;
   std::vector<std::pair<Peer, uint32_t>> served_;
   std::optional<Release> waiting_;                // offered, but updates aren't automatic
   Peer waiting_from_;

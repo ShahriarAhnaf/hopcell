@@ -52,6 +52,9 @@ bool TowerNode::load_notices() {
 bool TowerNode::save_notices() {
   Writer w;
   for (const Bytes& n : tower_->notices.current()) w.blob(n);
+  // Bans matter more than the signal map, which other towers have too.
+  if (storage_.put("notices", w.out)) return true;
+  forget_saved_map();
   return save("notices", w.out);
 }
 
@@ -129,6 +132,7 @@ bool TowerNode::start() {
   }
   start_clock_at(known);
   load_board();
+  load_map();
   speed_.send = [this](const Peer& to, const Bytes& b) {
     const auto l = links_.find(to);
     if (l != links_.end()) send_inside(l, inside(Inside::speed, b));
@@ -351,6 +355,7 @@ void TowerNode::tick(uint32_t seconds) {
     }
   }
   if (seconds_ % save_every == 0) save_held();
+  map_tick();
   deliver();
 }
 
@@ -888,6 +893,7 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
     case Inside::board:
       if (!tower) on_board(l, r);
       return;
+    case Inside::map: on_map(l, r); return;
     case Inside::pact: on_pact(from, r); return;
     case Inside::speed:
       speed_.receive(from, r.rest());
@@ -1045,6 +1051,115 @@ void TowerNode::on_board(Links::iterator from, Reader& r) {
   send_inside(from, inside(Inside::board, {5, uint8_t(a)}));
 }
 
+// --- The signal map ---
+//
+// Radios bring squares, and ask for the parts they don't have yet. Towers do the same with each other: what is
+// new goes on at once, and every map_every seconds one part is compared, in case something was lost on the way
+// or a tower was off. All 16 parts take about 11 minutes. Merging is the same in any order, so this ends when
+// everyone has the same. It only uses HaLow: over LoRa it would fill the channel.
+
+static std::string map_name(size_t part) { return "map" + std::to_string(part); }  // where a part is saved
+
+void TowerNode::load_map() {
+  if (const auto off = storage_.get("mapoff"); off && off->size() == 1 && (*off)[0]) { map_on_ = false; return; }
+  for (size_t i = 0; i < SignalMap::parts; i++)
+    if (const auto raw = storage_.get(map_name(i).c_str())) map_.load(*raw);
+  map_.unsaved = 0;
+}
+
+void TowerNode::save_map() {
+  // No complaint if there is no room. It is tried again, and other towers have it too.
+  for (size_t i = 0; i < SignalMap::parts; i++)
+    if (map_.unsaved >> i & 1 && storage_.put(map_name(i).c_str(), map_.save(i))) map_.unsaved &= uint16_t(~(1u << i));
+}
+
+// Makes room for something that matters more. The map itself stays, until the power goes.
+void TowerNode::forget_saved_map() {
+  for (size_t i = 0; i < SignalMap::parts; i++)
+    if (storage_.get(map_name(i).c_str())) storage_.put(map_name(i).c_str(), {});
+  map_.unsaved = 0xFFFF;
+}
+
+void TowerNode::switch_map(bool on) {
+  if (on == map_on_ || !save("mapoff", {uint8_t(!on)})) return;
+  map_on_ = on;
+  if (on) return;
+  map_.clear();
+  save_map();
+}
+
+void TowerNode::map_tick() {
+  if (!map_on_) return;
+  if (seconds_ % 3600 == 0) map_.drop_old(today());
+  if (seconds_ % save_map_every == 0) save_map();
+  // It can wait when the battery is low or somebody needs help.
+  if (seconds_ % map_every || battery_ <= 40 || emergency_open()) return;
+  const size_t part = seconds_ / map_every % SignalMap::parts;
+  Writer w;
+  w.u8(uint8_t(Inside::map));
+  w.u8(uint8_t(MapStep::ask));
+  w.u8(uint8_t(part));
+  w.u32(map_.check(part));
+  for (auto l = links_.begin(); l != links_.end(); ++l) if (is_tower(*l)) send_inside(l, w.out);
+}
+
+void TowerNode::on_map(Links::iterator from, Reader& r) {
+  const bool tower = is_tower(*from);
+  const auto step = MapStep(r.u8());
+  const auto answer = [&](MapStep s, uint8_t what, std::optional<uint16_t> count, MapAnswer a) {
+    Writer w;
+    w.u8(uint8_t(Inside::map));
+    w.u8(uint8_t(s));
+    w.u8(what);
+    if (count) w.u16(*count);
+    w.u8(uint8_t(a));
+    send_inside(from, w.out);
+  };
+  MapAnswer a = !map_on_ ? MapAnswer::off : emergency_open() || battery_ <= 40 ? MapAnswer::wait : MapAnswer::ok;
+  if (!tower) {
+    Person& p = people_.at(pass_of(*from).id());
+    p.new_minute(seconds_);
+    if (a == MapAnswer::ok && ++p.maps > maps_per_minute) a = MapAnswer::wait;
+  }
+
+  if (step == MapStep::ask) {
+    const uint8_t part = r.u8();
+    const uint32_t check = r.u32();
+    if (!r.done() || part >= SignalMap::parts) return;
+    if (a != MapAnswer::ok) return answer(MapStep::end, part, uint16_t(0), a);
+    if (check == map_.check(part)) return answer(MapStep::end, part, uint16_t(0xFFFF), a);
+    const auto all = map_.part(part);
+    for (size_t i = 0; i < all.size(); i += SignalMap::in_packet) {
+      Writer w;
+      w.u8(uint8_t(Inside::map));
+      w.u8(uint8_t(MapStep::here));
+      w.u8(part);
+      for (size_t j = i; j < std::min(all.size(), i + SignalMap::in_packet); j++) all[j].write(w);
+      send_inside(from, w.out);
+    }
+    return answer(MapStep::end, part, uint16_t(all.size()), a);
+  }
+
+  // Squares. Only a tower may send `here`: a radio never has anything that was asked for.
+  if (step != MapStep::give && !(tower && step == MapStep::here)) return;
+  const uint8_t number = r.u8();
+  std::vector<Square> squares;
+  while (r.ok() && !r.done() && squares.size() < SignalMap::in_packet) squares.push_back(Square::read(r));
+  if (!r.done() || squares.empty()) a = MapAnswer::bad;
+  if (a == MapAnswer::ok) {
+    // Only what changed something here goes on, so it can't go round in circles.
+    Writer w;
+    w.u8(uint8_t(Inside::map));
+    w.u8(uint8_t(MapStep::give));
+    w.u8(0);
+    const size_t before = w.out.size();
+    for (const Square& s : squares) if (map_.add(s, today())) s.write(w);
+    if (w.out.size() > before)
+      for (auto l = links_.begin(); l != links_.end(); ++l) if (l != from && is_tower(*l)) send_inside(l, w.out);
+  }
+  if (step == MapStep::give && number) answer(MapStep::taken, number, std::nullopt, a);
+}
+
 // --- Battery ---
 
 bool TowerNode::wants_radio() const { return battery_ > 10 && (!radio_resting_ || emergency_open()); }
@@ -1060,6 +1175,7 @@ void TowerNode::set_battery(int percent) {
     radio_resting_ = true;
     held_changed_ = true;
     save_held();
+    save_map();
     note("Battery at " + std::to_string(battery_) + "%. HaLow is off until 35%, unless there is an emergency.");
   }
   if (battery_ >= 35 && radio_resting_) { radio_resting_ = false; note("Battery is back. HaLow is on."); }
@@ -1154,6 +1270,11 @@ bool TowerNode::run(const std::string& word, const std::string& given) {
     char s[120];
     std::snprintf(s, sizeof(s), "This tower is at %.6f, %.6f. Everyone who hears it can read that.", lat_ / 1e6, lon_ / 1e6);
     print_(lat_ || lon_ ? s : "This tower doesn't say where it is.");
+  } else if (word == "map") {
+    if (rest == "on" || rest == "off") switch_map(rest == "on");
+    else if (rest == "clear") { map_.clear(); save_map(); }
+    print_(map_on_ ? "This tower keeps the signal map: " + std::to_string(map_.size()) + " squares. Use: map off, or map clear. Linked towers give back what they still have."
+                   : "This tower doesn't keep the signal map. Use: map on");
   } else if (word == "near") {
     for (const Near& n : near_) print_("near|" + to_hex(network_id(n.owner).data(), 16) + "|" + printable(n.name) + "|" + std::to_string(n.seen) + "|" + (pact_.knows(network_id(n.owner)) ? "1" : "0"));
     print_(std::to_string(near_.size()) + " other networks met");

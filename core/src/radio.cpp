@@ -251,6 +251,15 @@ bool RadioNode::remove_note(const Arr<4>& id) {
   return true;
 }
 
+bool RadioNode::send_map(const Bytes& step) {
+  if (!link_ || step.empty() || (step[0] != uint8_t(MapStep::give) && step[0] != uint8_t(MapStep::ask))) return false;
+  Writer w;
+  w.u8(uint8_t(Inside::map));
+  w.raw(step);
+  send_inside(w.out);
+  return true;
+}
+
 // --- Groups ---
 
 const Group* RadioNode::group(const Id& id) const {
@@ -588,6 +597,11 @@ void RadioNode::on_inside(const Bytes& plain) {
         const uint8_t a = r.u8();
         if (r.done() && a <= uint8_t(BoardAnswer::bad) && on_board) on_board(BoardAnswer(a));
       }
+      return;
+    }
+    case Inside::map: {
+      const Bytes step = r.rest();
+      if (!step.empty() && on_map) on_map(step);
       return;
     }
     case Inside::pact: on_pact(r); return;

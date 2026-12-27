@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -27,12 +28,16 @@ inline Bytes sound_of(size_t n, uint8_t seed) {
 struct Flash : Storage {
   std::map<std::string, Bytes> data;
   bool broken = false;
+  size_t room = SIZE_MAX;  // bytes for everything together
   std::optional<Bytes> get(const char* n) override {
     auto i = data.find(n);
     return i == data.end() ? std::nullopt : std::optional<Bytes>(i->second);
   }
   bool put(const char* n, const Bytes& v) override {
     if (broken) return false;
+    size_t used = v.size();
+    for (const auto& d : data) if (d.first != n) used += d.second.size();
+    if (used > room) return false;
     data[n] = v;
     return true;
   }

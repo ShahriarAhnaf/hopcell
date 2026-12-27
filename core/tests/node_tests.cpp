@@ -897,6 +897,93 @@ struct Line : Town {
   }
 };
 
+static Square a_square(int32_t y, int32_t x, uint8_t kinds, int8_t snr, uint8_t who, uint16_t day) {
+  Square s;
+  s.y = y; s.x = x; s.kinds = kinds; s.snr = snr; s.day = day;
+  s.who = {who, 0, 0}; s.who_size = 1;
+  return s;
+}
+
+static void signal_map_merges_the_same_everywhere() {
+  const uint16_t now = 20833;
+  std::vector<Square> some;
+  for (int i = 0; i < 400; i++)
+    some.push_back(a_square(-20 + i % 9, -7 + i % 11, uint8_t(1u << i % 6), int8_t(i * 37 % 100 - 50), uint8_t(i % 5), uint16_t(now - i * 7 % 200)));
+  // Another order, and some twice: the same map.
+  SignalMap a, b;
+  for (const Square& s : some) a.add(s, now);
+  for (size_t i = some.size(); i-- > 0;) { b.add(some[i], now); b.add(some[i * 7 % some.size()], now); }
+  CHECK(a.size() == 99 && b.size() == 99);
+  for (size_t p = 0; p < SignalMap::parts; p++) CHECK(a.check(p) == b.check(p));
+  // The best signal of a season stays, with whose it was. A new season starts again.
+  SignalMap m;
+  const uint16_t spring = uint16_t(now / 90 * 90);
+  m.add(a_square(1, 1, Square::two_way, 40, 7, spring), now);
+  m.add(a_square(1, 1, Square::dropped, Square::no_signal, 0, uint16_t(spring + 3)), now);
+  CHECK(m.all()[0].kinds == (Square::two_way | Square::dropped) && m.all()[0].snr == 40 && m.all()[0].who[0] == 7 && m.all()[0].day == spring + 3);
+  CHECK(m.add(a_square(1, 1, Square::dropped, Square::no_signal, 0, uint16_t(spring + 90)), uint16_t(spring + 90)) && m.all()[0].kinds == Square::dropped);
+  CHECK(!m.add(a_square(1, 1, Square::two_way, 40, 7, spring), now) && m.all()[0].kinds == Square::dropped);
+  // The numbers the app checks itself against, see app/test/app_test.dart.
+  SignalMap x;
+  x.add(a_square(56700, -81273, Square::two_way | Square::heard, -14, 0xAB, 20833), 20833);
+  const size_t part = SignalMap::part_of(56700, -81273);
+  CHECK(part == 11 && to_hex(x.save(part)) == "00dd7cfec287ab00000105f25161" && x.check(part) == 0x54E2D4BE);
+  // Full: the oldest goes, and it stays full of the same ones everywhere.
+  SignalMap full, other;
+  full.limit(50);
+  other.limit(50);
+  for (int i = 0; i < 80; i++) { full.add(a_square(i, 0, 1, 0, 1, uint16_t(now - i)), now); other.add(a_square(79 - i, 0, 1, 0, 1, uint16_t(now - 79 + i)), now); }
+  CHECK(full.size() == 50 && other.size() == 50);
+  for (size_t p = 0; p < SignalMap::parts; p++) CHECK(full.check(p) == other.check(p));
+  full.drop_old(uint16_t(now + 340));
+  CHECK(full.size() == 26);
+}
+
+static void signal_map_reaches_every_tower() {
+  Line t;
+  const auto now = uint16_t(t.w.time() / 86400);
+  const auto give = [&](const std::string& who, const std::vector<Square>& all) {
+    Writer w;
+    w.u8(uint8_t(MapStep::give)); w.u8(1);
+    for (const Square& s : all) s.write(w);
+    CHECK(t[who].send_map(w.out));
+    t.w.air.run(2);
+  };
+  // New squares go on at once, over every hop.
+  give("Ana", {a_square(1, 1, Square::found, 8, 3, now), a_square(1, 2, Square::heard, 4, 3, now)});
+  CHECK(t.tower_at("C").signal_map().size() == 2);
+  // One that is off misses some, and catches up.
+  t.away("C");
+  give("Ana", {a_square(2, 1, Square::two_way, 8, 3, now)});
+  t.back("C");
+  CHECK(t.tower_at("C").signal_map().size() == 2);
+  t.w.air.run(17 * TowerNode::map_every);
+  CHECK(t.tower_at("C").signal_map().size() == 3);
+  for (size_t p = 0; p < SignalMap::parts; p++) CHECK(t.tower_at("C").signal_map().check(p) == t.w.tower->signal_map().check(p));
+  // It is still there after a power cut.
+  std::vector<Square> more;
+  for (int i = 0; i < 40; i++) more.push_back(a_square(3, i, Square::heard, 8, 3, now));
+  give("Ana", more);
+  t.w.air.run(TowerNode::save_map_every);
+  t.w.boot_tower();
+  CHECK(t.w.tower->signal_map().size() == 43);
+  // A full memory gives up the saved map before it loses a ban.
+  const auto saved_squares = [&] {
+    size_t n = 0;
+    for (const auto& d : t.w.tower_flash.data) if (d.first.rfind("map", 0) == 0 && d.first != "mapoff") n += d.second.size() / Square::size;
+    return n;
+  };
+  CHECK(saved_squares() == 43);
+  t.w.tower->command("time " + std::to_string(t.w.time()));
+  t.w.tower_flash.room = 0;
+  for (const auto& d : t.w.tower_flash.data) t.w.tower_flash.room += d.second.size();
+  t.w.tower_flash.room += 20;  // enough for the clock and such, not for a ban
+  const auto ban = make_notice(t.w.owner, Action::ban, permanent_id(t["Bea"].key()), t.tag("Bea"), "test", 1, t.w.time());
+  t.w.tower->command("notice " + to_hex(ban->encode()));
+  CHECK(!t.w.tower_says.has("NOT SAVED"));
+  CHECK(saved_squares() == 0 && t.w.tower->signal_map().size() == 43);
+}
+
 static void linked_towers() {
   Line t;
   Ear bea, cat;
@@ -1096,7 +1183,7 @@ struct Slots : Programs {
   bool use_written() override { used = true; return true; }
 };
 
-static void updates_spread() {
+static void updates_spread_with(uint32_t loss) {
   Line t;
   std::map<std::string, Slots> slots;
   const Bytes old = sound_of(30000, 1), fresh = sound_of(40000, 9);
@@ -1160,7 +1247,7 @@ static void updates_spread() {
   t.w.air.run(5);
   CHECK(t["Ana"].should_restart());
   // Each one restarts into it, then passes it on. A quarter of the packets are lost.
-  uint32_t n = 5;
+  uint32_t n = loss;
   t.w.air.lose = [&n](const Air::Item&) { return ((n = n * 1103515245 + 12345) >> 16) % 4 == 0; };
   auto restart = [&](const std::string& who, Node& now) {
     Slots& s = slots[who];
@@ -1168,13 +1255,14 @@ static void updates_spread() {
     s.run = s.next;
     now.use_updates(s, 2);
   };
+  const uint32_t hour = 12 * Updater::offer_every;  // enough offers that one gets through
   t.boot("Ana");
   restart("Ana", t["Ana"]);
-  t.w.air.run(600);
+  t.w.air.run(hour);
   t.w.boot_tower();
   t.w.tower->command("time " + std::to_string(t.w.time()));
   restart("tower", *t.w.tower);
-  t.w.air.run(600);
+  t.w.air.run(hour);
   for (const char* x : {"B", "C"}) {
     auto& m = t.people[x];
     m.tower = std::make_unique<TowerNode>(m.flash, m.hw, canada::halow_radios[0], t.w.air.from(x), m.says.print());
@@ -1183,11 +1271,11 @@ static void updates_spread() {
     m.tower->command("time " + std::to_string(t.w.time()));
     m.tower->link_to("all");
     restart(x, *m.tower);
-    t.w.air.run(700);
+    t.w.air.run(hour);
   }
   CHECK(!slots["Cat"].used && t.says("Cat").has("Update 2 is available"));
   t["Cat"].command("update");
-  t.w.air.run(600);
+  t.w.air.run(hour);
   CHECK(slots["Cat"].used && slots["Cat"].next == fresh);
   // A bug report says what happened, but not who or what was said.
   t["Cat"].command("text Ana: a secret");
@@ -1195,6 +1283,10 @@ static void updates_spread() {
   t.says("Cat").all.clear();
   t["Cat"].command("report");
   CHECK(t.says("Cat").has("Getting update 2") && !t.says("Cat").has("Ana") && !t.says("Cat").has("secret") && !t.says("Cat").has("C."));
+}
+// Other packets are lost each time. With only one pattern, a lost offer went unnoticed for months.
+static void updates_spread() {
+  for (uint32_t loss : {5u, 7919u, 15838u, 23757u, 39595u, 63352u}) updates_spread_with(loss);
 }
 
 int main(int argc, char** argv) {
@@ -1207,6 +1299,8 @@ int main(int argc, char** argv) {
       {"a restart keeps the network", restart_keeps_the_network},
       {"a tower finds the time again", tower_finds_the_time_again},
       {"the clock can't go behind a ban", clock_cant_go_behind_a_ban},
+      {"the signal map merges the same everywhere", signal_map_merges_the_same_everywhere},
+      {"the signal map reaches every tower", signal_map_reaches_every_tower},
       {"damaged memory stops the tower", damaged_memory_stops_the_tower},
       {"a ban that can't be saved is reported", a_ban_that_cant_be_saved_is_reported},
       {"lost packets", lost_packets},

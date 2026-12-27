@@ -327,6 +327,21 @@ void Handset::start() {
     if (f.size() <= max_frame) frame(f);
   };
   node_.on_board = [this](BoardAnswer a) { frame({0xE6, 5, uint8_t(a)}); };
+  // The signal map goes through as it is. Only the squares have to be cut smaller for Bluetooth.
+  node_.on_map = [this](const Bytes& step) {
+    constexpr size_t most = (max_frame - 3) / Square::size * Square::size;
+    if (step[0] != uint8_t(MapStep::here)) {
+      Bytes f{0xE7};
+      f.insert(f.end(), step.begin(), step.end());
+      if (f.size() <= max_frame) frame(f);
+      return;
+    }
+    for (size_t i = 2; i < step.size(); i += most) {
+      Bytes f{0xE7, step[0], step[1]};
+      f.insert(f.end(), step.begin() + std::ptrdiff_t(i), step.begin() + std::ptrdiff_t(std::min(step.size(), i + most)));
+      frame(f);
+    }
+  };
   mesh.on_trace = [this](const Bytes& b, const Bytes& snrs, int snr) {
     Bytes f{0x89, 0, uint8_t(b.size() - 9), b[8]};
     f.insert(f.end(), b.begin(), b.begin() + 8);
@@ -1456,6 +1471,8 @@ void Handset::hopcell_command(const Bytes& f) {
       else if (n == 6 && f[1] == 3) good = node_.remove_note({f[2], f[3], f[4], f[5]});
       return done(0xE6, good);
     }
+    case 0xE7:  // the signal map: a MapStep for the tower, see node.h
+      return done(0xE7, n > 1 && node_.send_map(Bytes(f.begin() + 1, f.end())));
     case 0xCA:  // an update from the app: the same steps as between towers
       if (n >= 2 && f[1] >= uint8_t(Step::offer) && f[1] <= uint8_t(Step::data))
         node_.updater().receive(node_.owner().value_or(PublicKey{}), "app", Step(f[1]), Bytes(f.begin() + 2, f.end()));
