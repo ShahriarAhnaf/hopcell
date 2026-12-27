@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../places.dart';
 import 'frames.dart';
 import 'pipe.dart';
 import 'reactions.dart';
@@ -499,6 +500,16 @@ class MeshRadio extends ChangeNotifier {
       saved.changed(id);
       return notifyListeners();
     }
+    final before = _liveBefore(here, message);
+    if (before != null) {
+      // Where they are now takes the place of where they were, without another notification.
+      if (before.stamp >= t.stamp) return;
+      here.messages
+        ..remove(before)
+        ..add(message);
+      saved.changed(id);
+      return notifyListeners();
+    }
     here.messages.add(message);
     if (!command && _open != id) {
       here.unread++;
@@ -506,6 +517,16 @@ class MeshRadio extends ChangeNotifier {
     }
     saved.changed(id);
     notifyListeners();
+  }
+
+  /// The last place the same person shared here, if that is still going on.
+  static Message? _liveBefore(Conversation here, Message m) {
+    if (m.command || !isLive(m.text)) return null;
+    for (final x in here.messages.reversed.take(200)) {
+      final l = x.mine == m.mine && x.who == m.who && !x.command ? readLive(x.text) : null;
+      if (l != null) return x.at.add(l.$3 + const Duration(minutes: 5)).isAfter(m.at) ? x : null;
+    }
+    return null;
   }
 
   /// Puts a reaction on the message it is about. False: it isn't one, or that message isn't here.
@@ -606,7 +627,10 @@ class MeshRadio extends ChangeNotifier {
 
   Message _mine(String id, String text, {bool command = false}) {
     final m = Message(mine: true, who: myName, text: text, at: DateTime.now(), stamp: _stamp(), command: command, state: Sent.waiting);
-    saved.of(id).messages.add(m);
+    final here = saved.of(id);
+    here.messages
+      ..remove(_liveBefore(here, m))
+      ..add(m);
     saved.changed(id);
     notifyListeners();
     return m;

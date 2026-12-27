@@ -15,6 +15,7 @@ import 'home.dart';
 import 'link.dart';
 import 'look.dart';
 import 'map.dart';
+import 'map_tools.dart';
 import 'notices.dart';
 import 'person_tools.dart' show isConfirmed;
 import 'radio/frames.dart';
@@ -264,7 +265,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     }
     if (i.message!.state == Sent.failed) _radio.delete(_id(_person, _group), i.message!);
     try {
-      _person != null ? await _radio.write(_person!, i.text) : await _radio.writeTo(_group!, i.text);
+      _person != null ? await _radio.write(_person!, i.message!.text) : await _radio.writeTo(_group!, i.message!.text);
     } catch (_) {
       say('That was not sent. Check the connection to your radio.');
     }
@@ -464,6 +465,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               ),
             if (known.length == 1 && _radio.contact(known.first.id) != null) item(Icons.person_outline, 'Contact options', () => contactSheet(context, known.first)),
             if (known.length == 1 && known.first.hasPlace && _radio.contact(known.first.id) != null) item(Icons.map_outlined, 'Show on the map', () => showOnMap(known.first)),
+            if (i.message != null) ...placeItems(context, sheet, i.message!.text),
             if (i.file != null) item(Icons.download_outlined, 'Save or share', () => fileSheet(context, i.file!, say)),
             if (i.isText) item(Icons.copy, 'Copy', () => unawaited(Clipboard.setData(ClipboardData(text: i.text)))),
             if (i.isText && i.mine) item(Icons.refresh, 'Send again', () => unawaited(_again(i))),

@@ -5,17 +5,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import 'air.dart';
 import 'cards.dart';
 import 'contacts.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'map_things.dart';
+import 'map_tools.dart';
+import 'person_tools.dart' show howFar;
+import 'places.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart';
 import 'settings.dart';
 
 final _wanted = ValueNotifier<String?>(null);
+final _things = MapThings.instance;
+final _trails = Trails.instance;
 
 /// Goes to the map, with this contact picked.
 void showOnMap(Contact c) {
@@ -37,6 +44,12 @@ class _MapTabState extends State<MapTab> {
   String? _picked;
   bool _placed = false;
 
+  // Tracing a path: the repeaters picked so far, and how well each was heard.
+  List<Contact>? _way;
+  List<TraceStep>? _steps;
+  bool _tracing = false;
+  List<LatLng>? _drawing; // drawing a line
+
   final MeshRadio _radio = HopCellLink.instance.radio;
 
   LatLng? get _me => _radio.hasPlace ? LatLng(_radio.self!.lat, _radio.self!.lon) : null;
@@ -57,7 +70,9 @@ class _MapTabState extends State<MapTab> {
   void initState() {
     super.initState();
     _wanted.addListener(_go);
+    wantedPlace.addListener(_goThere);
     _go();
+    _goThere();
   }
 
   void _go() {
@@ -71,15 +86,32 @@ class _MapTabState extends State<MapTab> {
     });
   }
 
+  void _goThere() {
+    if (wantedPlace.value == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final p = wantedPlace.value;
+      if (p == null || !mounted) return;
+      wantedPlace.value = null;
+      _placed = true;
+      setState(() => _picked = null);
+      _map.move(p, 14);
+    });
+  }
+
   @override
   void dispose() {
     _wanted.removeListener(_go);
+    wantedPlace.removeListener(_goThere);
     _find.dispose();
     _map.dispose();
     super.dispose();
   }
 
   void _show(Contact c) {
+    if (_way != null) {
+      if (c.kind == Kind.repeater && _way!.length < 20 && !_tracing) setState(() => (_way, _steps) = ([..._way!, c], null));
+      return;
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _picked = c.id;
@@ -90,13 +122,14 @@ class _MapTabState extends State<MapTab> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: everything(),
+    listenable: Listenable.merge([everything(), _things, _trails, CanadaMap.instance, LiveShare.instance]),
     builder: (context, _) {
       final l = Look.of(context);
       final me = _me, middle = _middle, known = _known;
       final want = _find.text.trim().toLowerCase();
       final matches = want.isEmpty ? <Contact>[] : _radio.contacts.where((c) => c.name.toLowerCase().contains(want)).take(6).toList();
       final picked = _picked == null ? null : _radio.contact(_picked!);
+      final trail = _trails.now ?? _trails.shown, way = _way;
       final start = middle ?? const LatLng(56, -96);
       if (middle != null && !_placed) {
         _placed = true;
@@ -120,13 +153,31 @@ class _MapTabState extends State<MapTab> {
                 FocusManager.instance.primaryFocus?.unfocus();
                 setState(() => _picked = null);
               },
-              onLongPress: (_, p) => unawaited(_putMe(p)),
+              onLongPress: (_, p) => holdSheet(context, p, putRadio: _canPutMe ? () => unawaited(_putMe(p)) : null),
             ),
             children: [
-              widget.ground ?? TileLayer(urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'io.github.bclml.hopcell', maxNativeZoom: 19, tileBuilder: l == Look.night ? darkModeTileBuilder : null),
+              if (widget.ground != null)
+                widget.ground!
+              else if (_things.canada) ...[
+                for (final words in [false, true]) TileLayer(key: ValueKey('canada $words'), tileProvider: CanadaTiles(words: words), maxNativeZoom: CanadaMap.closest, tileBuilder: l == Look.night ? darkModeTileBuilder : null),
+              ] else
+                TileLayer(key: const ValueKey('world'), urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', userAgentPackageName: 'io.github.bclml.hopcell', maxNativeZoom: 19, tileBuilder: l == Look.night ? darkModeTileBuilder : null),
+              if (_things.shows('areas'))
+                CircleLayer(circles: [for (final a in _things.areas) CircleMarker(point: a.at, radius: a.metres.toDouble(), useRadiusInMeter: true, color: l.pine.withValues(alpha: .12), borderColor: l.pine, borderStrokeWidth: 1.5)]),
+              PolylineLayer(polylines: [
+                if (_things.shows('lines')) for (final x in _things.lines) if (x.points.length > 1) Polyline(points: x.points, strokeWidth: 4, color: l.pine),
+                if (trail != null && trail.points.length > 1) Polyline(points: [for (final p in trail.points) p.at], strokeWidth: 4, color: l.blaze),
+                if (_drawing != null && _drawing!.length > 1) Polyline(points: [..._drawing!], strokeWidth: 4, color: l.blaze),
+                if (way != null) if ([?me, for (final c in way) if (c.hasPlace) _at(c)] case final p when p.length > 1) Polyline(points: p, strokeWidth: 4, color: l.blaze),
+              ]),
               MarkerLayer(
                 markers: [
-                  for (final c in known)
+                  if (_things.shows('pins'))
+                    for (final p in _things.pins)
+                      Marker(point: p.at, width: 120, height: 74, child: GestureDetector(onTap: () => pinSheet(context, p), child: _named(l, Icon(Icons.push_pin, size: 36, color: l.blaze), p.name))),
+                  for (final p in _things.live())
+                    Marker(point: p.at, width: 120, height: 74, child: GestureDetector(onTap: () => _live(p), child: _named(l, PersonIcon(p.name, size: 40, color: l.card, ring: l.blaze), '${p.name}, now'))),
+                  for (final c in known.where((c) => !_things.live().any((p) => p.name == c.name)))
                     Marker(
                       point: _at(c),
                       width: 120,
@@ -134,18 +185,7 @@ class _MapTabState extends State<MapTab> {
                       alignment: Alignment.center,
                       child: GestureDetector(
                         onTap: () => _show(c),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (c.kind == Kind.person) PersonIcon(c.name, size: 40, color: l.card, ring: l.pine) else HexIcon(kindIcon(c.kind), size: 44),
-                            const SizedBox(height: 2),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                              decoration: BoxDecoration(color: l.card, borderRadius: BorderRadius.circular(7)),
-                              child: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: TextStyle(fontSize: 13, height: 1.2, fontWeight: FontWeight.w600, color: l.ink)),
-                            ),
-                          ],
-                        ),
+                        child: _named(l, c.kind == Kind.person ? PersonIcon(c.name, size: 40, color: l.card, ring: l.pine) : HexIcon(kindIcon(c.kind), size: 44), c.name),
                       ),
                     ),
                   if (me != null)
@@ -160,10 +200,11 @@ class _MapTabState extends State<MapTab> {
               // The map's makers ask for this line.
               MediaQuery.withNoTextScaling(
                 // ignore: deprecated_member_use
-                child: SimpleAttributionWidget(source: const Text('OpenStreetMap contributors'), backgroundColor: l.card.withValues(alpha: .8)),
+                child: SimpleAttributionWidget(source: Text(_things.canada ? CanadaMap.thanks : 'OpenStreetMap contributors', style: _things.canada ? const TextStyle(fontSize: 11) : null), backgroundColor: l.card.withValues(alpha: .8)),
               ),
             ],
           ),
+          if (_drawing != null) Positioned.fill(child: DrawingPad(_map, _drawing!, () => setState(() {}))),
           SafeArea(
             bottom: false,
             child: Padding(
@@ -189,6 +230,13 @@ class _MapTabState extends State<MapTab> {
                   else ...[
                     const SizedBox(height: 10),
                     if (middle != null) _tool(l, Icons.my_location, me != null ? 'Go to me' : 'Go to the middle', () => _map.move(middle, 13)),
+                    _tool(l, Icons.layers_outlined, 'Layers', () => layersSheet(
+                      context,
+                      onTrace: () => setState(() => (_way, _steps, _drawing, _picked) = ([], null, null, null)),
+                      onDraw: () => setState(() => (_drawing, _way, _picked) = ([], null, null)),
+                      onSave: () => unawaited(saveArea(context, _map.camera.visibleBounds)),
+                    )),
+                    if (LiveShare.instance.isOn) _tool(l, Icons.location_off_outlined, 'Stop sharing where I am', () => unawaited(LiveShare.instance.stop())),
                   ],
                 ],
               ),
@@ -199,7 +247,7 @@ class _MapTabState extends State<MapTab> {
               left: 0,
               right: 0,
               bottom: 28,
-              child: picked != null
+              child: _doing(l) ?? (picked != null
                   ? Panel(children: [
                       PanelRow(
                         leading: contactIcon(picked),
@@ -232,16 +280,100 @@ class _MapTabState extends State<MapTab> {
                     ])
                   : known.isEmpty
                   ? const Panel(children: [PanelRow(leading: Icon(Icons.place_outlined), title: 'No places yet', about: 'People and towers appear when they share where they are.')])
-                  : const SizedBox.shrink(),
+                  : const SizedBox.shrink()),
             ),
         ],
       );
     },
   );
 
+  Widget _named(Look l, Widget icon, String name) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      icon,
+      const SizedBox(height: 2),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(color: l.card, borderRadius: BorderRadius.circular(7)),
+        child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: TextStyle(fontSize: 13, height: 1.2, fontWeight: FontWeight.w600, color: l.ink)),
+      ),
+    ],
+  );
+
+  void _live(LivePerson p) => say(context, '${p.name} shared this ${shortTime(context, p.seen)}, within ${p.metres} m.');
+
+  /// What is going on: a path, a line, a trail, or a map being saved.
+  Widget? _doing(Look l) {
+    final way = _way, line = _drawing, map = CanadaMap.instance;
+    Widget bar(String title, String about, List<Widget> buttons) => Panel(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: smallTitle(context)),
+            if (about.isNotEmpty) Text(about, style: softText(context)),
+            const SizedBox(height: 8),
+            Wrap(spacing: 10, runSpacing: 8, children: buttons),
+          ],
+        ),
+      ),
+    ]);
+    if (way != null) {
+      final steps = _steps;
+      return bar(
+        'Trace a path',
+        way.isEmpty
+            ? 'Tap the repeaters in order, starting with the nearest.'
+            : steps != null
+            ? [for (var i = 0; i < way.length; i++) '${way[i].name} ${steps[i].snr} dB', 'back at you ${steps.last.snr} dB'].join(', ')
+            : way.map((c) => c.name).join(', '),
+        [
+          FilledButton(onPressed: way.isEmpty || _tracing || !_radio.isOn ? null : () => unawaited(_trace()), child: Text(_tracing ? 'Waiting...' : 'Trace')),
+          OutlinedButton(onPressed: way.isEmpty || _tracing ? null : () => setState(() => (_way, _steps) = (way.sublist(0, way.length - 1), null)), child: const Text('Undo')),
+          TextButton(onPressed: () => setState(() => _way = null), child: const Text('Done')),
+        ],
+      );
+    }
+    if (line != null) {
+      final enough = line.length > 1;
+      return bar('Draw a line', enough ? howFar(lengthOf(line)) : 'Move your finger over the map.', [
+        FilledButton(onPressed: !enough ? null : () => unawaited(sendFromMap(context, (most) => lineText(line, most))), child: const Text('Send')),
+        OutlinedButton(
+          onPressed: !enough
+              ? null
+              : () {
+                  _things
+                    ..addLine(DrawnLine('Line', simpler(line, 2)))
+                    ..show('lines', yes: true);
+                  setState(() => _drawing = null);
+                },
+          child: const Text('Keep'),
+        ),
+        TextButton(onPressed: () => setState(() => _drawing = null), child: const Text('Done')),
+      ]);
+    }
+    if (_trails.now case final t?) return bar('Recording your trail', howFar(t.metres), [FilledButton(onPressed: _trails.stop, child: const Text('Stop'))]);
+    if (map.busy) return bar('Saving the map', '${map.done} of ${map.wanted} squares', [OutlinedButton(onPressed: map.stop, child: const Text('Stop'))]);
+    if (_trails.shown case final t?) return bar('Your trail', '${howFar(t.metres)}, ${t.took.inMinutes} min', [OutlinedButton(onPressed: () => _trails.show(null), child: const Text('Hide'))]);
+    return null;
+  }
+
+  Future<void> _trace() async {
+    final way = _way!;
+    setState(() => (_tracing, _steps) = (true, null));
+    List<TraceStep>? s;
+    final ok = await attempt(context, () async => s = await Air.instance.trace([for (final c in way) c.id.substring(0, 2)]));
+    if (!mounted) return;
+    setState(() => (_tracing, _steps) = (false, s));
+    if (ok && s == null) say(context, 'It did not come back. One of them may be out of range.');
+  }
+
+  bool get _canPutMe => _radio.isOn && _radio.self != null && HopCellLink.instance.status?.isTower != true;
+
   Future<void> _putMe(LatLng p) async {
     final me = _radio.self;
-    if (!_radio.isOn || me == null || HopCellLink.instance.status?.isTower == true) return;
+    if (!_canPutMe || me == null) return;
     if (await sure(context, 'Put your radio here?', '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}', 'Put it here') && mounted) {
       await attempt(context, () => _radio.setPlace(p.latitude, p.longitude, share: me.sharePlace != 0), done: 'Saved in the radio.');
     }

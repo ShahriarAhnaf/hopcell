@@ -3,11 +3,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hopcell/air.dart';
 import 'package:hopcell/cards.dart';
@@ -24,11 +26,14 @@ import 'package:hopcell/link.dart';
 import 'package:hopcell/look.dart';
 import 'package:hopcell/main.dart';
 import 'package:hopcell/map.dart';
+import 'package:hopcell/map_things.dart';
+import 'package:hopcell/map_tools.dart';
 import 'package:hopcell/message_tools.dart';
 import 'package:hopcell/notices.dart';
 import 'package:hopcell/old.dart';
 import 'package:hopcell/person_tools.dart';
 import 'package:hopcell/place.dart';
+import 'package:hopcell/places.dart';
 import 'package:hopcell/radio/frames.dart';
 import 'package:hopcell/radio/pipe.dart';
 import 'package:hopcell/radio/radio.dart';
@@ -43,6 +48,7 @@ import 'package:hopcell/voice.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
+import 'package:latlong2/latlong.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 final now = DateTime.now();
@@ -1658,6 +1664,7 @@ void main() {
       await later.look(due);
       expect(radio.texts, ['Time to go']);
       expect(later.all.length, 3);
+      await t.pump(const Duration(seconds: 1));
     });
     testWidgets('writing one for later', (t) => open(t, LaterScreen(group: radio.groups[3]), 'tool-later', then: () async {
       await tap(t, find.text('Send it then'));
@@ -1687,6 +1694,262 @@ void main() {
       Message m(String s, {bool mine = false, bool command = false}) => Message(mine: mine, who: 'Robin', text: s, at: at, stamp: 1, command: command);
       expect(asText('Robin', [m('Hi\nthere'), m('Hello', mine: true), m('ver', command: true)]), 'Robin\n\n2026-03-04 09:05  Robin: Hi\n    there\n2026-03-04 09:05  You: Hello\n');
     });
+  });
+  group('the map\'s tools', () {
+    const place = MethodChannel('hopcell/place'), notices = MethodChannel('hopcell/notices');
+    final things = MapThings.instance, shows = <Map<Object?, Object?>>[];
+    const camp = LatLng(51.02, -104.03);
+    setUp(() {
+      Air.instance.rested();
+      shows.clear();
+      final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(place, (c) async => c.method == 'allow' || c.method == 'watch' ? true : null);
+      m.setMockMethodCallHandler(notices, (c) async {
+        if (c.method == 'show') shows.add(c.arguments as Map);
+        return true;
+      });
+    });
+    tearDown(() {
+      for (final k in ['pins', 'lines', 'areas', 'hidden', 'canadaMap']) {
+        mesh.saved.app.remove(k);
+      }
+      PhoneGps.instance.end();
+      Trails.instance
+        ..stop()
+        ..show(null);
+      forget();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(place, null);
+    });
+    Future<void> tap(WidgetTester t, Finder f) async {
+      await t.tap(f);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    Future<void> gps(WidgetTester t, double lat, [double metres = 8]) async {
+      await t.binding.defaultBinaryMessenger.handlePlatformMessage(place.name, place.codec.encodeMethodCall(MethodCall('here', {'lat': lat, 'lon': -104.03, 'metres': metres, 'minutes': 0.0})), (_) {});
+      await t.pump();
+    }
+
+    test('places in texts', () {
+      expect(pinText('Camp', camp), 'Pin: Camp. 51.02000, -104.03000');
+      expect(readPin(pinText('Mt. Lake. 2', camp)), ('Mt. Lake. 2', camp));
+      expect(placeIn('SOS. EMERGENCY. I need help. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: under 1 min ago.'), camp);
+      for (final s in ['We are 4.5, maybe 6.25 km out', 'Pin: Camp. 95.00000, -104.03000', 'No place, 12', '']) {
+        expect(placeIn(s), isNull);
+        expect(readPin(s), isNull);
+      }
+      expect(liveText(camp, 7.2, const Duration(minutes: 44, seconds: 5)), 'Live: 51.02000, -104.03000, within 8 m. For 45 more min.');
+      expect(readLive(liveText(camp, 7.2, const Duration(minutes: 45))), (camp, 8, const Duration(minutes: 45)));
+      expect(readLive('Live: music tonight'), isNull);
+    });
+    test('a line fits in one message, and comes out close to how it was drawn', () {
+      const known = [LatLng(38.5, -120.2), LatLng(40.7, -120.95), LatLng(43.252, -126.453)];
+      expect(lineText(known), 'Line: _p~iF~ps|U_ulLnnqC_mqNvxq`@'); // the example of those who made it
+      expect(readLine('Line: _p~iF~ps|U_ulLnnqC_mqNvxq`@'), known);
+      final long = [for (var i = 0; i < 900; i++) LatLng(51 + sin(i / 40) / 100, -104 + i / 20000)];
+      for (final most in [133, 110]) {
+        final s = lineText(long, most), back = readLine(s)!;
+        expect(utf8.encode(s).length, lessThanOrEqualTo(most));
+        expect(back.length, greaterThan(8));
+        expect(const Distance().as(LengthUnit.Meter, back.last, long.last), lessThan(3));
+      }
+      for (final s in ['Line: up at the gate', 'Line: ', 'Line: _p~iF~ps|U_ul', 'Lines: _p~iF~ps|U']) {
+        expect(readLine(s), isNull);
+      }
+    });
+    testWidgets('a place shared live is one message that moves, with one notification', (t) async {
+      await connect(t);
+      Future<void> hear(int stamp, String s) async {
+        final sent = now.millisecondsSinceEpoch ~/ 1000 - 600 + stamp;
+        radio.held.add([17, 0, 0, 0, 9, 0xFF, 0, ...le32(sent), ...utf8.encode('Robin: $s')]);
+        radio.say([0x83]);
+        await t.pump(const Duration(seconds: 1));
+      }
+
+      final id = radio.groups[3].id, heard = <String>[], was = mesh.onMessage;
+      mesh.onMessage = (_, _, s) => heard.add(s);
+      addTearDown(() => mesh.onMessage = was);
+      await hear(1, liveText(camp, 8, const Duration(minutes: 60)));
+      await hear(2, 'On our way');
+      await hear(300, liveText(const LatLng(51.03, -104.03), 9, const Duration(minutes: 55)));
+      await hear(200, liveText(const LatLng(51.025, -104.03), 9, const Duration(minutes: 56))); // came late, along another way
+      expect([for (final m in mesh.saved.of(id).messages) shown(m.text)], ['On our way', 'Live location: 51.03000, -104.03000, within 9 m. Shared for 55 more min']);
+      expect(heard.length, 2);
+      expect(things.live().single.at, const LatLng(51.03, -104.03));
+      expect(things.live(now.add(const Duration(hours: 1))), isEmpty);
+      await hear(400, liveEnd);
+      expect(things.live(), isEmpty);
+      expect(mesh.saved.of(id).messages.length, 2);
+      await leave(t);
+    });
+    testWidgets('sharing where I am: not too often over LoRa, and it ends by itself', (t) async {
+      PhoneGps.instance.start();
+      await connect(t);
+      radio.status(tower: false);
+      radio.texts.clear();
+      final live = LiveShare.instance, start = DateTime.now();
+      expect(await live.start(radio.groups[1].id, const Duration(minutes: 15)), isNull);
+      await t.pump(const Duration(seconds: 1));
+      expect(radio.texts, isEmpty); // no place yet
+      await gps(t, 51.02);
+      await live.look(start.add(const Duration(seconds: 10)));
+      expect(radio.texts.single, startsWith('Live: 51.02000, -104.03000, within 8 m. For '));
+      await gps(t, 51.03);
+      await live.look(start.add(const Duration(minutes: 4)));
+      expect(radio.texts.length, 1);
+      await live.look(start.add(const Duration(minutes: 6)));
+      expect(radio.texts.length, 2);
+      await live.look(start.add(const Duration(minutes: 12))); // did not move
+      expect(radio.texts.length, 2);
+      expect(mesh.saved.of(radio.groups[1].id).messages.length, 1);
+      await live.look(start.add(const Duration(minutes: 16)));
+      expect(radio.texts.last, liveEnd);
+      expect(live.isOn, isFalse);
+      await leave(t);
+    });
+    testWidgets('an area tells when someone comes in or leaves, and only then', (t) async {
+      await connect(t);
+      final told = <String>[], was = things.onArea;
+      things.onArea = (a, b) => told.add('$a: $b');
+      addTearDown(() => things.onArea = was);
+      things
+        ..start()
+        ..addArea(Area('Camp', camp, 500, who: hex(key(1))));
+      Message at(double lat, int minute) => Message(mine: false, who: 'Robin', text: liveText(LatLng(lat, -104.03), 5, const Duration(minutes: 60)), at: DateTime.now().subtract(Duration(minutes: 30 - minute)), stamp: minute);
+      void move(double lat, int minute) {
+        mesh.saved.of(hex(key(1))).messages.add(at(lat, minute));
+        things.lookAtAreas();
+      }
+
+      expect(told, isEmpty); // Robin is 2 km away: that is only the start
+      move(51.021, 1);
+      move(51.022, 2);
+      move(51.0248, 3); // on the edge
+      expect(told, ['Camp: Robin is here now']);
+      move(51.04, 4);
+      expect(told, ['Camp: Robin is here now', 'Camp: Robin left']);
+      await leave(t);
+    });
+    testWidgets('a trail keeps where I went, and becomes a GPX file', (t) async {
+      final trails = Trails.instance;
+      PhoneGps.instance.start();
+      expect(await trails.start(), isTrue);
+      await gps(t, 51.02);
+      await gps(t, 51.02003); // 3 metres
+      await gps(t, 51.03, 400); // too rough
+      await gps(t, 51.0210);
+      final now = trails.now!;
+      expect([for (final p in now.points) p.at.latitude], [51.02, 51.021]);
+      expect(now.metres, closeTo(111, 1));
+      trails.stop();
+      expect(trails.shown, now);
+      final back = Trail.read(now.start, now.points.map(now.line).join());
+      expect(back.gpx, now.gpx);
+      expect(RegExp('<trkpt lat="51.021" lon="-104.03"><time>.+Z</time></trkpt>').hasMatch(now.gpx), isTrue);
+      expect(Trail.read(now.start, '51.0,-104.0,5\n51.1,-10').points.length, 1); // the phone died while writing
+      await t.pump(const Duration(seconds: 1));
+    });
+    test('the map of Canada: saved squares need no internet', () async {
+      final map = CanadaMap.instance, b = LatLngBounds(const LatLng(51.0, -104.05), const LatLng(51.03, -104.0)), asked = <Uri>[], was = map.client;
+      addTearDown(() => map.client = was);
+      final all = CanadaMap.squares(b);
+      expect(all.where((c) => c.z == 5).length, 1);
+      expect(CanadaMap.count(b), closeTo(all.length, all.length * .8));
+      expect(CanadaMap.count(LatLngBounds(const LatLng(45, -110), const LatLng(55, -100))), greaterThan(CanadaMap.most));
+      map.client = MockClient((r) async {
+        asked.add(r.url);
+        return http.Response.bytes([1, 2, 3], r.url.path.contains('/9/') ? 404 : 200, headers: {'content-type': 'image/png'});
+      });
+      await map.save(b);
+      expect(asked.length, greaterThanOrEqualTo(all.length * 2 - map.failed));
+      expect(asked.every((u) => u.host == 'maps-cartes.services.geo.ca' && u.scheme == 'https'), isTrue);
+      expect(map.failed, all.where((c) => c.z == 9).length);
+      expect(map.busy, isFalse);
+      map.client = MockClient((_) async => throw const SocketException('no internet'));
+      final one = all.last;
+      expect(await map.load(one, words: true), [1, 2, 3]);
+      await expectLater(map.load(const TileCoordinates(0, 0, 9), words: false), throwsA(anything));
+      expect(await map.size(), (all.length - map.failed) * 6);
+      await map.remove();
+      expect(await map.size(), 0);
+    });
+    const ground = Scaffold(body: MapTab(ground: SizedBox.expand()));
+    testWidgets('pins, a line, an area and a live person on the map', (t) => open(t, ground, 'map-things', ready: () {
+      mesh.saved.of(hex(key(1))).messages.add(Message(mine: false, who: 'Robin', text: liveText(const LatLng(51.03, -104.05), 5, const Duration(minutes: 60)), at: now, stamp: 1));
+      things
+        ..addPin(const Pin('Camp', camp))
+        ..addLine(const DrawnLine('Line', [LatLng(50.99, -104.06), LatLng(51.0, -104.03), LatLng(50.985, -104.0)]))
+        ..addArea(Area('Lake', const LatLng(51.05, -103.97), 1500));
+    }, then: () async {
+      expect(find.text('Camp'), findsOneWidget);
+      expect(find.text('Robin, now'), findsOneWidget);
+      expect(find.text('Robin'), findsNothing);
+      await tap(t, find.byTooltip('Layers'));
+      expect(find.text('Trace a path'), findsOneWidget);
+      await tap(t, find.text('Pins'));
+      expect(things.shows('pins'), isFalse);
+      await tap(t, find.text('Pins'));
+      t.state<NavigatorState>(find.byType(Navigator)).pop();
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+    }));
+    testWidgets('the layers', (t) => open(t, ground, 'map-layers', then: () async => tap(t, find.byTooltip('Layers'))));
+    testWidgets('tracing a path on the map', (t) => open(t, ground, 'map-trace', then: () async {
+      await tap(t, find.byTooltip('Layers'));
+      await tap(t, find.text('Trace a path'));
+      await tap(t, find.text('Hilltop'));
+      await tap(t, find.text('Robin')); // only repeaters count
+      await tap(t, find.text('Ridge'));
+      expect(find.text('Hilltop, Ridge'), findsOneWidget);
+      await tap(t, find.text('Trace'));
+      expect(radio.sent.lastWhere((f) => f[0] == 36).sublist(10), [5, 4, 5]);
+      expect(find.textContaining('back at you'), findsOneWidget);
+    }));
+    testWidgets('drawing a line and sending it', (t) => open(t, ground, 'map-draw', then: () async {
+      radio.texts.clear();
+      await tap(t, find.byTooltip('Layers'));
+      await tap(t, find.text('Draw a line'));
+      final g = await t.startGesture(const Offset(120, 330));
+      for (var i = 0; i < 20; i++) {
+        await g.moveBy(Offset(8, i < 10 ? 6 : -6));
+      }
+      await g.up();
+      await t.pump();
+      await tap(t, find.text('Send'));
+      await tap(t, find.text('Family'));
+      expect(readLine(radio.texts.single)!.length, inInclusiveRange(3, 12));
+      await tap(t, find.text('Keep'));
+      expect(things.lines.length, 1);
+    }));
+    testWidgets('press and hold puts a pin', (t) => open(t, ground, 'map-hold', then: () async {
+      await t.longPressAt(const Offset(200, 420));
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('My radio is here'), findsOneWidget);
+      await tap(t, find.text('Put a pin here'));
+      await t.enterText(find.byType(TextField).last, 'Truck');
+      await tap(t, find.text('Save'));
+      expect(things.pins.single.name, 'Truck');
+    }));
+    testWidgets('everything kept', (t) => open(t, const KeptScreen(), 'map-kept', ready: () => things
+      ..addPin(const Pin('Camp', camp))
+      ..addLine(const DrawnLine('Line', [camp, LatLng(51.03, -104.03)]))
+      ..addArea(Area('Lake', camp, 2000)), then: () async {
+      expect(find.text('Within 2.0 km. Everyone'), findsOneWidget);
+      await tap(t, find.byTooltip('Delete').first);
+      expect(things.pins, isEmpty);
+    }));
+    testWidgets('a new area', (t) => open(t, const NewAreaScreen(camp), 'map-area'));
+    testWidgets('a pin in a message can be kept', (t) => open(t, ConversationScreen(group: radio.groups[3]), 'map-message', ready: () {
+      mesh.saved.of(radio.groups[3].id).messages.add(direct(pinText('Gate', camp), 5, who: 'Robin'));
+    }, then: () async {
+      await tap(t, find.textContaining('Pin: Gate'));
+      expect(find.text('Compass to there'), findsOneWidget);
+      await tap(t, find.text('Keep the pin'));
+      expect(things.pins.single.name, 'Gate');
+      expect(tabNow.value, 2);
+    }));
   });
   testWidgets('the tabs stay below every screen', (t) async {
     talked();
@@ -1914,7 +2177,7 @@ void main() {
       expect(asked, isEmpty); // off until someone turns it on
       expect(await gps.turn(on: true), isTrue);
       await t.pump(const Duration(seconds: 1));
-      expect(asked, ['allow null', 'watch 50']);
+      expect(asked, ['allow null', 'watch [50, 300]']);
       await here(t, 51.02, 11.2, 0.5);
       expect(to(0xCF).single, [0xCF, ...le32(51020000), ...le32(-104030000), 12, 0, 30, 0]);
       expect(to(14).single.sublist(0, 9), [14, ...le32(51020000), ...le32(-104030000)]);
@@ -1935,7 +2198,7 @@ void main() {
       expect(to(0xCF).last.sublist(0, 5), [0xCF, ...le32(51020100)]);
       gps.setMetres(5, sos: true);
       await t.pump(const Duration(seconds: 1));
-      expect(asked.last, 'watch 5');
+      expect(asked.last, 'watch [5, 300]');
       // Off: the radio forgets it.
       await gps.turn(on: false);
       await t.pump(const Duration(seconds: 1));

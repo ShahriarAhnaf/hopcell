@@ -10,6 +10,7 @@ import 'chat.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'map_tools.dart';
 import 'message_tools.dart';
 import 'notices.dart';
 import 'radio/frames.dart';
@@ -185,6 +186,7 @@ void channelSheet(BuildContext context, Channel c) => unawaited(showModalBottomS
           Text(channelName(c), style: smallTitle(sheet)),
           Padding(padding: const EdgeInsets.fromLTRB(24, 4, 24, 8), child: Text(whoReads(c), style: softText(sheet))),
           if (unreadIn(group: c) > 0) item(Icons.done_all, 'Mark as read', () => readIn(group: c)),
+          liveItem(context, sheet, group: c),
           item(Icons.search, 'Search messages', () => goTo(context, SearchScreen(group: c))),
           item(Icons.schedule_send_outlined, 'Send a message later', () => goTo(context, LaterScreen(group: c))),
           item(Icons.save_alt, 'Save the messages as a file', () => unawaited(exportMessages(context, c.id, channelName(c)))),

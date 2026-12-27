@@ -13,7 +13,7 @@ import android.os.SystemClock
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
-/** Where the phone is: for an SOS, and every 5 minutes for a radio without its own GPS if its owner turned that on. */
+/** Where the phone is: for an SOS, and again and again for a radio without its own GPS, a trail or a shared location. */
 class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
     private val main = Handler(Looper.getMainLooper())
     private val channel = MethodChannel(messenger, "hopcell/place")
@@ -26,7 +26,8 @@ class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
                 "known" -> result.success(if (allowed()) known(call.arguments as Int) else null)
                 "allow" -> activity.ask(both) { result.success(allowed()) }
                 "watch" -> { // never asks: this can happen with the app closed
-                    if (allowed()) watch(call.arguments as Int)
+                    val how = call.arguments as List<*>
+                    if (allowed()) watch(how[0] as Int, how[1] as Int)
                     result.success(allowed())
                 }
                 "stop" -> {
@@ -57,17 +58,22 @@ class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
         return (all.firstOrNull { recent(it) && it.accuracy <= metres } ?: all.firstOrNull())?.let { words(it) }
     }
 
-    // --- Every 5 minutes, while a radio without GPS is connected ---
+    // --- Every so many seconds, while something follows the phone ---
     private var beat: LocationListener? = null
     private var limit = 50
+    private var every = 300
     private var looking = false
     private var looked = 0L
 
     /** Android wakes the phone for this. It then looks for a moment if that place isn't exact enough. */
     @SuppressLint("MissingPermission")
-    private fun watch(metres: Int) {
+    private fun watch(metres: Int, seconds: Int) {
         val exacter = metres < limit
         limit = metres
+        if (seconds != every) {
+            every = seconds
+            stop()
+        }
         Notices.live?.usesPlace(true)
         if (beat == null) {
             val b = object : LocationListener {
@@ -79,7 +85,7 @@ class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
             }
             beat = b
             for (p in phone.allProviders) {
-                if (p != LocationManager.PASSIVE_PROVIDER) try { phone.requestLocationUpdates(p, 300_000L, 0f, b, Looper.getMainLooper()) } catch (e: Exception) { }
+                if (p != LocationManager.PASSIVE_PROVIDER) try { phone.requestLocationUpdates(p, every * 1000L, 0f, b, Looper.getMainLooper()) } catch (e: Exception) { }
             }
             looked = 0
             look(null)

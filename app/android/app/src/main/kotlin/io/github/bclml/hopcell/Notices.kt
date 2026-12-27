@@ -66,7 +66,7 @@ class Notices(private val activity: MainActivity, messenger: BinaryMessenger) {
 
     fun stop() { if (live === this) live = null; activity.stopService(Intent(activity, StayConnected::class.java)) }
 
-    /** With a radio's name: keep running. Without: stop. */
+    /** With what it is doing: keep running. Without: stop. */
     private fun stay(name: String?) {
         staying = name
         if (name == null) { activity.stopService(Intent(activity, StayConnected::class.java)); return }
@@ -171,7 +171,7 @@ class StayConnected : Service() {
         val notice: Notification = NotificationCompat.Builder(this, "connection")
             .setSmallIcon(R.drawable.ic_stat_notification)
             .setContentTitle("HopCell")
-            .setContentText(intent?.getStringExtra("name")?.let { "Keeping $it connected" } ?: "Keeping your radio connected")
+            .setContentText(intent?.getStringExtra("name") ?: "Keeping your radio connected")
             .setOngoing(true).setContentIntent(open).build()
         fun start(type: Int) = try { ServiceCompat.startForeground(this, 2, notice, if (Build.VERSION.SDK_INT >= 29) type else 0); true } catch (_: Exception) { false }
         val radio = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE

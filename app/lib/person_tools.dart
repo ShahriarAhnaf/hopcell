@@ -18,6 +18,7 @@ import 'settings.dart';
 final _radio = MeshRadio.instance;
 
 Widget _words(BuildContext c, String s) => Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 12), child: Text(s, style: softText(c, 15.5)));
+Widget _middle(BuildContext c, String s) => Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 12), child: SizedBox(width: double.infinity, child: Text(s, textAlign: TextAlign.center, style: softText(c, 15.5))));
 
 // --- Ping ---
 
@@ -179,8 +180,8 @@ class _CompassScreenState extends State<CompassScreen> {
           Text(howFar(metres), style: bigTitle(context)),
           Text('${way.round() % 360}°, ${towards(way)}', style: smallTitle(context)),
           const SizedBox(height: 16),
-          _words(context, facing == null ? 'This phone has no compass, so the arrow is right only when the top of the phone points north.' : 'Hold the phone flat. Keep it away from metal and magnets.'),
-          _words(context, [
+          _middle(context, facing == null ? 'This phone has no compass, so the arrow is right only when the top of the phone points north.' : 'Hold the phone flat. Keep it away from metal and magnets.'),
+          _middle(context, [
             'Your place is within ${me.metres.ceil()} m.',
             if (widget.seen != null) '${widget.name} was there ${shortTime(context, widget.seen!)}, and may have moved.',
           ].join(' ')),

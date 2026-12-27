@@ -10,6 +10,7 @@ import 'chat.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'map_things.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 
@@ -47,7 +48,7 @@ bool wanted(String id, String text) {
 }
 
 abstract final class Notices {
-  static bool _staying = false;
+  static String? _staying; // why the app keeps running while it is closed
   static final List<String> _new = []; // contacts heard since the app was last on screen
 
   static void start() {
@@ -73,13 +74,22 @@ abstract final class Notices {
     _radio.onLowBattery = (percent) {
       if (_radio.choice('notify')) unawaited(_call<void>('show', {'where': 'battery', 'title': 'Radio battery low', 'text': '${_radio.myName} is at about $percent%.', 'kind': 'low_battery'}));
     };
-    _radio.addListener(() {
-      final stay = _radio.isOn || (_staying && _radio.saved.app['stay'] != true);
-      if (stay == _staying) return;
-      _staying = stay;
-      unawaited(_call<void>('stay', stay ? (_radio.last?.name ?? _radio.myName) : null));
-    });
+    MapThings.instance.onArea = (title, text) {
+      if (_radio.choice('notify')) unawaited(_call<void>('show', {'where': 'map', 'title': title, 'text': text, 'kind': 'messages'}));
+    };
+    _radio.addListener(_stay);
+    Trails.instance.addListener(_stay);
   }
+
+  static void _stay() {
+    final radio = _radio.isOn || (_staying != null && _staying != _trail && _radio.saved.app['stay'] != true);
+    final why = radio ? 'Keeping ${_radio.last?.name ?? _radio.myName} connected' : Trails.instance.now != null ? _trail : null;
+    if (why == _staying) return;
+    _staying = why;
+    unawaited(_call<void>('stay', why));
+  }
+
+  static const _trail = 'Recording your trail';
 
   static Channel? _group(String id) => _radio.channels.where((c) => c.id == id).firstOrNull;
 
@@ -94,6 +104,7 @@ abstract final class Notices {
   static void open(String id) {
     if (id == 'new') return showTab(0);
     if (id == 'battery') return showTab(4);
+    if (id == 'map') return showTab(2);
     final person = _radio.contact(id), group = _group(id);
     if ((person == null && group == null) || _radio.open == id) return;
     showTab(group != null ? 1 : 0);

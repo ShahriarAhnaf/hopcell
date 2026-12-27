@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:characters/characters.dart';
 import 'package:crypto/crypto.dart';
 
+import '../places.dart';
 import 'frames.dart';
 
 /// NUMBER is a place in this list, so its order can never change.
@@ -82,4 +83,10 @@ class Reaction {
 }
 
 /// What to show for a text: a reaction to a message that isn't here is put in words.
-String shown(String text) => switch (Reaction.read(text)) { final r? => 'Reacted ${r.emoji}', null => text };
+String shown(String text) {
+  final r = Reaction.read(text), l = readLive(text);
+  if (r != null) return 'Reacted ${r.emoji}';
+  if (text == liveEnd) return 'Stopped sharing where they are';
+  if (l != null) return 'Live location: ${inNumbers(l.$1)}, within ${l.$2} m. Shared for ${l.$3.inMinutes} more min';
+  return readLine(text) != null ? 'A line on the map' : text;
+}

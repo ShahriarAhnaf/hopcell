@@ -67,6 +67,29 @@ class PhoneGps extends ChangeNotifier {
 
   /// The newest place that came in, with its age now.
   Place? get last => _older(_last, _at);
+
+  /// Every place, as it comes in.
+  Stream<Place> get places => _places.stream;
+  final _places = StreamController<Place>.broadcast(sync: true);
+
+  /// What else follows the phone, and how many seconds between places: a trail, a shared location, an area.
+  final Map<String, int> _others = {};
+  int _every = 0; // what the phone was asked for
+
+  /// Asks Android the first time. False: the phone's owner didn't allow it.
+  Future<bool> follow(String who, int seconds) async {
+    if (await _call<bool>('allow') != true) return false;
+    _others[who] = seconds;
+    look();
+    return true;
+  }
+
+  void leave(String who) {
+    if (_others.remove(who) != null) look(changed: true);
+  }
+
+  /// A radio without its own GPS wants the phone's.
+  bool get _forRadio => _radio.isOn && isOn && own == false && !tooOld && _link.status?.isTower != true;
   static Place? _older(Place? p, DateTime at) => p == null ? null : Place(p.lat, p.lon, p.metres, p.minutes + DateTime.now().difference(at).inSeconds / 60);
 
   void start() {
@@ -84,25 +107,27 @@ class PhoneGps extends ChangeNotifier {
     _link.removeListener(look);
     own = _last = _given = null;
     _asking = _going = false;
+    _others.clear();
   }
 
   /// Starts or stops it, as things are now.
-  void look() {
-    if (!_radio.isOn) {
-      own = _given = null;
-      if (_going) unawaited(_stop(off: false));
-      return;
-    }
-    if (_radio.self == null || _radio.loading || (_link.isHopCell && _link.status == null)) return;
+  void look({bool changed = false}) {
+    if (!_radio.isOn) own = _given = null;
+    if (_radio.isOn && !(_radio.self == null || _radio.loading || (_link.isHopCell && _link.status == null))) _lookAtRadio();
+    final want = _forRadio || _others.isNotEmpty;
+    if (want && (!_going || _every != _wanted)) unawaited(_watch());
+    if (!want && _going) unawaited(_stop(off: !isOn || changed));
+  }
+
+  int get _wanted => [if (_forRadio) 300, ..._others.values].fold(300, min);
+
+  void _lookAtRadio() {
     if (_link.isHopCell) {
       final gps = _link.devices.where((d) => d.name == 'gps').firstOrNull;
       if (gps != null) _know(gps.current.isNotEmpty);
     } else if (own == null) {
       unawaited(_askRadio());
     }
-    final want = isOn && own == false && !tooOld && _link.status?.isTower != true;
-    if (want && !_going) unawaited(_watch());
-    if (!want && _going) unawaited(_stop(off: !isOn));
   }
 
   void _know(bool v) {
@@ -138,7 +163,8 @@ class PhoneGps extends ChangeNotifier {
 
   Future<void> _watch() async {
     _going = true;
-    if (await _call<bool>('watch', min(metres, sosMetres)) != true) {
+    _every = _wanted;
+    if (await _call<bool>('watch', [min(metres, sosMetres), _every]) != true) {
       _going = false;
       if (isOn) _radio.choose('phoneGps', false); // Android's permission was taken away
     }
@@ -181,11 +207,12 @@ class PhoneGps extends ChangeNotifier {
     _last = p;
     _at = DateTime.now();
     notifyListeners();
+    _places.add(p);
     await _use(p);
   }
 
   Future<void> _use(Place p) async {
-    if (!_going || !p.fresh) return;
+    if (!_going || !_forRadio || !p.fresh) return;
     try {
       // The radio's own SOS button. A rough place never replaces a good one that still counts.
       final had = _older(_given, _givenAt);
