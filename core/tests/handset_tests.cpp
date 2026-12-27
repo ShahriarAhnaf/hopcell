@@ -785,7 +785,7 @@ static void a_tower_and_its_app() {
   std::vector<Bytes> got;
   std::vector<std::string> said;
   TowerPanel p(t.people["Ana"].flash, *t.w.tower, esp32s3_board, [&](const std::string& s) { said.push_back(s); });
-  p.load_settings();
+  p.start();
   p.command("device led 21");
   CHECK(p.devices.get("led") && said.back() == "Saved." && p.pin_code >= 100000);
   p.to_app = [&](const Bytes& b) { got.push_back(b); };

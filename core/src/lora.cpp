@@ -11,6 +11,14 @@ bool LoraSettings::allowed() const {
   return khz >= 902000 + bandwidth_hz / 2000 && khz + bandwidth_hz / 2000 <= 928000 && bandwidth_hz >= 7800 && bandwidth_hz <= 500000 &&
          spreading >= 5 && spreading <= 12 && coding >= 5 && coding <= 8 && power_dbm <= 22;
 }
+// Semtech's formula, with MeshCore's 16 symbols of preamble.
+uint32_t LoraSettings::airtime_ms(size_t bytes) const {
+  const uint32_t symbol_us = uint32_t((uint64_t(1000000) << spreading) / bandwidth_hz);
+  const int slow = symbol_us > 16000 ? 1 : 0, bits = 8 * int(bytes) - 4 * spreading + 28 + 16, each = 4 * (spreading - 2 * slow);
+  const uint32_t body = 8 + uint32_t(bits > 0 ? (bits + each - 1) / each : 0) * coding;
+  return uint32_t((uint64_t(4 * (16 + body) + 17) * symbol_us) / 4000);
+}
+
 Bytes LoraSettings::encode() const {
   Writer w;
   w.u32(khz);
@@ -63,6 +71,8 @@ void LoraModem::next() {
   check_at_ = 0;
   busy_ = true;
   busy_since_ = seconds_;
+  stats_.sent++;
+  stats_.sent_ms += settings_.airtime_ms(waiting_.front().size());
   write_(frame(data_frame, waiting_.front()));
   waiting_.pop_front();
 }
@@ -84,6 +94,8 @@ void LoraModem::tick(uint32_t seconds) {
     write_(frame(hardware, {0x0B}));  // read them back
   }
   if (answered_ && seconds_ - answer_at_ > 95) answered_ = false;
+  if (wanted_ && seconds_ - wanted_at_ > 60) wanted_ = false;
+  if (wanted_ && answered_ && !busy_) write_(frame(hardware, {0x10}));
   next();
 }
 
@@ -107,11 +119,18 @@ void LoraModem::read(const uint8_t* data, size_t n) {
   }
 }
 
+void LoraModem::count(int snr) {
+  stats_.heard++;
+  stats_.heard_ms += settings_.airtime_ms(last_.size());
+  stats_.rssi = rssi_;
+  stats_.snr_times_4 = snr;
+}
+
 void LoraModem::take(const Bytes& f) {
   if (f[0] == data_frame) {
     // Its signal strength comes straight after it.
     rssi_ = 0;
-    if (!last_.empty()) heard_(last_, 0);
+    if (!last_.empty()) { count(0); heard_(last_, 0); }
     last_.assign(f.begin() + 1, f.end());
     if (last_.size() > 255) last_.clear();
     return;
@@ -119,8 +138,10 @@ void LoraModem::take(const Bytes& f) {
   if (f[0] != hardware || f.size() < 2) return;
   if (f[1] == 0xF9 && f.size() >= 4) {
     rssi_ = int8_t(f[3]);
-    if (!last_.empty()) heard_(last_, int8_t(f[2]));
+    if (!last_.empty()) { count(int8_t(f[2])); heard_(last_, int8_t(f[2])); }
     last_.clear();
+  } else if (f[1] == 0x90 && f.size() >= 4) {
+    stats_.noise = int16_t(uint16_t(f[2] | f[3] << 8));
   } else if (f[1] == 0x8B && f.size() >= 12) {
     Bytes want;
     le32(want, settings_.khz * 1000);

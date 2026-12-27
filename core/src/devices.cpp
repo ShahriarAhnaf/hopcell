@@ -23,6 +23,9 @@ const DeviceType device_types[] = {
     {"sht31", "Temperature and humidity (SHT31)", {"data", "clock"}, nullptr, 0, 'i', false},
     {"ina219", "Solar or battery current (INA219)", {"data", "clock"}, nullptr, 0, 'i', false},
     {"contact", "Door, motion or water sensor", {"pin"}, "message", 0, 0, false},
+    {"relay1", "Relay or sensor 1", {"pin"}, nullptr, 0, 0, false},
+    {"relay2", "Relay or sensor 2", {"pin"}, nullptr, 0, 0, false},
+    {"relay3", "Relay or sensor 3", {"pin"}, nullptr, 0, 0, false},
     {"mic", "Microphone (I2S)", {"bit clock", "word clock", "data in"}, nullptr, 0, 's', false},
     {"speaker", "Speaker amplifier (I2S)", {"bit clock", "word clock", "data out"}, nullptr, 0, 's', false},
 };

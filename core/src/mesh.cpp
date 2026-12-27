@@ -131,7 +131,7 @@ std::optional<Bytes> unlock(const Arr<32>& secret, const uint8_t* p, size_t n) {
 
 using namespace mesh_crypto;
 
-enum : uint8_t { T_REQ = 0, T_RESPONSE = 1, T_TEXT = 2, T_ACK = 3, T_ADVERT = 4, T_CHANNEL = 5, T_PATH = 8, T_MULTI = 10, T_CONTROL = 11 };
+enum : uint8_t { T_REQ = 0, T_RESPONSE = 1, T_TEXT = 2, T_ACK = 3, T_ADVERT = 4, T_CHANNEL = 5, T_ASK = 7, T_PATH = 8, T_TRACE = 9, T_MULTI = 10, T_CONTROL = 11 };
 static constexpr size_t max_body = 184, max_path = 64;
 
 static void le32(Bytes& b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back(uint8_t(v >> (8 * i))); }
@@ -337,6 +337,79 @@ void Mesh::send_path(const MeshContact& c, const Arr<32>& secret, const Packet& 
   else send_(build(T_PATH, true, 0, {}, body));
 }
 
+// --- Questions for the app's tools ---
+
+uint32_t Mesh::next_tag() { return last_tag_ = std::max(now_(), last_tag_ + 1); }
+
+std::optional<Mesh::Asked> Mesh::trace(uint32_t tag, uint32_t auth, uint8_t flags, const Bytes& way) {
+  const int size = flags & 3;
+  if (way.empty() || way.size() + 9 > max_body || way.size() % (size_t(1) << size) || (way.size() >> size) > max_path) return std::nullopt;
+  Bytes body;
+  le32(body, tag);
+  le32(body, auth);
+  body.push_back(flags);
+  body.insert(body.end(), way.begin(), way.end());
+  const Bytes p = build(T_TRACE, false, 0, {}, body);
+  send_(p);
+  return Asked{tag, false, p.size(), way.size() >> size};
+}
+
+bool Mesh::control(const Bytes& body) {
+  if (body.empty() || body.size() > max_body || !(body[0] & 0x80)) return false;
+  send_(build(T_CONTROL, false, 0, {}, body));
+  return true;
+}
+
+std::optional<Mesh::Asked> Mesh::ask(const PublicKey& to, const Bytes& what) {
+  const auto secret = secret_with(to);
+  if (!secret || what.empty() || what.size() > 120) return std::nullopt;
+  const MeshContact* c = find(to.data(), 32);
+  MeshContact who;
+  who.key = to;
+  who.path_len = 0;  // a stranger must be close enough to hear this radio
+  if (c) who = *c;
+  stranger_.reset();
+  if (!c) stranger_ = who;
+  Bytes plain;
+  const uint32_t tag = asked_tag_ = next_tag();
+  le32(plain, tag);
+  plain.insert(plain.end(), what.begin(), what.end());
+  Bytes body{to[0]};
+  body.insert(body.end(), key_.pub.begin(), key_.pub.end());
+  const Bytes locked = lock(*secret, plain);
+  body.insert(body.end(), locked.begin(), locked.end());
+  if (body.size() > max_body) return std::nullopt;
+  route(who, T_ASK, body);
+  const bool flood = who.path_len == MeshContact::no_path;
+  return Asked{tag, flood, body.size() + 2 + (flood ? 0 : who.path.size()), flood ? 0u : size_t(who.path_len & 63)};
+}
+
+std::optional<Mesh::Asked> Mesh::find_ways(const PublicKey& to) {
+  const auto secret = secret_with(to);
+  if (!secret || !find(to.data(), 32)) return std::nullopt;
+  Bytes plain;
+  const uint32_t tag = ways_tag_ = next_tag();
+  le32(plain, tag);
+  plain.insert(plain.end(), {3, 0xFE, 0, 0, 0});  // MeshCore's question about its battery. Only the way matters
+  plain.resize(plain.size() + 4);
+  random_bytes(plain.data() + plain.size() - 4, 4);
+  Bytes body{to[0], key_.pub[0]};
+  const Bytes locked = lock(*secret, plain);
+  body.insert(body.end(), locked.begin(), locked.end());
+  send_(build(T_REQ, true, 0, {}, body));
+  return Asked{tag, true, body.size() + 2, 0};
+}
+
+std::optional<uint8_t> Mesh::text_for(const Bytes& packet) {
+  const auto p = parse(packet);
+  if (!p || p->type != T_TEXT || p->body.size() < 20) return std::nullopt;
+  return p->body[0];
+}
+bool Mesh::same_text(const Bytes& a, const Bytes& b) {
+  const auto x = parse(a), y = parse(b);
+  return x && y && x->type == y->type && x->body == y->body;
+}
+
 // --- Receiving ---
 
 bool Mesh::learn(const Bytes& packet) {
@@ -413,6 +486,8 @@ void Mesh::receive(const Bytes& raw, int snr) {
   if (!p) return;
   const Heard heard{snr, p->flood ? p->path_len : uint8_t(0xFF)};
   const Bytes& b = p->body;
+  // This radio can hear a trace on its way. Only one that has come to its end counts.
+  if (p->type == T_TRACE && (p->flood || b.size() < 10 || size_t(p->path_len) << (b[8] & 3) < b.size() - 9)) return;
   // A packet arrives once for each repeater in range.
   if (!first_time(seen_, sha256(b), 256)) return;
   switch (p->type) {
@@ -433,13 +508,20 @@ void Mesh::receive(const Bytes& raw, int snr) {
       }
       return;
     }
-    case T_TEXT: case T_PATH: {
+    case T_TRACE: if (on_trace) on_trace(b, p->path, snr); return;
+    case T_CONTROL: if (!p->flood && p->path.empty() && !b.empty() && b[0] & 0x80 && on_control) on_control(b, p->path_len, snr); return;
+    case T_TEXT: case T_PATH: case T_RESPONSE: {
       if (b.size() < 20 || b[0] != key_.pub[0]) return;
       for (auto& c : contacts_) {
         if (c.key[0] != b[1]) continue;
         const auto secret = secret_with(c.key);
         const auto plain = secret ? unlock(*secret, b.data() + 2, b.size() - 2) : std::nullopt;
         if (plain && on_private(*p, c, *plain, *secret, heard)) return;
+      }
+      if (p->type != T_TEXT && stranger_ && stranger_->key[0] == b[1]) {
+        const auto secret = secret_with(stranger_->key);
+        const auto plain = secret ? unlock(*secret, b.data() + 2, b.size() - 2) : std::nullopt;
+        if (plain) on_private(*p, *stranger_, *plain, *secret, heard);
       }
       return;
     }
@@ -448,10 +530,23 @@ void Mesh::receive(const Bytes& raw, int snr) {
 }
 
 bool Mesh::on_private(const Packet& p, MeshContact& from, const Bytes& plain, const Arr<32>& secret, Heard heard) {
+  const auto answer = [&](const uint8_t* at, size_t n) {
+    if (n <= 4 || !asked_tag_ || le32(at) != asked_tag_) return;
+    asked_tag_ = 0;
+    if (on_answer) on_answer(le32(at), Bytes(at + 4, at + n));
+  };
+  if (p.type == T_RESPONSE) { answer(plain.data(), plain.size()); return true; }
   if (p.type == T_PATH) {
     const uint8_t len = plain[0];
     if (!good_path(len) || 2 + path_bytes(len) > plain.size()) return true;
     const size_t at = 1 + path_bytes(len);
+    const bool response = (plain[at] & 15) == T_RESPONSE && plain.size() > at + 5;
+    if (response && ways_tag_ && le32(plain.data() + at + 1) == ways_tag_) {
+      ways_tag_ = 0;
+      if (on_ways) on_ways(from.key, len, Bytes(plain.begin() + 1, plain.begin() + long(at)), p.path_len, p.path);
+      return true;
+    }
+    if (response) answer(plain.data() + at + 1, plain.size() - at - 1);
     from.path_len = len;
     from.path.assign(plain.begin() + 1, plain.begin() + long(at));
     from.changed = now_();
@@ -459,7 +554,7 @@ bool Mesh::on_private(const Packet& p, MeshContact& from, const Bytes& plain, co
     const MeshContact c = from;
     if ((plain[at] & 15) == T_ACK && plain.size() >= at + 5 && on_ack) on_ack(le32(plain.data() + at + 1));
     if (p.flood) send_path(c, secret, p, 0, {});
-    if (on_contact) on_contact(c, false);
+    if (on_contact && find(c.key.data(), 32)) on_contact(c, false);
     return true;
   }
   if (plain[4] >> 2) return true;  // commands, and messages from rooms: not supported

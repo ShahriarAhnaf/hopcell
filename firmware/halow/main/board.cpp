@@ -105,6 +105,31 @@ void board_signal(Signal s, int n) {
   pattern_next = now_ms();
 }
 
+// --- Relays and sensors ---
+
+struct Connection { gpio_num_t pin = GPIO_NUM_NC; Use use = Use::off; bool low = false; Button button; uint32_t since = 0; };
+static Connection connections[Box::max_ports];
+
+void board_port(int pin, size_t i, Use use, bool low) {
+  Connection& c = connections[i];
+  if (c.pin != GPIO_NUM_NC) gpio_reset_pin(c.pin);
+  c = {};
+  if (!pin || use == Use::off) return;
+  c.pin = gpio_num_t(pin);
+  c.use = use;
+  c.low = low;
+  c.since = now_ms();
+  if (use == Use::sensor) { input(c.button, pin); return; }
+  // The level comes first, so the relay doesn't click on when the pin becomes an output.
+  gpio_set_level(c.pin, low);
+  gpio_set_direction(c.pin, GPIO_MODE_OUTPUT);
+  gpio_set_level(c.pin, low);
+}
+void board_relay(size_t i, bool on) {
+  const Connection& c = connections[i];
+  if (c.use == Use::relay) gpio_set_level(c.pin, on != c.low);
+}
+
 // --- GPS and LoRa ---
 
 static bool has_gps, has_lora;
@@ -335,6 +360,12 @@ void board_poll() {
   if (const int t = talk.poll(now)) t > 0 ? on.talk_down() : on.talk_up();
   if (send_button.poll(now) > 0 || press.poll(now) > 0) on.send();
   if (contact.poll(now) > 0) on.contact();
+  for (size_t i = 0; i < Box::max_ports; i++) {
+    Connection& c = connections[i];
+    if (c.use != Use::sensor) continue;
+    c.button.poll(now);
+    if (now - c.since > 200) on.sensor(i, c.button.down);  // once it has settled
+  }
   for (size_t i = 0; i < position_count; i++) if (positions[i].poll(now) > 0) on.turned_to(i);
   const int clicks = knob_quarters / 4;
   if (clicks) { knob_quarters -= clicks * 4; on.turned_by(clicks); }

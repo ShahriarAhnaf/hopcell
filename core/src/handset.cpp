@@ -1,5 +1,7 @@
 #include "hopcell/handset.h"
 
+#include <cstdlib>
+
 #include "node_util.h"
 
 namespace hopcell {
@@ -30,6 +32,35 @@ static Id narrow(const Arr<32>& a) {
 }
 
 // --- Settings that towers and radios both have ---
+
+void DeviceSettings::set_readings(const std::string& text) {
+  readings_ = text;
+  const std::string before = "Solar or battery ";
+  const size_t at = text.find(before);
+  if (at == std::string::npos) return;
+  const size_t volts = at + before.size(), comma = text.find(", ", volts);
+  if (comma == std::string::npos) return;
+  solar_volts_ = int(std::strtod(text.c_str() + volts, nullptr) * 10 + 0.5);
+  solar_ma_ = int(std::strtod(text.c_str() + comma + 2, nullptr));
+}
+
+void DeviceSettings::usb_command(const std::string& line) {
+  std::string rest = line;
+  const std::string word = first_word(rest);
+  if (box.usb_command(line)) return;
+  if (word == "pin" && rest.empty()) settings_command(word, rest);  // whoever reads this is holding it
+  else command(line);
+}
+
+bool DeviceSettings::box_command(const std::string& line, const PublicKey* who) {
+  std::string rest = line;
+  const std::string word = first_word(rest);
+  if (word == "claim" || word == "wipe") { settings_print_("Only over USB, so nobody can do it from a distance."); return true; }
+  if (box.command(line, who)) return true;
+  if (changes(who) || Box::open_to_all(line)) return false;
+  settings_print_("This is locked to its owner. Only the owner can change it.");
+  return true;
+}
 
 void DeviceSettings::load_settings() {
   if (const auto d = settings_storage_.get("devices")) devices.load(*d);
@@ -88,6 +119,24 @@ bool DeviceSettings::settings_command(const std::string& word, std::string rest)
     }
   } else if (word == "sensors") {
     settings_print_(readings_.empty() ? "No sensors." : readings_);
+  } else if (word == "quiet") {
+    if (rest == "scan") {
+      networks_.clear();
+      surveyed_ = on_survey && on_survey();
+      settings_print_(surveyed_ ? "Looking. Ask again in 15 seconds. The HaLow link may drop for a moment." : "The HaLow radio is off.");
+      return true;
+    }
+    if (!surveyed_) { settings_print_("Use: quiet scan"); return true; }
+    for (const auto& c : canada::channels) {
+      int count = 0, strongest = -127;
+      for (const auto& n : networks_) {
+        // Half of both widths, in kHz: closer than that, they overlap.
+        if (std::abs(n.second.khz - c.centre_khz) * 2 >= (n.second.width_mhz + c.width_mhz) * 1000) continue;
+        count++;
+        strongest = std::max(strongest, n.second.rssi);
+      }
+      settings_print_("quiet|" + std::to_string(c.number) + "|" + std::to_string(c.width_mhz) + "|" + std::to_string(c.centre_khz) + "|" + std::to_string(count) + "|" + (count ? std::to_string(strongest) : ""));
+    }
   } else if (word == "signals") {
     static const char* const methods[] = {"", "HaLow", "LoRa", "Bluetooth"};
     static const char* const words[] = {"may not work", "weak", "good", "strong"};
@@ -222,13 +271,80 @@ std::vector<Bytes> DeviceSettings::describe_devices() const {
 }
 
 Handset::Handset(Storage& s, RadioNode& node, const Board& board, Print print)
-    : DeviceSettings(s, board, print),
+    : DeviceSettings(s, node.signing_key(), board, print),
       mesh(s, node.signing_key(), [this](const Bytes& b) { if (!lora_send || !lora_send(b)) node_.send_mesh(b); }, [&node] { return node.now(); }),
+      boxes(s, node.signing_key()),
       storage_(s), node_(node), print_(std::move(print)) {}
 
 void Handset::start() {
   mesh.load();
   load_settings();
+  box.load();
+  boxes.load();
+  box.version = node_.updater().version();
+  box.now = [this] { return node_.now(); };
+  box.own_name = [this] { return node_.name(); };
+  box.health = [this] { return std::to_string(millivolts_) + "|0"; };
+  box.run = [this](const std::string& line) { do_command(line); };
+  box.send = [this](const Id& to, const Bytes& b) { node_.send_box(to, b); };
+  boxes.send = [this](const Id& to, const Bytes& b) { return node_.send_box(to, b); };
+  node_.on_box = [this](const Id& from, const Bytes& b) { box.receive(from, b); boxes.receive(from, b); };
+  boxes.on_found = [this](const BoxUser::Known& k, bool kept) { known_box(k, kept); };
+  boxes.on_answer = [this](const PublicKey& b, BoxUser::State s, const std::string& text) { answer_from_box(b, s, text); };
+  boxes.on_alert = [this](const PublicKey& b, const std::string& name, const Arr<16>& id, Time at, const std::string& text) {
+    print_("[" + name + "] " + text);
+    if (on_signal) on_signal(Signal::message, 0);
+    Bytes f{0xE5};
+    f.insert(f.end(), b.begin(), b.begin() + 6);
+    add(f, id);
+    le32(f, at);
+    f.push_back(uint8_t(name.size()));
+    add(f, name);
+    add(f, text.substr(0, max_frame - f.size()));
+    if (box_alerts_.size() >= 40) box_alerts_.pop_front();
+    box_alerts_.push_back({id, f});
+    if (hopcell_app_) frame(f);
+  };
+  node_.on_note = [this](const BoardNote& x) {
+    Bytes f{0xE6, 4};
+    add(f, x.id);
+    le32(f, x.at);
+    le32(f, x.until);
+    f.push_back(x.mine);
+    f.push_back(uint8_t(x.name.size()));
+    add(f, x.name);
+    add(f, x.text);
+    if (f.size() <= max_frame) frame(f);
+  };
+  node_.on_board = [this](BoardAnswer a) { frame({0xE6, 5, uint8_t(a)}); };
+  mesh.on_trace = [this](const Bytes& b, const Bytes& snrs, int snr) {
+    Bytes f{0x89, 0, uint8_t(b.size() - 9), b[8]};
+    f.insert(f.end(), b.begin(), b.begin() + 8);
+    f.insert(f.end(), b.begin() + 9, b.end());
+    f.insert(f.end(), snrs.begin(), snrs.end());
+    f.push_back(uint8_t(int8_t(snr)));
+    if (f.size() <= max_frame) frame(f);
+  };
+  mesh.on_control = [this](const Bytes& b, uint8_t path_len, int snr) {
+    Bytes f{0x8E, uint8_t(int8_t(snr)), uint8_t(int8_t(lora_stats ? lora_stats().rssi : 0)), path_len};
+    f.insert(f.end(), b.begin(), b.end());
+    if (f.size() <= max_frame) frame(f);
+  };
+  mesh.on_answer = [this](uint32_t tag, const Bytes& b) {
+    Bytes f{0x8C, 0};
+    le32(f, tag);
+    f.insert(f.end(), b.begin(), b.begin() + long(std::min(b.size(), max_frame - f.size())));
+    frame(f);
+  };
+  mesh.on_ways = [this](const PublicKey& to, uint8_t out_len, const Bytes& out, uint8_t in_len, const Bytes& in) {
+    Bytes f{0x8D, 0};
+    f.insert(f.end(), to.begin(), to.begin() + 6);
+    f.push_back(out_len);
+    f.insert(f.end(), out.begin(), out.end());
+    f.push_back(in_len);
+    f.insert(f.end(), in.begin(), in.end());
+    if (f.size() <= max_frame) frame(f);
+  };
   if (const auto g = storage_.get("slots"); g && g->size() == sizeof(slots_)) {
     Reader r(*g);
     for (auto& s : slots_) s = r.arr<16>();
@@ -361,6 +477,8 @@ void Handset::tick(uint32_t seconds) {
   next_voice();
   call_again_over_lora();
   announce();
+  box.tick(seconds);
+  boxes.tick(seconds);
 }
 
 // Tells MeshCore this radio's name, never its place, so that it shows up in people's contacts.
@@ -562,10 +680,15 @@ void Handset::call_again_over_lora() {
 
 // --- Commands ---
 
+// Whoever is paired with this radio, or holds it, speaks for it.
 void Handset::command(const std::string& line) {
+  if (!box_command(line, &node_.key())) do_command(line);
+}
+
+void Handset::do_command(const std::string& line) {
   std::string rest = line;
   const std::string word = first_word(rest);
-  if (word == "emergency" && rest.empty() && fix_.known) return command("emergency " + last_fix());
+  if (word == "emergency" && rest.empty() && fix_.known) return do_command("emergency " + last_fix());
   if (word == "emergency" && rest != "open" && rest != "close") call_over_lora(rest);
   if (settings_command(word, rest)) {
     return;
@@ -617,6 +740,7 @@ void Handset::command(const std::string& line) {
 }
 
 void Handset::on_print(const std::string& line) {
+  if (box.capture(line)) return;
   if (hopcell_app_) for (const Bytes& b : line_frames(line)) frame(b);
 }
 
@@ -865,6 +989,9 @@ void Handset::send_app_text(const Bytes& f) {
 void Handset::from_app(const Bytes& f) {
   if (f.empty() || f.size() > 512) return;
   const size_t n = f.size();
+  // On a radio that is locked to somebody else, the phone can use it but not change it.
+  if (!changes(&node_.key()))
+    for (const int c : {8, 11, 12, 14, 19, 32, 38, 0xCA}) if (f[0] == c) return error(4);
   if (f[0] >= 0xC0) { hopcell_command(f); return; }
   switch (f[0]) {
     case 22: {  // about this radio
@@ -1042,11 +1169,85 @@ void Handset::from_app(const Bytes& f) {
         storage_.put("share", {uint8_t(share_)});
       }
       return ok();
+    case 36: {  // along a way chosen in the app: tag 4, code 4, flags, then the start of each key
+      if (n < 11) return error(6);
+      return asked(mesh.trace(le32(&f[1]), le32(&f[5]), f[9], Bytes(f.begin() + 10, f.end())));
+    }
+    case 52: case 57: {  // the ways to a contact, or a question to a repeater
+      const size_t at = f[0] == 52 ? 2 : 1;
+      if (n < at + 32 || (f[0] == 57 && n == at + 32)) return error(6);
+      PublicKey k;
+      std::copy(f.begin() + long(at), f.begin() + long(at + 32), k.begin());
+      return asked(f[0] == 52 ? mesh.find_ways(k) : mesh.ask(k, Bytes(f.begin() + 33, f.end())));
+    }
+    case 55: return mesh.control(Bytes(f.begin() + 1, f.end())) ? ok() : error(6);
+    case 56: return n >= 2 && f[1] <= 2 ? stats_for_app(f[1]) : error(6);
     case 58: return ok();
     case 40: return frame({21});
     case 59: return frame({25, 0, 0});
     default: return error(1);
   }
+}
+
+// How long to wait is worked out the way MeshCore does.
+void Handset::asked(const std::optional<Mesh::Asked>& a) {
+  if (!a) return error(2);
+  const uint32_t air = lora.airtime_ms(a->size);
+  sent(a->tag, a->flood, a->flood ? 500 + 16 * air : 500 + (air * 6 + 250) * uint32_t(a->hops + 1));
+}
+
+void Handset::stats_for_app(uint8_t type) {
+  const LoraStats s = lora_stats ? lora_stats() : LoraStats{};
+  Bytes b{24, type};
+  if (type == 0) {
+    le16(b, uint32_t(millivolts_));
+    le32(b, seconds_);
+    le16(b, 0);
+    b.push_back(uint8_t(s.waiting));
+  } else if (type == 1) {
+    le16(b, uint32_t(s.noise));
+    b.push_back(uint8_t(int8_t(s.rssi)));
+    b.push_back(uint8_t(int8_t(s.snr_times_4)));
+    le32(b, s.sent_ms / 1000);
+    le32(b, s.heard_ms / 1000);
+  } else {  // only the totals are counted here
+    le32(b, s.heard);
+    le32(b, s.sent);
+    for (int i = 0; i < 5; i++) le32(b, 0);
+  }
+  frame(b);
+}
+
+void Handset::heard_lora(const Bytes& packet, int snr, int rssi) {
+  if (packet.size() + 3 <= max_frame) {
+    Bytes b{0x88, uint8_t(int8_t(snr)), uint8_t(int8_t(rssi))};
+    b.insert(b.end(), packet.begin(), packet.end());
+    frame(b);
+  }
+  mesh.receive(packet, snr);
+}
+
+// --- Boxes ---
+
+void Handset::known_box(const BoxUser::Known& k, bool kept) {
+  Bytes b{0xE1, uint8_t((k.owner ? 1 : 0) | (k.tower ? 2 : 0) | (kept ? 4 : 0)), k.ports};
+  le32(b, k.version);
+  add(b, k.key);
+  add(b, k.name);
+  frame(b);
+}
+// Parts of the answer have state 1. The last frame has another one.
+void Handset::answer_from_box(const PublicKey& from, BoxUser::State s, const std::string& text) {
+  size_t at = 0;
+  do {
+    const size_t part = std::min(text.size() - at, max_frame - 8);
+    Bytes b{0xE3};
+    b.insert(b.end(), from.begin(), from.begin() + 6);
+    b.push_back(uint8_t(at + part < text.size() ? BoxUser::State::text : s));
+    add(b, text.substr(at, part));
+    frame(b);
+    at += part;
+  } while (at < text.size());
 }
 
 // --- HopCell's own commands ---
@@ -1078,6 +1279,7 @@ void Handset::hopcell_command(const Bytes& f) {
       hopcell_app_ = true;
       status_for_app();
       for (const Held& h : files_) offer(h);
+      for (const BoxAlert& a : box_alerts_) frame(a.frame);
       for (HeldVoice& v : voices_) {  // it gets the sound itself, so not the note about it
         if (!v.note.empty()) for_app_.erase(std::remove(for_app_.begin(), for_app_.end(), v.note), for_app_.end());
         v.note.clear();
@@ -1214,6 +1416,35 @@ void Handset::hopcell_command(const Bytes& f) {
         frame(b);
       }
       return done(0xC8, true);
+    case 0xE1:  // the boxes it knows, then every other one that knows this radio
+      for (const auto& k : boxes.kept()) known_box(k, true);
+      return done(0xE1, boxes.find());
+    case 0xE2: {  // an order to a box: its key 32, then the line
+      if (n < 34) return done(0xE2, false);
+      PublicKey k;
+      std::copy(f.begin() + 1, f.begin() + 33, k.begin());
+      const std::string line = text_from(f, 33);
+      if (k != node_.key()) return boxes.order(k, line);
+      std::string said;
+      for (const auto& l : box.order(line, k)) said += (said.empty() ? "" : "\n") + l;
+      return answer_from_box(k, BoxUser::State::done, said);
+    }
+    case 0xE4: {  // keep or forget a box: its key 32, then 1 or 0
+      if (n != 34) return done(0xE4, false);
+      PublicKey k;
+      std::copy(f.begin() + 1, f.begin() + 33, k.begin());
+      return done(0xE4, boxes.keep(k, f[33] != 0));
+    }
+    case 0xE5:  // the phone has this alert
+      if (n == 17) box_alerts_.erase(std::remove_if(box_alerts_.begin(), box_alerts_.end(), [&](const BoxAlert& a) { return std::equal(a.id.begin(), a.id.end(), f.begin() + 1); }), box_alerts_.end());
+      return;
+    case 0xE6: {  // the bulletin board: 1 read, 2 write (days, text), 3 remove (number 4)
+      bool good = false;
+      if (n == 2 && f[1] == 1) good = node_.read_board();
+      else if (n >= 4 && f[1] == 2) good = node_.post_note(text_from(f, 3), f[2]);
+      else if (n == 6 && f[1] == 3) good = node_.remove_note({f[2], f[3], f[4], f[5]});
+      return done(0xE6, good);
+    }
     case 0xCA:  // an update from the app: the same steps as between towers
       if (n >= 2 && f[1] >= uint8_t(Step::offer) && f[1] <= uint8_t(Step::data))
         node_.updater().receive(node_.owner().value_or(PublicKey{}), "app", Step(f[1]), Bytes(f.begin() + 2, f.end()));
@@ -1224,7 +1455,14 @@ void Handset::hopcell_command(const Bytes& f) {
 
 // --- A tower's app side ---
 
-TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print) : DeviceSettings(s, board, std::move(print)), tower_(t) {
+TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print) : DeviceSettings(s, t.signing_key(), board, print), tower_(t), storage_(s), print_(std::move(print)) {
+  box.tower = true;
+  box.now = [this] { return tower_.now(); };
+  box.own_name = [this] { return tower_.name(); };
+  box.health = [this] { return std::to_string(tower_.battery()) + "|" + std::to_string(tower_.connected()); };
+  box.run = [this](const std::string& line) { do_command(line); };
+  box.send = [this](const Id& to, const Bytes& b) { tower_.send_box(to, b); };
+  tower_.on_box = [this](const Id& from, const Bytes& b) { box.receive(from, b); };
   tower_.on_app_update = [this](const Bytes& b) {
     Bytes f{0xCA};
     f.insert(f.end(), b.begin(), b.end());
@@ -1232,10 +1470,79 @@ TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print
   };
 }
 
+void TowerPanel::start() {
+  load_settings();
+  box.load();
+  box.version = tower_.updater().version();
+  if (const auto l = storage_.get("low"); l && l->size() == 1) low_ = (*l)[0];
+  if (const auto p = storage_.get("past")) {
+    Reader r(*p);
+    while (r.ok() && !r.done() && past_.size() < max_past) {
+      Past x;
+      x.at = r.u32();
+      x.millivolts = r.u16();
+      x.solar_volts = r.u16();
+      x.solar_ma = int16_t(r.u16());
+      x.battery = r.u8();
+      x.connected = r.u8();
+      x.rssi = int8_t(r.u8());
+      if (r.ok()) past_.push_back(x);
+    }
+  }
+}
+
+// A phone that is connected to a tower could be anybody's.
 void TowerPanel::command(const std::string& line) {
+  if (!box_command(line, nullptr)) do_command(line);
+}
+
+void TowerPanel::do_command(const std::string& line) {
   std::string rest = line;
   const std::string word = first_word(rest);
-  if (!settings_command(word, rest)) tower_.command(line);
+  if (word == "history") {
+    if (past_.empty()) print_("Nothing yet. It writes down one line an hour.");
+    for (const Past& p : past_)
+      print_("past|" + std::to_string(p.at) + "|" + std::to_string(p.millivolts) + "|" + std::to_string(p.battery) + "|" + std::to_string(p.solar_volts) + "|" + std::to_string(p.solar_ma) + "|" + std::to_string(p.connected) + "|" + std::to_string(p.rssi));
+  } else if (word == "low") {
+    const auto n = number(rest);
+    if (rest == "off" || (n && *n >= 10 && *n <= 90)) {
+      low_ = uint8_t(rest == "off" ? 0 : *n);
+      told_low_ = false;
+      storage_.put("low", {low_});
+    } else if (!rest.empty()) { print_("Use: low <10 to 90 percent>, or low off"); return; }
+    print_("low|" + std::to_string(low_));
+  } else if (!settings_command(word, rest)) {
+    tower_.command(line);
+  }
+}
+
+void TowerPanel::remember() {
+  const Meter m = meter(false, clock_);
+  Past p;
+  p.at = tower_.now();
+  p.millivolts = uint16_t(millivolts_);
+  p.solar_volts = uint16_t(solar_volts_);
+  p.solar_ma = int16_t(solar_ma_);
+  p.battery = uint8_t(tower_.battery());
+  p.connected = uint8_t(std::min<size_t>(255, size_t(tower_.connected())));
+  p.rssi = int8_t(m.rssi);
+  past_.push_back(p);
+  if (past_.size() > max_past) past_.pop_front();
+  if (past_.size() % 6 == 0 || past_.size() == max_past) save_past();
+}
+void TowerPanel::save_past() {
+  Writer w;
+  for (const Past& p : past_) { w.u32(p.at); w.u16(p.millivolts); w.u16(p.solar_volts); w.u16(uint16_t(p.solar_ma)); w.u8(p.battery); w.u8(p.connected); w.u8(uint8_t(p.rssi)); }
+  storage_.put("past", w.out);
+}
+
+void TowerPanel::check_battery() {
+  if (!millivolts_ || !low_) return;
+  const int now = tower_.battery();
+  if (now >= low_ + 10) told_low_ = false;
+  if (told_low_ || now >= low_) return;
+  told_low_ = true;
+  box.tell_owners("Low battery: " + std::to_string(now) + "%");
 }
 
 void TowerPanel::status() {
@@ -1257,15 +1564,20 @@ void TowerPanel::status() {
 
 void TowerPanel::tick(uint32_t seconds) {
   clock_ = seconds;
+  box.tick(seconds);
+  if (seconds >= 60) check_battery();
+  if (seconds >= past_at_ + (past_at_ ? 3600 : 60)) { past_at_ = seconds; remember(); }
   if (hopcell_app_ && seconds - seconds_ >= 5) { seconds_ = seconds; status(); }
 }
 
 void TowerPanel::on_print(const std::string& line) {
+  if (box.capture(line)) return;
   if (hopcell_app_) for (const Bytes& b : line_frames(line)) frame(b);
 }
 
 void TowerPanel::from_app(const Bytes& f) {
   if (f.empty() || f.size() > 512) return;
+  if (!changes(nullptr) && (f[0] == 19 || f[0] == 0xCA || (f[0] == 6 && tower_.time_is_sure()))) return frame({1, 4});
   switch (f[0]) {
     case 22: {
       Bytes b{13, 9, 0, 0};

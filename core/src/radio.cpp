@@ -12,6 +12,13 @@ bool RadioNode::start() {
   radio_.hardware = hardware_;
   if (owner_) radio_.owner = *owner_;
   if (auto n = storage_.get("name")) radio_.name.assign(n->begin(), n->end());
+  speed_.send = [this](const Peer& to, const Bytes& b) {
+    if (!link_ || to != tower_) return;
+    Bytes p{uint8_t(Inside::speed)};
+    p.insert(p.end(), b.begin(), b.end());
+    send_inside(p);
+  };
+  speed_.allowed = [this] { return !emergency_open(); };
   // A damaged network key isn't dangerous: the radio just asks again.
   if (auto c = storage_.get("pass")) radio_.credential = Credential::decode(*c);
   if (auto g = storage_.get("groups")) {
@@ -195,6 +202,46 @@ bool RadioNode::send_mesh(const Bytes& packet) {
   b.insert(b.end(), packet.begin(), packet.end());
   send_inside(b);
   return link_ != nullptr;
+}
+
+bool RadioNode::send_box(const Id& to, const Bytes& body) {
+  if (!link_ || body.empty() || body.size() > max_box) return false;
+  Writer w;
+  w.u8(uint8_t(Inside::box));
+  w.u8(box_relays);
+  Arr<8> tag;
+  random_bytes(tag.data(), tag.size());
+  w.arr(tag);
+  w.arr(to);
+  w.arr(permanent_id(key_.pub));
+  w.raw(body);
+  send_inside(w.out);
+  return link_ != nullptr;
+}
+
+bool RadioNode::read_board() {
+  if (!link_) return false;
+  send_inside({uint8_t(Inside::board), 1});
+  return true;
+}
+bool RadioNode::post_note(const std::string& text, uint8_t days) {
+  if (!link_ || text.empty() || text.size() > TowerNode::max_note) return false;
+  Writer w;
+  w.u8(uint8_t(Inside::board));
+  w.u8(2);
+  w.u8(days);
+  w.text(text);
+  send_inside(w.out);
+  return true;
+}
+bool RadioNode::remove_note(const Arr<4>& id) {
+  if (!link_) return false;
+  Writer w;
+  w.u8(uint8_t(Inside::board));
+  w.u8(3);
+  w.arr(id);
+  send_inside(w.out);
+  return true;
 }
 
 // --- Groups ---
@@ -510,6 +557,32 @@ void RadioNode::on_inside(const Bytes& plain) {
       if (owner_) updater_.receive(*owner_, tower_, Step(plain[0]), r.rest());
       return;
     case Inside::mesh: if (on_mesh) on_mesh(r.rest()); return;
+    case Inside::box: {
+      r.u8();
+      r.arr<8>();
+      const Id to = r.arr<16>(), from = r.arr<16>(), me = permanent_id(key_.pub);
+      const Bytes body = r.rest();
+      if (r.ok() && !body.empty() && from != me && (to == me || to == to_everyone) && on_box) on_box(from, body);
+      return;
+    }
+    case Inside::board: {
+      const uint8_t what = r.u8();
+      if (what == 4) {
+        BoardNote n;
+        n.id = r.arr<4>();
+        n.at = r.u32();
+        n.until = r.u32();
+        n.mine = r.u8() != 0;
+        n.name = printable(r.text(Pass::max_name));
+        n.text = printable(r.text(TowerNode::max_note));
+        if (r.done() && on_note) on_note(n);
+      } else if (what == 5) {
+        const uint8_t a = r.u8();
+        if (r.done() && a <= uint8_t(BoardAnswer::bad) && on_board) on_board(BoardAnswer(a));
+      }
+      return;
+    }
+    case Inside::speed: speed_.receive(tower_, r.rest()); return;
     default: return;
   }
 }
@@ -711,6 +784,10 @@ bool RadioNode::run(const std::string& word, const std::string& given) {
     if (link_) { print_("Already connected."); return true; }
     ask_now();
     print_("Asking the nearest tower now. Your code is " + request_code(key_.pub));
+  } else if (word == "speed") {
+    if (rest.empty()) { print_(speed_said_.empty() ? "Use: speed test" : "speed|" + speed_said_); return true; }
+    if (!link_) { print_("NO TOWER"); return true; }
+    print_(speed_.start(tower_, printable(tower_name())) ? "Testing. It takes up to 20 seconds." : "Not now. A test is running, or there is an emergency.");
   } else if (word == "people") {
     if (!link_) { print_("NO TOWER"); return true; }
     print_("People on this network:");

@@ -73,6 +73,7 @@ Node::Node(Storage& s, const HardwareId& hw, const canada::CertifiedRadio& r, Se
       if (line.compare(0, std::string(k.start).size(), k.start) == 0) { remember(k.whole ? line : k.start); break; }
     print(line);
   };
+  speed_.done = [this](const std::string& line) { speed_said_ = line; print_("speed|" + line); };
 }
 
 void Node::remember(const std::string& event) {

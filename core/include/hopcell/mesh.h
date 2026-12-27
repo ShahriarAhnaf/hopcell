@@ -33,12 +33,22 @@ class Mesh {
   static std::optional<Sender> sender_of(const Bytes& packet);
   // Asks repeaters in direct range to answer, for a placement test.
   static Bytes who_is_near(uint32_t tag);
+  // The first byte of the key a private text is for, and whether two packets carry the same one.
+  static std::optional<uint8_t> text_for(const Bytes& packet);
+  static bool same_text(const Bytes& a, const Bytes& b);
 
   struct Sent { uint32_t ack; bool flood; };
   std::optional<Sent> send_text(const PublicKey& to, const std::string& text, uint32_t stamp, uint8_t attempt = 0);
   bool send_channel(size_t index, const std::string& name, const std::string& text, uint32_t stamp);
   void advert_now(const std::string& name) { send_(advert(name, true)); }  // so others know this radio
   Bytes advert(const std::string& name, bool flood, int32_t lat = 0, int32_t lon = 0) const;
+
+  // Questions for the app's tools. Each gives how it went out, for working out how long to wait.
+  struct Asked { uint32_t tag = 0; bool flood = false; size_t size = 0, hops = 0; };
+  std::optional<Asked> trace(uint32_t tag, uint32_t auth, uint8_t flags, const Bytes& way);
+  bool control(const Bytes& body);                                  // straight to whoever hears it
+  std::optional<Asked> ask(const PublicKey& to, const Bytes& what);  // without being known there: regions, owner, clock
+  std::optional<Asked> find_ways(const PublicKey& to);               // the ways there and back
 
   const std::vector<MeshContact>& contacts() const { return contacts_; }
   MeshContact* find(const uint8_t* key, size_t n);  // by the first n bytes
@@ -54,6 +64,10 @@ class Mesh {
   std::function<void(const MeshContact&, uint32_t stamp, const std::string& text, Heard)> on_text;
   std::function<void(size_t channel, uint32_t stamp, const std::string& text, Heard)> on_channel;
   std::function<void(uint32_t ack)> on_ack;
+  std::function<void(const Bytes& body, const Bytes& snrs, int snr)> on_trace;
+  std::function<void(const Bytes& body, uint8_t path_len, int snr)> on_control;
+  std::function<void(uint32_t tag, const Bytes& answer)> on_answer;
+  std::function<void(const PublicKey& to, uint8_t out_len, const Bytes& out, uint8_t in_len, const Bytes& in)> on_ways;
 
  private:
   struct Packet { uint8_t type = 0; bool flood = false; uint8_t path_len = 0; Bytes path, body; };
@@ -72,6 +86,9 @@ class Mesh {
   std::vector<MeshContact> contacts_;
   std::array<MeshChannel, max_channels> channels_;
   std::deque<Arr<32>> seen_, shown_;
+  uint32_t next_tag();
+  uint32_t last_tag_ = 0, asked_tag_ = 0, ways_tag_ = 0;
+  std::optional<MeshContact> stranger_;  // asked something, but not a contact
   uint32_t seconds_ = 0, save_at_ = 0;
 };
 

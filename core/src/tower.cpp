@@ -1,3 +1,4 @@
+#include "hopcell/mesh.h"
 #include "node_util.h"
 
 namespace hopcell {
@@ -120,6 +121,12 @@ bool TowerNode::start() {
     known = std::max(known, saved_clock_ = r.u32());
   }
   start_clock_at(known);
+  load_board();
+  speed_.send = [this](const Peer& to, const Bytes& b) {
+    const auto l = links_.find(to);
+    if (l != links_.end()) send_inside(l, inside(Inside::speed, b));
+  };
+  speed_.allowed = [this] { return !emergency_open() && battery_ > 40; };
   return true;
 }
 
@@ -201,6 +208,7 @@ void TowerNode::connect(const Peer& from, const Session& s, bool ours) {
   links_.emplace(from, Connected{Link(s), seconds_, ours});
   if (who.role == Role::client) remember(s.peer);
   updater_.greet(from);
+  if (who.role == Role::client) send_held_mesh(links_.find(from));
   print_("joined: " + std::string(who.role == Role::tower ? "tower " : "") + printable(who.name));
 }
 
@@ -481,7 +489,7 @@ void TowerNode::on_routes(const Id& neighbour, Reader& r) {
 // What a member sends is checked here, by their own tower. A changed radio can't get around it.
 Answer TowerNode::permission(Person& who, const Envelope& e) {
   const Pass& p = who.credential.pass;
-  if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = 0; }
+  if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = who.boxes = 0; }
   const bool open_channel = e.is_public() || e.to_group();
   if (e.kind == Kind::live) {
     if (!may_talk_live(p.level, emergency_open())) return Answer::no_permission;
@@ -825,14 +833,37 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
       if (tower) return;
       const Bytes packet = r.rest();
       Person& who = people_.at(me);
-      if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = 0; }
+      if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = who.boxes = 0; }
       if (packet.empty() || packet.size() > 255 || ++who.texts > 2 * texts_per_minute) return;
       // The tower's LoRa radio can't hear itself, so people on this tower get it from here.
       for (auto o = links_.begin(); o != links_.end(); ++o)
         if (o->first != from && !is_tower(*o)) send_inside(o, inside(Inside::mesh, packet));
+      hold_mesh(packet);
       if (on_mesh_out) on_mesh_out(packet);
       return;
     }
+    case Inside::box: {
+      const uint8_t relays = r.u8();
+      const auto tag = r.arr<8>();
+      const Id to = r.arr<16>(), sender = r.arr<16>();
+      const Bytes body = r.rest();
+      if (!r.ok() || body.empty() || body.size() > max_box) return;
+      if (!tower) {
+        // A member can only speak for itself, and not without end.
+        Person& who = people_.at(me);
+        if (sender != me) return;
+        if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = who.boxes = 0; }
+        if (++who.boxes > boxes_per_minute) return;
+      }
+      pass_box(&me, std::min(relays, box_relays), tag, to, sender, body);
+      return;
+    }
+    case Inside::board:
+      if (!tower) on_board(l, r);
+      return;
+    case Inside::speed:
+      speed_.receive(from, r.rest());
+      return;
     case Inside::time: {
       const Time t = r.u32();
       if (r.done()) told_time(t, peer.pass);
@@ -849,6 +880,141 @@ void TowerNode::mesh_in(const Bytes& packet) {
   if (!tower_ || packet.empty() || packet.size() > 255 || !wants_radio()) return;
   for (auto l = links_.begin(); l != links_.end(); ++l)
     if (!is_tower(*l)) send_inside(l, inside(Inside::mesh, packet));
+  hold_mesh(packet);
+}
+
+// A MeshCore text names its receiver by one byte, so some that are kept are for somebody else. Their
+// radio throws away what it can't open.
+void TowerNode::hold_mesh(const Bytes& packet) {
+  const auto to = Mesh::text_for(packet);
+  if (!to) return;
+  for (const auto& p : people_) {
+    if (p.second.credential.pass.key[0] != *to || p.second.hops || link_of(p.first) != links_.end()) continue;
+    if (std::any_of(mesh_held_.begin(), mesh_held_.end(), [&](const MeshHeld& m) { return m.to == p.first && Mesh::same_text(m.packet, packet); })) continue;
+    auto theirs = [&](const MeshHeld& m) { return m.to == p.first; };
+    if (size_t(std::count_if(mesh_held_.begin(), mesh_held_.end(), theirs)) >= max_mesh_each) mesh_held_.erase(std::find_if(mesh_held_.begin(), mesh_held_.end(), theirs));
+    if (mesh_held_.size() >= max_mesh_held) mesh_held_.pop_front();
+    mesh_held_.push_back({p.first, packet, seconds_ + 24 * 3600});
+  }
+}
+void TowerNode::send_held_mesh(Links::iterator to) {
+  if (to == links_.end()) return;
+  const Id who = pass_of(*to).id();
+  for (auto m = mesh_held_.begin(); m != mesh_held_.end();) {
+    if (m->to != who) { ++m; continue; }
+    if (m->until > seconds_) send_inside(to, inside(Inside::mesh, m->packet));
+    m = mesh_held_.erase(m);
+  }
+}
+
+// --- Orders for boxes ---
+
+bool TowerNode::send_box(const Id& to, const Bytes& body) {
+  if (!tower_ || body.empty() || body.size() > max_box || !wants_radio()) return false;
+  Arr<8> tag;
+  random_bytes(tag.data(), tag.size());
+  pass_box(nullptr, box_relays, tag, to, permanent_id(key_.pub), body);
+  return true;
+}
+
+void TowerNode::pass_box(const Id* came_from, uint8_t relays, const Arr<8>& tag, const Id& to, const Id& from, const Bytes& body) {
+  if (!first_time(recent_boxes_, tag, 256)) return;
+  const bool everyone = to == to_everyone;
+  const Id me = permanent_id(key_.pub);
+  if (came_from && on_box && (everyone || to == me)) on_box(from, body);
+  if (to == me) return;
+  const auto packet = [&](uint8_t left) {
+    Writer w;
+    w.u8(uint8_t(Inside::box));
+    w.u8(left);
+    w.arr(tag);
+    w.arr(to);
+    w.arr(from);
+    w.raw(body);
+    return w.out;
+  };
+  if (!everyone) {
+    const auto l = link_of(to);
+    if (l != links_.end()) { send_inside(l, packet(relays)); return; }
+  }
+  for (auto l = links_.begin(); l != links_.end(); ++l) {
+    const Id who = pass_of(*l).id();
+    if (who == from || (came_from && who == *came_from)) continue;
+    if (is_tower(*l) ? relays > 0 : everyone) send_inside(l, packet(uint8_t(is_tower(*l) ? relays - 1 : relays)));
+  }
+}
+
+// --- The bulletin board ---
+
+void TowerNode::load_board() {
+  const auto raw = storage_.get("board");
+  if (!raw) return;
+  Reader r(*raw);
+  while (r.ok() && !r.done() && board_.size() < max_notes) {
+    Note n;
+    n.id = r.arr<4>();
+    n.by = r.arr<16>();
+    n.name = r.text(Pass::max_name);
+    n.at = r.u32();
+    n.until = r.u32();
+    n.text = r.text(max_note);
+    if (r.ok()) board_.push_back(n);
+  }
+}
+void TowerNode::save_board() {
+  Writer w;
+  for (const Note& n : board_) { w.arr(n.id); w.arr(n.by); w.text(n.name); w.u32(n.at); w.u32(n.until); w.text(n.text); }
+  save("board", w.out);
+}
+bool TowerNode::remove_note(const std::string& id) {
+  const auto n = std::find_if(board_.begin(), board_.end(), [&](const Note& x) { return to_hex(x.id.data(), 4) == id; });
+  if (n == board_.end()) return false;
+  board_.erase(n);
+  save_board();
+  return true;
+}
+
+void TowerNode::on_board(Links::iterator from, Reader& r) {
+  const Pass who = pass_of(*from);
+  const Id me = who.id();
+  BoardAnswer a = BoardAnswer::ok;
+  board_.erase(std::remove_if(board_.begin(), board_.end(), [&](const Note& n) { return n.until <= now(); }), board_.end());
+  const uint8_t what = r.u8();
+  Person& p = people_.at(me);
+  if (seconds_ - p.minute >= 60) { p.minute = seconds_; p.texts = p.pieces = p.files = p.receipts = p.live = p.boxes = 0; }
+  if (++p.texts > texts_per_minute) a = BoardAnswer::too_many;
+  else if (what == 2) {
+    const uint32_t days = r.u8();
+    const std::string text = r.text(max_note);
+    if (!r.done() || text.empty() || days < 1 || days > max_note_days) a = BoardAnswer::bad;
+    else if (!allowed(p.credential)) a = BoardAnswer::bad;
+    else if (size_t(std::count_if(board_.begin(), board_.end(), [&](const Note& n) { return n.by == me; })) >= max_notes_each) a = BoardAnswer::too_many;
+    else if (board_.size() >= max_notes) a = BoardAnswer::full;
+    else {
+      Note n{{}, me, who.name, now(), now() + days * 86400, text};
+      random_bytes(n.id.data(), n.id.size());
+      board_.push_back(n);
+      save_board();
+    }
+  } else if (what == 3) {
+    const auto id = r.arr<4>();
+    const auto n = std::find_if(board_.begin(), board_.end(), [&](const Note& x) { return x.id == id; });
+    if (!r.done() || (n != board_.end() && n->by != me)) a = BoardAnswer::not_yours;
+    else if (n != board_.end()) { board_.erase(n); save_board(); }
+  }
+  for (const Note& n : board_) {
+    Writer w;
+    w.u8(uint8_t(Inside::board));
+    w.u8(4);
+    w.arr(n.id);
+    w.u32(n.at);
+    w.u32(n.until);
+    w.u8(n.by == me);
+    w.text(n.name);
+    w.text(n.text);
+    send_inside(from, w.out);
+  }
+  send_inside(from, inside(Inside::board, {5, uint8_t(a)}));
 }
 
 // --- Battery ---
@@ -926,6 +1092,19 @@ bool TowerNode::run(const std::string& word, const std::string& given) {
     const auto n = number(rest);
     if (!n || *n > 100) { print_("Use: battery <0 to 100>"); return true; }
     set_battery(int(*n));
+  } else if (word == "speed") {
+    if (rest.empty()) {
+      for (const auto& l : links_) if (is_tower(l)) print_("beside|" + printable(pass_of(l).name));
+      if (!speed_said_.empty()) print_("speed|" + speed_said_);
+      return true;
+    }
+    const auto l = std::find_if(links_.begin(), links_.end(), [&](const auto& x) { return is_tower(x) && same_name(pass_of(x).name, rest); });
+    if (l == links_.end()) print_("No linked tower has that name.");
+    else print_(speed_.start(l->first, printable(pass_of(*l).name)) ? "Testing. It takes up to 20 seconds." : "Not now. A test is running, there is an emergency, or the battery is low.");
+  } else if (word == "board") {
+    const std::string what = first_word(rest);
+    if (what == "remove") print_(remove_note(rest) ? "Note removed." : "No note has that number.");
+    else for (const Note& n : board_) print_("note|" + to_hex(n.id.data(), 4) + "|" + printable(n.name) + "|" + std::to_string(n.at) + "|" + printable(n.text));
   } else {
     return false;
   }

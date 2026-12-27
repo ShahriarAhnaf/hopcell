@@ -31,8 +31,10 @@ int halow_rssi(void);  // of the tower that this one, or this radio, has joined.
 // Looks for other towers. `found` runs on the driver's task. If the driver can't do it while a
 // tower is on the air, the tower goes off the air for a few seconds: call halow_scanning() until it
 // is false, then halow_start() again.
-typedef void (*halow_found_fn)(const uint8_t mac[6], int rssi, int noise);
-bool halow_scan(const struct halow_settings* s, halow_found_fn found);
+// `ours` is false for other people's HaLow networks, which are only looked for with `all`.
+struct halow_network { const uint8_t* mac; int rssi, noise; uint32_t khz; uint8_t width_mhz; bool ours; };
+typedef void (*halow_found_fn)(const struct halow_network* n);
+bool halow_scan(const struct halow_settings* s, halow_found_fn found, bool all);
 bool halow_scanning(void);
 void halow_address(uint8_t mac[6]);  // a tower's address, for another tower to join it
 bool halow_send(bool via_uplink, const uint8_t to[6], const uint8_t* data, size_t size);

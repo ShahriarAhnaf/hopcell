@@ -2,6 +2,7 @@
 // MeshCore, and the app over Bluetooth. The app side is MeshCore's companion protocol, so
 // MeshCore's own apps work too. Commands from 0xC0 up are HopCell's additions.
 #pragma once
+#include "hopcell/box.h"
 #include "hopcell/devices.h"
 #include "hopcell/lora.h"
 #include "hopcell/mesh.h"
@@ -34,8 +35,16 @@ struct Heard {
 // Pins, sensors, LoRa and the Bluetooth code: the same on a tower and a radio.
 class DeviceSettings {
  public:
-  DeviceSettings(Storage& s, const Board& b, Print print) : devices(b), settings_storage_(s), settings_print_(std::move(print)) {}
+  DeviceSettings(Storage& s, const SigningKey& key, const Board& b, Print print) : devices(b), box(s, key, print), settings_storage_(s), settings_print_(std::move(print)) {}
+  virtual ~DeviceSettings() = default;
   Devices devices;
+  Box box;                                             // its owner, relays and sensors
+  virtual void command(const std::string& line) = 0;   // from the app, or typed over USB
+  void usb_command(const std::string& line);           // typed over USB, where a few more things are possible
+  std::function<LoraStats()> lora_stats;
+  // Which HaLow channel is the quietest: looks for every HaLow network, not only Winternet's.
+  std::function<bool()> on_survey;
+  void saw_network(const std::string& id, int khz, int width_mhz, int rssi) { if (networks_.size() < 60 || networks_.count(id)) networks_[id] = {khz, width_mhz, rssi}; }
   LoraSettings lora;
   uint32_t pin_code = 0;                               // Bluetooth pairing code
   std::function<void()> on_devices;                    // the pins were changed
@@ -43,13 +52,16 @@ class DeviceSettings {
   std::function<bool()> lora_works;  // is the LoRa radio answering, with the right settings?
   std::function<void(const std::string&)> on_restart;  // the app asked for a restart
   void set_battery(int millivolts) { millivolts_ = millivolts; }
-  void set_readings(const std::string& text) { readings_ = text; }
+  void set_readings(const std::string& text);
   void load_settings();
   std::function<void()> on_listen;                     // look for other radios now
   void saw(Method m, const std::string& id, const std::string& name, int rssi, int snr_times_4, uint32_t now, bool tower = true);
   void saw_lora(const Bytes& packet, int rssi, int snr_times_4, uint32_t now);
 
  protected:
+  // Someone who isn't the owner can't change anything on a box that is locked to one.
+  bool changes(const PublicKey* who) const { return !box.claimed() || (who && box.owned_by(*who)); }
+  bool box_command(const std::string& line, const PublicKey* who);  // true if that settled it
   bool settings_command(const std::string& word, std::string rest);  // false if it isn't one
   std::vector<Bytes> describe_devices() const;
   static std::vector<Bytes> line_frames(const std::string& line);
@@ -61,11 +73,14 @@ class DeviceSettings {
   Meter meter(bool halow_linked, uint32_t now) const;
   std::vector<Bytes> signals(uint32_t now);  // also asks for a new look
   bool tower_heard_ = false;  // since the app was last told
-  int millivolts_ = 0;
+  int millivolts_ = 0, solar_volts_ = 0, solar_ma_ = 0;  // solar_volts_: tenths of a volt
   std::string readings_;
 
  private:
   void listen(uint32_t now);
+  struct Network { int khz, width_mhz, rssi; };
+  std::map<std::string, Network> networks_;
+  bool surveyed_ = false;
   std::string typed_;
   std::map<std::pair<Method, std::string>, Heard> heard_;
   uint32_t newest_ = 0, listened_ = 0;
@@ -83,8 +98,9 @@ class Handset : public DeviceSettings {
   Handset(Storage& s, RadioNode& node, const Board& board, Print print);
   void start();
   void tick(uint32_t seconds);
-  void command(const std::string& line);     // from USB or the app
+  void command(const std::string& line) override;
   void on_print(const std::string& line);    // the node's own output, to copy to the app
+  void heard_lora(const Bytes& packet, int snr_times_4, int rssi);  // by this radio's own LoRa
 
   // The app. One call for each Bluetooth write, and one frame for each notification.
   std::function<void(const Bytes&)> to_app;
@@ -113,12 +129,20 @@ class Handset : public DeviceSettings {
   void set_memory(size_t bytes) { voice_memory_ = bytes; }  // for voice messages that wait for the phone
   std::function<bool(const Bytes&)> lora_send;         // the radio's own LoRa, if it has one
   Mesh mesh;
+  BoxUser boxes;                                       // the boxes this person owns or may use
 
   // False if there is nowhere to send it now.
   bool send_to(const Place& to, const std::string& text);
   const std::vector<ReadyMessage>& ready() const { return ready_; }
 
  private:
+  void do_command(const std::string& line);
+  void asked(const std::optional<Mesh::Asked>& a);
+  void stats_for_app(uint8_t type);
+  void known_box(const BoxUser::Known& k, bool kept);
+  void answer_from_box(const PublicKey& box, BoxUser::State s, const std::string& text);
+  struct BoxAlert { Arr<16> id; Bytes frame; };
+  std::deque<BoxAlert> box_alerts_;                    // until the phone has them
   bool packets_ = false;  // print MeshCore packets for a hub
   struct Expected { uint32_t ack; MessageId id; uint32_t since; };
   struct Repeat { Bytes key; uint32_t ack; };
@@ -208,7 +232,8 @@ class Handset : public DeviceSettings {
 class TowerPanel : public DeviceSettings {
  public:
   TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print);
-  void command(const std::string& line);     // from USB or the app
+  void start();
+  void command(const std::string& line) override;
   std::function<void(const Bytes&)> to_app;
   void app_connected(bool yes) { app_ = yes; hopcell_app_ = false; }
   void from_app(const Bytes& frame);
@@ -218,6 +243,19 @@ class TowerPanel : public DeviceSettings {
  private:
   void frame(const Bytes& b) { if (to_app && app_) to_app(b); }
   void status();
+  void do_command(const std::string& line);
+  // One line an hour, for a week.
+  struct Past { uint32_t at = 0; uint16_t millivolts = 0, solar_volts = 0; int16_t solar_ma = 0; uint8_t battery = 0, connected = 0; int8_t rssi = 0; };
+  static constexpr size_t max_past = 7 * 24;
+  void remember();
+  void check_battery();
+  void save_past();
+  std::deque<Past> past_;
+  uint32_t past_at_ = 0;
+  uint8_t low_ = 30;  // percent. 0: no alert
+  bool told_low_ = false;
+  Storage& storage_;
+  Print print_;
   TowerNode& tower_;
   bool app_ = false, hopcell_app_ = false;
   uint32_t seconds_ = 0, clock_ = 0;

@@ -13,6 +13,14 @@ struct LoraSettings {
   bool allowed() const;  // the 902 to 928 MHz band, and no more than the radio's certified power
   Bytes encode() const;
   static LoraSettings decode(const Bytes& b);  // the defaults if damaged
+  uint32_t airtime_ms(size_t bytes) const;
+};
+
+// What the radio has done since it started.
+struct LoraStats {
+  int noise = 0, rssi = 0, snr_times_4 = 0;  // dBm; the last two are of the last packet
+  uint32_t sent = 0, heard = 0, sent_ms = 0, heard_ms = 0;
+  size_t waiting = 0;
 };
 
 class LoraModem {
@@ -27,6 +35,8 @@ class LoraModem {
   void tick(uint32_t seconds);
   int rssi() const { return rssi_; }  // of the packet being passed on, in dBm; 0 if unknown
   bool working() const { return answered_; }
+  // Asking also keeps the noise measured for a minute.
+  LoraStats stats() { wanted_ = true; wanted_at_ = seconds_; stats_.waiting = waiting_.size(); return stats_; }
   static Bytes frame(uint8_t type, const Bytes& body);
 
  private:
@@ -39,6 +49,10 @@ class LoraModem {
   Bytes in_, last_;
   bool escaped_ = false, too_long_ = false, told_ = false, answered_ = false, busy_ = false, checked_ = false;
   int rssi_ = 0;
+  LoraStats stats_;
+  void count(int snr);
+  bool wanted_ = false;
+  uint32_t wanted_at_ = 0;
   uint32_t seconds_ = 0, busy_since_ = 0, asked_ = 0, answer_at_ = 0, check_at_ = 0;
 };
 

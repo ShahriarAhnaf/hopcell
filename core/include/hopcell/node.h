@@ -9,6 +9,7 @@
 #include "hopcell/canada.h"
 #include "hopcell/join.h"
 #include "hopcell/message.h"
+#include "hopcell/speed.h"
 #include "hopcell/update.h"
 
 namespace hopcell {
@@ -44,6 +45,9 @@ enum class Inside : uint8_t {
   ask = 14,
   data = 15,
   time = 16,     // to a tower: what time it is. It listens only if it has lost its own
+  box = 17,      // between a box and the people who may use it, passed on by towers. See box.h
+  board = 18,    // the tower's bulletin board
+  speed = 19,    // a test of this link, see speed.h
 };
 enum class Answer : uint8_t { sent = 0, holding = 1, slow_down = 2, unknown_person = 3, no_permission = 4, low_power = 5, line_busy = 6, too_old = 7 };
 
@@ -71,11 +75,19 @@ class Node {
   void command(const std::string& line);
   virtual void receive(const Peer& from, const Bytes& packet) = 0;
   virtual void tick(uint32_t seconds) = 0;  // call about once a second with seconds since start
+  void poll(uint32_t milliseconds) { speed_.poll(milliseconds); }  // often
+
+  // For box.h. The network carries these without being able to read them.
+  std::function<void(const Id& from, const Bytes& body)> on_box;
+  virtual bool send_box(const Id& to, const Bytes& body) = 0;  // false if there is nobody to pass it on
+  static constexpr size_t max_box = 1250;
+  static constexpr uint8_t box_relays = 5;
 
   // True only after a person has confirmed the certification number on the radio's label.
   bool may_transmit() const { return label_ok_; }
   Time now() const { return clock_ ? clock_ + (seconds_ - clock_at_) : 0; }
   const PublicKey& key() const { return key_.pub; }
+  const SigningKey& signing_key() const { return key_; }
 
   // Turns on updates. `version` is that of the running program.
   void use_updates(Programs& programs, uint32_t version);
@@ -99,6 +111,8 @@ class Node {
   virtual void send_update(const Peer& to, const Bytes& inside) = 0;
   virtual bool idle() const = 0;
   Updater updater_;
+  SpeedTest speed_;
+  std::string speed_said_;  // the last result
   virtual bool run(const std::string& word, const std::string& rest) = 0;
   virtual void status() = 0;
   virtual Time earliest_time() const { return 0; }
@@ -142,6 +156,7 @@ class TowerNode : public Node {
   static constexpr size_t max_file_waiting = max_waiting / 2;          // files never fill the tower
   static constexpr int receipts_per_minute = 60;
   static constexpr int live_per_minute = 900;
+  static constexpr int boxes_per_minute = 120;
   static constexpr int emergency_recordings = 3;     // for each person, until an admin answers
   static constexpr uint32_t live_limit = 60;         // seconds one admin may talk
   static constexpr uint32_t routes_every = 10;
@@ -167,6 +182,13 @@ class TowerNode : public Node {
   bool wants_radio() const;     // false below 25%, except in an emergency
   bool should_shut_down() const { return battery_ <= 10; }
   void save_held();             // also done every few minutes
+  int battery() const { return battery_; }
+  bool send_box(const Id& to, const Bytes& body) override;
+
+  // The bulletin board: short notes for everyone on this tower.
+  static constexpr size_t max_notes = 40, max_notes_each = 5, max_note = 120;
+  static constexpr uint32_t max_note_days = 30;
+  bool remove_note(const std::string& id);  // for the tower's owner
   bool emergency_open() const { return emergency_until_ > now(); }
 
   // MeshCore over LoRa. Packets pass through unchanged.
@@ -191,7 +213,7 @@ class TowerNode : public Node {
     uint8_t hops = 0;             // 0: not reachable through another tower
     uint32_t route_seen = 0;
     uint32_t seen = 0, minute = 0, checked = 0;
-    int texts = 0, pieces = 0, files = 0, receipts = 0, live = 0, emergencies = 0;
+    int texts = 0, pieces = 0, files = 0, receipts = 0, live = 0, emergencies = 0, boxes = 0;
   };
   struct Waiting {
     MessageId id;
@@ -242,6 +264,20 @@ class TowerNode : public Node {
   void hold(const Envelope& e, const Id& to, bool for_tower, const std::shared_ptr<const Bytes>& packet, uint32_t until, bool keep);
   void deliver();
   void note(const std::string& line);
+  void pass_box(const Id* came_from, uint8_t relays, const Arr<8>& tag, const Id& to, const Id& from, const Bytes& body);
+  void on_board(Links::iterator from, Reader& r);
+  void load_board();
+  void save_board();
+  void hold_mesh(const Bytes& packet);
+  void send_held_mesh(Links::iterator to);
+
+  struct Note { Arr<4> id{}; Id by{}; std::string name; Time at = 0, until = 0; std::string text; };
+  std::vector<Note> board_;
+  std::deque<Arr<8>> recent_boxes_;
+  // MeshCore texts for people who are away. They stay locked: only a MeshCore radio can read them.
+  struct MeshHeld { Id to; Bytes packet; uint32_t until; };
+  static constexpr size_t max_mesh_held = 100, max_mesh_each = 20;
+  std::deque<MeshHeld> mesh_held_;
 
   std::map<Id, Person> people_;
   std::deque<Waiting> waiting_;
@@ -295,6 +331,8 @@ enum class Registration : uint8_t {
   connected = 0, label = 1, no_network = 2, no_name = 3, no_time = 4, no_tower = 5, waiting_for_admin = 6,
   banned = 7, asking_again = 8, refused = 9, too_many_requests = 10
 };
+struct BoardNote { Arr<4> id{}; Time at = 0, until = 0; bool mine = false; std::string name, text; };
+enum class BoardAnswer : uint8_t { ok = 0, too_many = 1, full = 2, not_yours = 3, bad = 4 };
 enum class Progress : uint8_t { sent = 0, held = 1, delivered = 2, played = 3, failed = 4 };
 
 class RadioNode : public Node {
@@ -325,7 +363,6 @@ class RadioNode : public Node {
   std::string tower_name() const { return link_ ? link_->session().peer.pass.name : ""; }
   Level level() const { return radio_.credential ? radio_.credential->pass.level : Level::none; }
   const std::string& name() const { return radio_.name; }
-  const SigningKey& signing_key() const { return key_; }
 
   const std::map<Id, Credential>& people() const { return people_; }
   bool here(const Id& person) const { return link_ && here_.count(person); }
@@ -356,6 +393,13 @@ class RadioNode : public Node {
   std::function<void(const Bytes&)> on_mesh;
   std::function<void(const Bytes&)> on_app_update;  // update steps for the app, whose address is "app"
   bool send_mesh(const Bytes& packet);  // false if there is no tower to pass it to
+  bool send_box(const Id& to, const Bytes& body) override;
+  // The tower's bulletin board. False if there is no tower. An older tower never answers.
+  bool read_board();
+  bool post_note(const std::string& text, uint8_t days);
+  bool remove_note(const Arr<4>& id);
+  std::function<void(const BoardNote&)> on_note;
+  std::function<void(BoardAnswer)> on_board;  // after the last note
 
  protected:
   void send_update(const Peer& to, const Bytes& plain) override;

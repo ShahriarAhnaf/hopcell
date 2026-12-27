@@ -110,7 +110,7 @@ class Slots : public Programs {
 struct Event {
   enum Type : uint8_t { halow, app, app_link, live, found } type;
   uint8_t from[6];
-  bool flag;  // halow: through the uplink. app_link: connected
+  bool flag;  // halow: through the uplink. app_link: connected. found: one of ours
   uint16_t size;
   uint8_t data[];
 };
@@ -128,9 +128,9 @@ static void post(Event::Type type, const uint8_t* from, bool flag, const uint8_t
   if (xQueueSend(inbox, &e, 0) != pdTRUE) free(e);
 }
 static void on_frame(bool via_uplink, const uint8_t from[6], const uint8_t* data, size_t size) { post(Event::halow, from, via_uplink, data, size); }
-static void on_found(const uint8_t mac[6], int rssi, int noise) {
-  const uint8_t d[] = {uint8_t(int8_t(rssi)), uint8_t(int8_t(noise))};
-  post(Event::found, mac, false, d, sizeof(d));
+static void on_found(const halow_network* n) {
+  const uint8_t d[] = {uint8_t(int8_t(n->rssi)), uint8_t(int8_t(n->noise)), n->width_mhz, uint8_t(n->khz), uint8_t(n->khz >> 8), uint8_t(n->khz >> 16)};
+  post(Event::found, n->mac, n->ours, d, sizeof(d));
 }
 static void on_app_write(const uint8_t* data, size_t size) { post(Event::app, nullptr, false, data, size); }
 static void on_app_link(bool connected) { post(Event::app_link, nullptr, connected, nullptr, 0); }
@@ -179,6 +179,15 @@ static void lock_command(const std::string& line) {
   const esp_err_t e = nvs_flash_generate_keys_v2(nvs_flash_get_default_security_scheme(), &cfg);
   memset(&cfg, 0, sizeof(cfg));
   printf(e == ESP_OK ? "The key lock is on. Restarting as a new board.\n" : "NOT LOCKED: the chip refused. Restarting as a new board.\n");
+  vTaskDelay(pdMS_TO_TICKS(300));
+  esp_restart();
+}
+
+// For a board whose owner lost the radio that it is locked to.
+static void erase_everything() {
+  printf("Erasing everything. Restarting as a new board.\n");
+  nvs_flash_deinit();
+  if (nvs_flash_erase() != ESP_OK) printf("NOT ERASED: the memory couldn't be erased.\n");
   vTaskDelay(pdMS_TO_TICKS(300));
   esp_restart();
 }
@@ -254,7 +263,7 @@ extern "C" void app_main() {
 
   if (is_tower) {
     panel = std::make_unique<TowerPanel>(flash, *tower, esp32s3_board, print);
-    panel->load_settings();
+    panel->start();
     panel->to_app = send_app;
     settings = panel.get();
   } else {
@@ -264,6 +273,7 @@ extern "C" void app_main() {
     settings = handset.get();
   }
 
+  settings->box.on_wipe = erase_everything;
   std::string restart_reason;
   settings->on_restart = [&](const std::string& why) { restart_reason = why; };
   settings->on_devices = [&] { print("Restart to use the new pins. Type: restart"); };
@@ -309,12 +319,13 @@ extern "C" void app_main() {
   LoraModem modem([](const Bytes& b) { board_lora_write(b); },
                   [&](const Bytes& packet, int snr) {
                     settings->saw_lora(packet, modem.rssi(), snr, uint32_t(esp_timer_get_time() / 1000000));
-                    if (handset) handset->mesh.receive(packet, snr);
+                    if (handset) handset->heard_lora(packet, snr, modem.rssi());
                     else tower->mesh_in(packet);
                   });
   modem.use(settings->lora);
   settings->on_lora = [&](const LoraSettings& s) { modem.use(s); };
   const bool has_lora = settings->devices.get("lora") != nullptr;
+  settings->lora_stats = [&] { return modem.stats(); };
   settings->lora_works = [&] { return has_lora && modem.working(); };
   if (tower && has_lora) tower->on_mesh_out = [&](const Bytes& b) { modem.send(b); };
   if (handset && has_lora) handset->lora_send = [&](const Bytes& b) { if (!modem.working()) return false; modem.send(b); return true; };
@@ -361,7 +372,16 @@ extern "C" void app_main() {
     const Time now = node->now();
     if (g.time > 1767225600 && (now < g.time - 2 || now > g.time + 2)) node->set_time(g.time);
   };
+  events.sensor = [&](size_t i, bool closed) { settings->box.sensor(i, closed); };
   board_start(settings->devices, bluetooth, std::move(events));
+  // Pins are the ones it started with: new ones need a restart.
+  int port_pins[Box::max_ports] = {};
+  for (size_t i = 0; i < Box::max_ports; i++)
+    if (const Device* d = settings->devices.get(("relay" + std::to_string(i + 1)).c_str())) port_pins[i] = d->pins[0];
+  settings->box.pin = [&](size_t i) { return port_pins[i]; };
+  settings->box.on_port = [&](size_t i, Use use, bool low) { board_port(port_pins[i], i, use, low); };
+  settings->box.on_relay = board_relay;
+  settings->box.begin();
   if (handset) {
     handset->on_signal = board_signal;
     handset->on_sound = [](const Incoming& i) { return play(i.sound); };
@@ -406,8 +426,10 @@ extern "C" void app_main() {
       modem.send(Mesh::who_is_near(tag));
     }
     // Looking may take a tower off the air for a few seconds, so not while people are on it.
-    if (ready && node->may_transmit() && (!tower || (!tower->connected() && tower->wants_radio()))) halow_scan(&halow, on_found);
+    if (ready && node->may_transmit() && (!tower || (!tower->connected() && tower->wants_radio()))) halow_scan(&halow, on_found, false);
   };
+
+  settings->on_survey = [&] { return ready && node->may_transmit() && halow_scan(&halow, on_found, true); };
 
   std::string line;
   bool too_long = false, checked = false;
@@ -427,14 +449,18 @@ extern "C" void app_main() {
         case Event::found: break;
         case Event::live: if (radio && live) radio->send_live(to_everyone, talk, live_number++, Codec::opus, data); break;
       }
-      if (e->type == Event::found && data.size() == 2) {
+      if (e->type == Event::found && data.size() == 6) {
         const int rssi = int8_t(data[0]), noise = int8_t(data[1]);
-        settings->saw(Method::halow, to_hex(e->from, 6), "", rssi, noise ? (rssi - noise) * 4 : 127, uint32_t(esp_timer_get_time() / 1000000));
+        settings->saw_network(to_hex(e->from, 6), int(data[3] | data[4] << 8 | data[5] << 16), data[2], rssi);
+        if (e->flag) settings->saw(Method::halow, to_hex(e->from, 6), "", rssi, noise ? (rssi - noise) * 4 : 127, uint32_t(esp_timer_get_time() / 1000000));
       }
       free(e);
     }
     while (!to_phone.empty() && bluetooth_send(to_phone.front().data(), to_phone.front().size())) to_phone.pop_front();
     board_poll();
+    const uint32_t ms = uint32_t(esp_timer_get_time() / 1000);
+    settings->box.poll(ms);
+    node->poll(ms);
     if (recording() && record_full()) stop_recording();
 
     uint8_t typed[64];
@@ -443,8 +469,7 @@ extern "C" void app_main() {
       if (typed[i] == '\r' || typed[i] == '\n') {
         if (too_long) print("That line is too long.");
         else if (line == "lock" || line.rfind("lock ", 0) == 0) lock_command(line);  // only over USB
-        else if (handset) handset->command(line);
-        else panel->command(line);
+        else settings->usb_command(line);
         line.clear();
         too_long = false;
       } else if (line.size() < 4096) {

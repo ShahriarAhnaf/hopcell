@@ -64,7 +64,8 @@ struct Air {
 
 struct Lines {
   std::vector<std::string> all;
-  Print print() { return [this](const std::string& s) { all.push_back(s); }; }
+  std::function<bool(const std::string&)> taken;  // true: it was part of an answer to somebody else
+  Print print() { return [this](const std::string& s) { if (!taken || !taken(s)) all.push_back(s); }; }
   bool has(const std::string& part) const {
     for (const auto& l : all) if (l.find(part) != std::string::npos) return true;
     return false;

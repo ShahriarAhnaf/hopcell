@@ -109,11 +109,14 @@ static bool prepare(const struct halow_settings* s) {
   return true;
 }
 
-static volatile bool scanning, scan_alone;
+static volatile bool scanning, scan_alone, scan_all;
 static halow_found_fn on_found;
 static void scan_result(const struct mmwlan_scan_result* r, void* arg) {
   (void)arg;
-  if (r->ssid_len == sizeof(ssid) - 1 && !memcmp(r->ssid, ssid, r->ssid_len)) on_found(r->bssid, r->rssi, r->noise_dbm);
+  const bool ours = r->ssid_len == sizeof(ssid) - 1 && !memcmp(r->ssid, ssid, r->ssid_len);
+  if (!ours && !scan_all) return;
+  const struct halow_network n = {r->bssid, r->rssi, r->noise_dbm, r->channel_freq_hz / 1000, r->op_bw_mhz ? r->op_bw_mhz : r->bw_mhz, ours};
+  on_found(&n);
 }
 static void scan_complete(enum mmwlan_scan_state state, void* arg) {
   (void)state; (void)arg;
@@ -123,15 +126,18 @@ static bool ask_scan(void) {
   struct mmwlan_scan_req q = MMWLAN_SCAN_REQ_INIT;
   q.scan_rx_cb = scan_result;
   q.scan_complete_cb = scan_complete;
-  memcpy(q.args.ssid, ssid, sizeof(ssid) - 1);
-  q.args.ssid_len = sizeof(ssid) - 1;
+  if (!scan_all) {
+    memcpy(q.args.ssid, ssid, sizeof(ssid) - 1);
+    q.args.ssid_len = sizeof(ssid) - 1;
+  }
   scanning = true;
   if (mmwlan_scan_request(&q) == MMWLAN_SUCCESS) return true;
   scanning = false;
   return false;
 }
-bool halow_scan(const struct halow_settings* s, halow_found_fn found) {
+bool halow_scan(const struct halow_settings* s, halow_found_fn found, bool all) {
   if (scanning) return true;
+  scan_all = all;
   on_found = found;
   if (running && ask_scan()) return true;
   halow_stop();
