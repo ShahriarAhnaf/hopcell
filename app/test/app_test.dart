@@ -1536,11 +1536,13 @@ void main() {
       radio.refused.clear();
     });
     testWidgets('duplicate IDs', (t) async {
-      radio.people.add(Contact(key: Uint8List.fromList([4, ...List.filled(31, 9)]), name: 'Old mill', kind: Kind.repeater, routeLength: 0, heard: seconds(ago(5))));
+      radio.people.add(Contact(key: Uint8List.fromList([4, 4, ...List.filled(30, 9)]), name: 'Old mill', kind: Kind.repeater, routeLength: 0, heard: seconds(ago(5))));
       await open(t, const SameIdsScreen(), 'tool-same', then: () async {
         expect(find.text('Ridge'), findsOneWidget);
         expect(find.text('Old mill'), findsOneWidget);
         expect(find.text('Hilltop'), findsNothing);
+        expect(find.text('ID 0404'), findsOneWidget); // this radio's routes use two bytes
+        expect(sameIds(radio.people, 3), isEmpty);
       });
       radio.people.removeLast();
       expect(sameIds(radio.people, 1), isEmpty);
