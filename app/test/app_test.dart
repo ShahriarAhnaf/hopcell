@@ -1100,6 +1100,26 @@ void main() {
       expect(find.text('Command line'), findsOneWidget);
       await leave(t);
     });
+    testWidgets('someone on the map: chat, favourite, share and more', (t) async {
+      final robin = radio.people.first;
+      expect(robin.kind, Kind.person);
+      await open(t, shell(2), 'map-picked', then: () async {
+        showOnMap(robin);
+        await settle(t, 5);
+        expect(find.widgetWithText(FilledButton, 'Chat'), findsOneWidget);
+        final was = mesh.contact(robin.id)!.favourite;
+        await t.tap(find.text('Favourite'));
+        await settle(t, 5);
+        expect(mesh.contact(robin.id)!.favourite, !was);
+        await t.tap(find.text('Favourite'));
+        await settle(t, 5);
+        await t.tap(find.text('More'));
+        await settle(t, 5);
+        expect(find.text('Delete'), findsOneWidget);
+        await t.tapAt(const Offset(10, 10));
+        await settle(t, 5);
+      });
+    });
     for (final (name, w) in [
       ('repeater-settings', SectionScreen(ridge, 'Repeating')),
       ('repeater-lora', SectionScreen(ridge, 'LoRa radio')),

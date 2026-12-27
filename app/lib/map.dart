@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import 'cards.dart';
 import 'contacts.dart';
 import 'home.dart';
 import 'link.dart';
@@ -207,6 +208,25 @@ class _MapTabState extends State<MapTab> {
                         trailing: FilledButton(
                           onPressed: () => openContact(context, picked),
                           child: Text(switch (picked.kind) { Kind.person => 'Chat', Kind.room => 'Open', _ => 'Settings' }),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceEvenly,
+                          children: [
+                            TextButton.icon(
+                              onPressed: _radio.isOn ? () => unawaited(attempt(context, () => _radio.favourite(picked, !picked.favourite))) : null,
+                              icon: Icon(picked.favourite ? Icons.star : Icons.star_outline),
+                              label: const Text('Favourite'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => goTo(context, CardScreen(title: picked.name, link: picked.link, about: 'Scan it with HopCell or another MeshCore app.')),
+                              icon: const Icon(Icons.qr_code_2),
+                              label: const Text('Share'),
+                            ),
+                            TextButton.icon(onPressed: () => contactSheet(context, picked), icon: const Icon(Icons.more_horiz), label: const Text('More')),
+                          ],
                         ),
                       ),
                     ])
