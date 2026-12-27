@@ -17,6 +17,7 @@ import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart' show askText;
 import 'settings.dart';
+import 'signal_map.dart';
 import 'terrain.dart';
 
 final _radio = MeshRadio.instance;
@@ -212,8 +213,14 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
               ]),
             ),
             const Divider(height: 1),
-            for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert'), ('coverage', 'My coverage'), ('links', 'Who hears whom')])
-              SwitchListTile(title: Text(words), value: _things.shows(layer), onChanged: (v) => _things.show(layer, yes: v)),
+            for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert'), ('signal', 'Signal map'), ('coverage', 'Only what I recorded'), ('links', 'Who hears whom')])
+              SwitchListTile(title: Text(words), value: _things.shows(layer), onChanged: (v) {
+                _things.show(layer, yes: v);
+                // Two views of the same squares: one at a time.
+                if (v && layer == 'signal') _things.show('coverage', yes: false);
+                if (v && layer == 'coverage') _things.show('signal', yes: false);
+                if (v && layer == 'signal') unawaited(SignalMap.instance.sync().catchError((Object _) {}));
+              }),
             const Divider(height: 1),
             _sheetItem(sheet, Icons.route_outlined, 'Trace a path', onTrace),
             _sheetItem(sheet, Icons.draw_outlined, 'Draw a line', onDraw),

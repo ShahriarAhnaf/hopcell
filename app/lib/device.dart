@@ -139,6 +139,7 @@ class DeviceScreen extends StatelessWidget {
                           if (you == null) return say(context, 'Set a screen lock on this phone first.');
                           if (you) await _run(context, 'alone $v');
                         }),
+                        row('Signal map', 'What everyone recorded. Off: it is removed from this tower', () => _pick(context, 'Signal map', onOffWords, (v) => 'map $v')),
                         row('Place on the map', 'So that others see it and can ask to join', () => _place(context)),
                         row('Battery level', 'If nothing measures it. A low battery switches HaLow off', () => _type(context, 'Battery level (%)', '0 to 100', (v) => _between(v, 0, 100), (v) => 'battery $v')),
                       ] else ...[

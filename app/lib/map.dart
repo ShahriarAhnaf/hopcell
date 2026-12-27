@@ -21,8 +21,8 @@ import 'radio/radio.dart';
 import 'range.dart';
 import 'screens.dart';
 import 'settings.dart';
+import 'signal_map.dart';
 import 'terrain.dart';
-import 'tools.dart' show barsFor;
 
 final _wanted = ValueNotifier<String?>(null);
 final _things = MapThings.instance;
@@ -154,9 +154,11 @@ class _MapTabState extends State<MapTab> {
     _map.move(s.at!, 14);
   }
 
+  bool get _squares => _things.shows('signal') || _things.shows('coverage');
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([everything(), Networks.instance, _things, _trails, CanadaMap.instance, LiveShare.instance, Coverage.instance, Links.instance]),
+    listenable: Listenable.merge([everything(), Networks.instance, _things, _trails, CanadaMap.instance, LiveShare.instance, SignalMap.instance, Links.instance]),
     builder: (context, _) {
       final l = Look.of(context);
       final me = _me, middle = _middle, known = _known, spots = _spots;
@@ -185,9 +187,11 @@ class _MapTabState extends State<MapTab> {
               maxZoom: 18,
               backgroundColor: l.bg,
               interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
-              onTap: (_, _) {
+              onTap: (_, p) {
                 FocusManager.instance.primaryFocus?.unfocus();
+                final square = _picked == null && _squares ? SignalMap.instance.at(p, onlyMine: !_things.shows('signal')) : null;
                 setState(() => _picked = null);
+                if (square != null) squareSheet(context, square);
               },
               onLongPress: (_, p) => holdSheet(context, p, onReach: () => unawaited(_look(p)), putRadio: _canPutMe ? () => unawaited(_putMe(p)) : null),
             ),
@@ -201,8 +205,7 @@ class _MapTabState extends State<MapTab> {
               if (_things.shows('areas'))
                 CircleLayer(circles: [for (final a in _things.areas) CircleMarker(point: a.at, radius: a.metres.toDouble(), useRadiusInMeter: true, color: l.pine.withValues(alpha: .12), borderColor: l.pine, borderStrokeWidth: 1.5)]),
               if (_reach case final r?) OverlayImageLayer(overlayImages: [OverlayImage(bounds: r.bounds, imageProvider: MemoryImage(r.png))]),
-              if (_things.shows('coverage'))
-                CircleLayer(circles: [for (final s in Coverage.instance.spots) CircleMarker(point: s.at, radius: 6, color: (s.snr == null || barsFor(s.snr!) < 2 ? l.red : barsFor(s.snr!) < 4 ? l.blaze : l.ok).withValues(alpha: .75))]),
+              if (_squares) SignalLayer(onlyMine: !_things.shows('signal')),
               PolylineLayer(polylines: [
                 if (_things.shows('links')) for (final (a, b) in Links.instance.known) if (a.hasPlace && b.hasPlace) Polyline(points: [_at(a), _at(b)], strokeWidth: 2, color: l.pine),
                 if (_things.shows('lines')) for (final x in _things.lines) if (x.points.length > 1) Polyline(points: x.points, strokeWidth: 4, color: l.pine),

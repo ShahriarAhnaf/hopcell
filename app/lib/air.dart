@@ -1,8 +1,10 @@
 // What the tools ask of the air: the packets a radio hears, who is near, and the way to a repeater.
 // The formats are those of MeshCore's own firmware (github.com/meshcore-dev/MeshCore, MIT licence).
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 
 import 'radio/frames.dart';
@@ -42,6 +44,14 @@ class NearNode {
   final double hearsMe, heard; // signal to noise: how well it hears this radio, and the other way
   final int rssi;
   NearNode(this.key, this.kind, this.hearsMe, this.heard, this.rssi);
+}
+
+/// A repeater that passed one's own message on.
+class Echo {
+  final String id; // the start of its key
+  final double snr;
+  final int rssi;
+  Echo(this.id, this.snr, this.rssi);
 }
 
 class TraceStep {
@@ -161,6 +171,43 @@ class Air extends ChangeNotifier {
     } finally {
       unawaited(sub.cancel());
     }
+  }
+
+  /// Sends a short message to [c] and hears which repeaters pass it on within 5 seconds.
+  Future<List<Echo>> echoes(Channel c, DateTime now, {Duration wait = const Duration(seconds: 5)}) async {
+    _spend();
+    final stamp = now.millisecondsSinceEpoch ~/ 1000, text = 'HC ${hex(_newTag())}', all = <Echo>[];
+    final start = await firstBlock(c.secret, stamp, '${_radio.myName}: $text');
+    final sub = _radio.frames.listen((f) {
+      if (f.length < 4 || f[0] != 0x88) return;
+      final p = AirPacket.read(f, now);
+      if (p == null || p.type != 5 || !p.flood || p.way.isEmpty) return;
+      // After the route: one byte for the channel and two that prove the key, then the locked text.
+      final body = 3 + (f[3] & 3 == 0 ? 5 : 1) + 1 + p.idSize * p.way.length + 3;
+      if (f.length >= body + 16 && listEquals(f.sublist(body, body + 16), start)) all.add(Echo(p.way.last, p.snr, p.rssi));
+    });
+    try {
+      await _radio.ask([3, 0, c.number, ...le32(stamp), ...utf8.encode(text)], {0, 6});
+      await Future<void>.delayed(wait);
+      return all;
+    } finally {
+      unawaited(sub.cancel());
+    }
+  }
+
+  /// How a channel message begins once it is locked. MeshCore locks every 16 bytes by themselves with AES-128,
+  /// so its time and first letters are enough to know one's own message again.
+  @visibleForTesting
+  static Future<List<int>> firstBlock(List<int> secret, int stamp, String say) async {
+    final open = [...le32(stamp), 0, ...utf8.encode(say), ...List.filled(16, 0)].sublist(0, 16);
+    return oneBlock(secret, open);
+  }
+
+  @visibleForTesting
+  static Future<List<int>> oneBlock(List<int> secret, List<int> open) async {
+    // With an empty start, the first block of CBC is that same plain AES.
+    final box = await AesCbc.with128bits(macAlgorithm: MacAlgorithm.empty).encrypt(open, secretKey: SecretKey(secret), nonce: List.filled(16, 0));
+    return box.cipherText.sublist(0, 16);
   }
 
   /// Sends a packet along these repeaters, by their IDs, and back the same way. The last step is this

@@ -1,4 +1,4 @@
-// How far the radio reaches: a record of the signal where you went, a test while you walk, a look at other
+// How far the radio reaches: a test while you walk, a look at other
 // LoRa settings, and which repeaters hear each other.
 import 'dart:async';
 
@@ -13,114 +13,9 @@ import 'place.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'settings.dart';
+import 'signal_map.dart';
 
 final _radio = MeshRadio.instance;
-
-// --- The record ---
-
-/// The best signal in one square of about 100 metres. Null: a test got no answer there.
-class Spot {
-  final LatLng at;
-  final double? snr;
-  final DateTime seen;
-  const Spot(this.at, this.snr, this.seen);
-}
-
-class Coverage extends ChangeNotifier {
-  Coverage._();
-  static final Coverage instance = Coverage._();
-
-  static const most = 4000;
-  StreamSubscription<dynamic>? _sub;
-  bool get isOn => _sub != null;
-
-  Map<String, dynamic> get _all => (_radio.saved.app['coverage'] as Map?)?.cast<String, dynamic>() ?? {};
-
-  List<Spot> get spots => [
-    for (final e in _all.entries)
-      if ((e.key.split(' ').map(int.tryParse).toList(), e.value) case ([final int a, final int b], [final Object? snr, final int t])) Spot(LatLng((a + .5) / 1000, (b + .5) / 700), (snr as num?)?.toDouble(), DateTime.fromMillisecondsSinceEpoch(t * 1000)),
-  ];
-
-  Future<bool> start() async {
-    if (isOn) return true;
-    if (!await PhoneGps.instance.follow('coverage', 15)) return false;
-    _sub ??= _radio.frames.listen((f) {
-      if (f.length < 4 || f[0] != 0x88 || towerHeard(f.sublist(3)) == null) return;
-      add(PhoneGps.instance.last, FrameReader(f).i8() / 4, DateTime.now());
-    });
-    notifyListeners();
-    return true;
-  }
-
-  void stop() {
-    unawaited(_sub?.cancel());
-    _sub = null;
-    PhoneGps.instance.leave('coverage');
-    notifyListeners();
-  }
-
-  void add(Place? p, double? snr, DateTime now) {
-    if (p == null || p.metres > 50 || p.minutes > 1) return;
-    final all = _all, key = '${(p.lat * 1000).floor()} ${(p.lon * 700).floor()}', t = now.millisecondsSinceEpoch ~/ 1000, had = all[key];
-    // The best of a day. After that, what it is now counts.
-    if (had case [final num best, final int seen] when t - seen < 86400 && (snr == null || snr <= best)) return;
-    all[key] = [snr, t];
-    if (all.length > most) all.remove(all.keys.reduce((a, b) => ((all[a] as List)[1] as int) <= ((all[b] as List)[1] as int) ? a : b));
-    _radio.saved.app['coverage'] = all;
-    _radio.saved.changed('app');
-    notifyListeners();
-  }
-
-  void clear() {
-    _radio.saved.app.remove('coverage');
-    _radio.saved.changed('app');
-    notifyListeners();
-  }
-}
-
-class CoverageScreen extends StatelessWidget {
-  const CoverageScreen({super.key});
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Coverage.instance,
-    builder: (context, _) {
-      final c = Coverage.instance, all = c.spots, heard = all.where((s) => s.snr != null).length;
-      return Scaffold(
-        appBar: AppBar(title: const Text('Coverage recorder')),
-        body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Text('While it is on, your phone writes down how well your radio hears repeaters where you are. It only listens, and nothing leaves your phone. See it on the map: press Layers, then "My coverage".', style: softText(context, 15.5)),
-              const SizedBox(height: 20),
-              Text(all.isEmpty ? 'Nothing recorded yet' : '$heard ${heard == 1 ? 'place' : 'places'} with signal${all.length > heard ? ', ${all.length - heard} without' : ''}', style: smallTitle(context)),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: c.isOn
-                    ? c.stop
-                    : !_radio.isOn
-                    ? null
-                    : () async {
-                        if (!await c.start() && context.mounted) say(context, 'Android did not allow it to use your location.');
-                      },
-                child: Text(c.isOn ? 'Stop' : 'Start recording'),
-              ),
-              if (all.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                OutlinedButton(
-                  onPressed: () async {
-                    if (await sure(context, 'Delete the record?', 'Every place in it is removed from your phone.', 'Delete')) c.clear();
-                  },
-                  child: const Text('Delete the record'),
-                ),
-              ],
-            ],
-          ),
-        ),
-      );
-    },
-  );
-}
 
 // --- A test while I walk ---
 
@@ -177,7 +72,8 @@ class RangeTest extends ChangeNotifier {
       // The weaker of the two ways is what counts.
       final snr = answer?.map((s) => s.snr).reduce((a, b) => a < b ? a : b);
       tries.insert(0, RangeTry(now, snr, here == null || !c.hasPlace ? null : const Distance(roundResult: false).as(LengthUnit.Meter, here, LatLng(c.lat!, c.lon!))));
-      Coverage.instance.add(place, snr, now);
+      // No answer isn't written down: another repeater may work well there.
+      if (snr != null) SignalMap.instance.add(place, Found.answered, snr, c.key, now);
       if (tries.length >= most) stop();
     } on RadioRefused catch (_) {
       stop(); // this radio can't

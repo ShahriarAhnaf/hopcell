@@ -18,6 +18,7 @@ import 'radio/radio.dart';
 import 'safety.dart';
 import 'screens.dart';
 import 'settings.dart';
+import 'signal_map.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;
@@ -40,7 +41,8 @@ class ChannelsTab extends StatelessWidget {
     builder: (context, _) {
       final l = Look.of(context);
       int place(Channel c) => ofHopCell(c) && openToAll(c) ? 0 : c.isPublic ? 1 : 2;
-      final all = [..._radio.channels]
+      // The signal map uses one of its own while it records. Nobody talks there.
+      final all = [for (final c in _radio.channels) if (!SignalMap.instance.isOn || c.name != SignalMap.channel) c]
         ..sort((a, b) {
           if (place(a) != place(b)) return place(a) - place(b);
           return (lastIn(group: b)?.$2 ?? DateTime(1970)).compareTo(lastIn(group: a)?.$2 ?? DateTime(1970));

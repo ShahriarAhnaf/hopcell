@@ -50,6 +50,7 @@ import 'package:hopcell/remote.dart';
 import 'package:hopcell/safety.dart';
 import 'package:hopcell/screens.dart';
 import 'package:hopcell/settings.dart';
+import 'package:hopcell/signal_map.dart';
 import 'package:hopcell/terrain.dart';
 import 'package:hopcell/tools.dart';
 import 'package:hopcell/tower_tools.dart';
@@ -212,6 +213,31 @@ class PretendRadio extends Pipe {
     return [...parts, if (!line.endsWith(' check')) 'Saved. Restart to use it. Type: restart'];
   }
 
+  /// The signal map of its tower, as core/src/tower.cpp answers.
+  final towerMap = <(int, int), Square>{};
+  int mapSays = 0, loses = 0; // what it answers, and how many frames get lost
+  void _map(List<int> f) {
+    if (f[0] == 1) {
+      if (mapSays == 0) {
+        for (final s in Square.readAll(f.sublist(2))) {
+          towerMap[s.key] = towerMap[s.key]?.merge(s) ?? s;
+        }
+      }
+      return say([0xE7, 5, f[1], mapSays]);
+    }
+    final all = towerMap.values.where((s) => s.part == f[1]).toList(), check = Square.check(all);
+    if (mapSays != 0) return say([0xE7, 4, f[1], 0, 0, mapSays]);
+    if (hex(f.sublist(2)) == check.toRadixString(16).padLeft(8, '0')) return say([0xE7, 4, f[1], 0xFF, 0xFF, 0]);
+    for (var i = 0; i < all.length; i += 12) {
+      if (loses > 0) {
+        loses--;
+      } else {
+        say([0xE7, 3, f[1], for (final s in all.skip(i).take(12)) ...s.bytes]);
+      }
+    }
+    say([0xE7, 4, f[1], all.length >> 8, all.length & 255, 0]);
+  }
+
   static const asSet = {
     'get name': '> Ridge', 'get lat': '> 51.08', 'get lon': '> -103.9', 'get advert.loc': '> prefs', 'get owner.info': '> Jo|Call me', 'get radio': '> 910.525,62.5,7,5',
     'get tx': '> 22', 'get radio.rxgain': '> on', 'get dutycycle': '> 50.0%', 'get af': '> 1.0', 'get int.thresh': '> 0', 'get repeat': '> on', 'get flood.max': '> 64', 'get flood.max.unscoped': '> 64',
@@ -324,6 +350,8 @@ class PretendRadio extends Pipe {
           if (data[1] == 2) barn.note(utf8.decode(data.sublist(3)), 9, data[2], mine: true);
           if (data[1] == 3) barn.notes.removeWhere((n) => n[5] == data[5]);
           say([0xE6, 5, barn.board]);
+        case 0xE7:
+          _map(data.sublist(1));
         case 0xCC || 0xCD || 0xC9:
           _files(data);
           if (data[0] == 0xCD) return;
@@ -2133,10 +2161,15 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(place, (c) async => c.method == 'allow' || c.method == 'watch' ? true : null);
     });
     tearDown(() {
-      Coverage.instance.stop();
+      SignalMap.instance.stop();
       RangeTest.instance.stop();
       PhoneGps.instance.end();
-      for (final k in ['coverage', 'links', 'loraWas', 'hidden', 'pins']) {
+      radio
+        ..version = 5
+        ..towerMap.clear()
+        ..mapSays = 0
+        ..loses = 0;
+      for (final k in ['coverage', 'map', 'mapNew', 'mapTowers', 'mapAt', 'mapWay', 'mapTarget', 'mapShare', 'links', 'loraWas', 'hidden', 'pins']) {
         mesh.saved.app.remove(k);
       }
       radio.lora = PretendRadio.usualLora;
@@ -2220,33 +2253,176 @@ void main() {
       await (await Terrain.folder()).delete(recursive: true);
       Terrain.forget();
     });
-    testWidgets('the coverage recorder keeps the best of each place', (t) async {
+    test('a square is the same here as on the towers', () {
+      // The numbers of core/tests/node_tests.cpp.
+      const s = Square(56700, -81273, 1 | 4, -14, [0xAB], 20833);
+      expect(s.part, 11);
+      expect(hex(s.bytes), '00dd7cfec287ab00000105f25161');
+      expect(Square.check([s]), 0x54E2D4BE);
+      expect(Square.readAll(s.bytes).single.same(s), isTrue);
+      expect(Square.readAll([...s.bytes, 1, 2, 3]).length, 1);
+      // MeshMapper's own example: 3 by 3 of ours are its square 16816_-19718.
+      final o = Square.at(45.4045, -75.716, Found.heard, 1, const [1], DateTime.now());
+      expect(((o.y / 3).floor(), (o.x / 3).floor()), (16816, -19718));
+      // In any order the same, and a new season starts again.
+      const a = Square(1, 1, 1, 40, [7], 90 * 200), b = Square(1, 1, 32, Square.noSignal, [], 90 * 200 + 5), c = Square(1, 1, 32, Square.noSignal, [], 90 * 201);
+      expect(a.merge(b).same(b.merge(a)), isTrue);
+      expect((a.merge(b).main, a.merge(b).dB, a.merge(b).day), (Found.twoWay, 10.0, 18005));
+      expect(a.merge(c).same(c) && c.merge(a).same(c), isTrue);
+    });
+    test('the lock of a channel message', () async {
+      // The example of the AES standard, FIPS 197.
+      expect(hex(await Air.oneBlock(unhex('000102030405060708090a0b0c0d0e0f'), unhex('00112233445566778899aabbccddeeff'))), '69c4e0d86a7b0430d8cdb78070b4c55a');
+    });
+    testWidgets('the signal map records what it hears', (t) async {
       PhoneGps.instance.start();
       await connect(t);
-      final c = Coverage.instance;
-      void hear(int snr) => radio.say([0x88, snr * 4 & 255, 0xA0, 0x15, 2, 0x11, 4, 1, 2, 3]);
+      final m = SignalMap.instance..way = MapWay.listen;
+      void hear(int snr, {int rssi = -96, int first = 0x15}) => radio.say([0x88, snr * 4 & 255, rssi & 255, first, 2, 0x11, 4, 1, 2, 3]);
       hear(9);
-      expect(await c.start(), isTrue);
+      expect(await m.start(), isTrue);
       hear(9);
-      expect(c.spots, isEmpty); // no place yet
+      expect(m.mine, isEmpty); // no place yet
       await gps(t, 51.0201);
       hear(3);
       hear(7);
       hear(5);
-      expect([for (final s in c.spots) s.snr], [7]);
-      expect(const Distance().as(LengthUnit.Meter, c.spots.single.at, const LatLng(51.0201, -104.03)), lessThan(100));
+      hear(12, rssi: -20); // a repeater in the same car
+      hear(12, first: 0x09); // a private message: not one of the two types that count
+      expect([for (final s in m.mine) (s.dB, hex(s.who), s.main)], [(7.0, '04', Found.heard)]);
+      expect(m.at(const LatLng(51.0201, -104.03)), isNotNull);
       await gps(t, 51.05, 400); // too rough
       hear(9);
       await gps(t, 51.03);
       radio.say([0x88, 40, 0xC0, 0x15, 0, 1, 2, 3]); // someone's own radio, not a repeater
-      expect(c.spots.length, 1);
+      expect(m.mine.length, 1);
       hear(-4);
-      expect(c.spots.length, 2);
-      c.stop();
+      expect(m.mine.length, 2);
+      m.stop();
       await gps(t, 51.06);
       hear(9);
-      expect(c.spots.length, 2);
+      expect(m.mine.length, 2);
+      m.clear();
+      expect(m.mine, isEmpty);
       await leave(t);
+    });
+    testWidgets('the signal map asks and sends in turn, once in each place', (t) async {
+      PhoneGps.instance.start();
+      await connect(t);
+      final m = SignalMap.instance..way = MapWay.hybrid;
+      radio.texts.clear();
+      expect(await m.start(), isTrue);
+      var clock = DateTime.now();
+      Future<void> next({List<int>? echo}) async {
+        Air.instance.rested();
+        clock = clock.add(const Duration(seconds: 31));
+        unawaited(m.look(clock));
+        for (var i = 0; i < 5; i++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+          await t.pump();
+        }
+        if (echo != null) {
+          final c = mesh.channels.firstWhere((c) => c.name == SignalMap.channel);
+          final start = (await t.runAsync(() => Air.firstBlock(c.secret, clock.millisecondsSinceEpoch ~/ 1000, '${mesh.myName}: ${radio.texts.last}')))!;
+          radio.say([0x88, 24, 0xA6, 0x15, 2, ...echo, 9, 9, 9, ...start, 1, 2, 3]);
+          radio.say([0x88, 60, 0xA6, 0x15, 2, 0x11, 0x22, 9, 9, 9, ...start.reversed, 1, 2, 3]); // someone else's
+        }
+        await t.pump(const Duration(seconds: 9));
+        await t.pump();
+      }
+
+      await gps(t, 51.02);
+      await next(echo: [0x11, 0x05]);
+      expect(radio.texts.length, 1);
+      expect(radio.texts.single, startsWith('HC '));
+      final first = m.at(const LatLng(51.02, -104.03))!;
+      expect((first.main, first.kinds & Found.dropped.bit), (Found.twoWay, 0));
+      expect(m.said, '1 repeater passed the message on.');
+      await next(); // not moved
+      expect(radio.sent.where((f) => f[0] == 55), isEmpty);
+      await gps(t, 51.03);
+      await next();
+      expect(radio.sent.where((f) => f[0] == 55).length, 1);
+      expect(m.at(const LatLng(51.03, -104.03))!.main, Found.answered);
+      await gps(t, 51.04);
+      await next(); // a message again, and nobody passes it on
+      expect(radio.texts.length, 2);
+      expect((m.at(const LatLng(51.04, -104.03))!.main, m.said), (Found.dropped, 'No repeater passed the message on.'));
+      // Where it is green already, no message goes out.
+      await gps(t, 51.05);
+      await next();
+      await gps(t, 51.02);
+      await next();
+      expect(radio.texts.length, 2);
+      m.way = MapWay.messages;
+      await gps(t, 51.03);
+      await next();
+      expect(radio.texts.length, 3);
+      await gps(t, 51.02);
+      await next();
+      expect((radio.texts.length, m.said), (3, 'This square is known already. It waits for the next one.'));
+      m
+        ..target = mesh.contacts.firstWhere((c) => c.name == 'Hilltop')
+        ..way = MapWay.trace;
+      await gps(t, 51.07);
+      await next();
+      expect((m.at(const LatLng(51.07, -104.03))!.main, m.said), (Found.answered, 'Hilltop answered.'));
+      expect(mesh.channels.any((c) => c.name == SignalMap.channel), isTrue);
+      m.stop();
+      await t.pump(const Duration(seconds: 1));
+      expect(mesh.channels.any((c) => c.name == SignalMap.channel), isFalse);
+      await leave(t);
+    });
+    testWidgets('the signal map goes to the tower and back', (t) async {
+      await connect(t);
+      radio
+        ..version = 7
+        ..status(tower: false);
+      final m = SignalMap.instance, now = DateTime.now();
+      Future<void> sync() async {
+        unawaited(m.sync());
+        for (var i = 0; i < 12; i++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      for (var i = 0; i < 30; i++) {
+        m.add(Place(51 + i * .002, -104, 5, 0), Found.answered, 4, [5], now);
+      }
+      await sync();
+      expect((m.problem, m.waiting), ('Update your radio\'s firmware to share the map.', 30));
+      radio
+        ..version = 8
+        ..status(tower: false);
+      // Others have been elsewhere, many of them in one part.
+      for (var i = 0; i < 40; i++) {
+        final s = Square(56000, -80000 + 16 * i, Found.twoWay.bit, 30, const [9], dayOf(now));
+        radio.towerMap[s.key] = s;
+      }
+      radio.loses = 1; // it notices, and asks again
+      await sync();
+      expect((m.problem, m.waiting, radio.towerMap.length, m.towers.length), ('', 0, 70, 70));
+      expect(m.mine.length, 30);
+      // Nothing new: no squares travel.
+      radio.sent.clear();
+      await sync();
+      expect(radio.sent.where((f) => f[0] == 0xE7).length, 16);
+      // What is recorded while it isn't shared never leaves the phone.
+      m.share = false;
+      m.add(const Place(52, -104, 5, 0), Found.heard, 4, [5], now);
+      m.share = true;
+      await sync();
+      expect((radio.towerMap.length, m.mine.length), (70, 31));
+      radio.mapSays = 1;
+      m.add(const Place(53, -104, 5, 0), Found.heard, 4, [5], now);
+      await sync();
+      expect((m.problem, m.waiting), ('The owner of this tower doesn\'t keep the map on it.', 1));
+      await leave(t);
+    });
+    test('the old record stays, and stays on the phone', () {
+      mesh.saved.app['coverage'] = <String, dynamic>{'51020 -72821': [7.0, 1798000000], '51030 -72821': [null, 1798000000]};
+      expect([for (final s in SignalMap.instance.mine) (s.dB, s.main)], [(7.0, Found.heard)]);
+      expect((SignalMap.instance.waiting, mesh.saved.app.containsKey('coverage')), (0, false));
     });
     testWidgets('the range test asks once a minute and stops by itself', (t) async {
       PhoneGps.instance.start();
@@ -2374,7 +2550,24 @@ void main() {
       await leave(t);
     });
     testWidgets('the backup page', (t) => open(t, BackupScreen(found: Backup(now, const {}, [person(1, 'Robin')], const [], const {'name': 'Jordan', 'khz': 910525, 'hz': 62500, 'sf': 7, 'cr': 5, 'power': 20, 'knobs': <String, dynamic>{}})), 'reach-backup'));
-    testWidgets('the coverage page', (t) => open(t, const CoverageScreen(), 'reach-coverage'));
+    for (final dark in [false, true]) {
+      testWidgets('the signal map page${dark ? ', at night' : ''}', (t) => open(t, const SignalMapScreen(), 'reach-coverage${dark ? '-night' : ''}', dark: dark, ready: () {
+        radio.version = 8;
+        radio.status(tower: false);
+        for (var i = 0; i < 9; i++) {
+          SignalMap.instance.add(Place(51.0 + i * .002, -104.06, 5, 0), Found.twoWay, 5, [4], DateTime.now());
+        }
+      }, then: () async {
+        await tap(t, find.byTooltip('Update now'));
+        expect(find.text('From the towers: 9 squares'), findsOneWidget);
+        expect(radio.towerMap.length, 9);
+        await tap(t, find.text('How it tests'));
+        await t.pump(const Duration(seconds: 1));
+        await tap(t, find.text('Questions'));
+        await t.pump(const Duration(seconds: 1));
+        expect(SignalMap.instance.way, MapWay.questions);
+      }));
+    }
     testWidgets('the LoRa scan page', (t) => open(t, const LoraScanScreen(), 'reach-scan'));
     testWidgets('the range page', (t) => open(t, const RangeScreen(), 'reach-range', then: () async {
       await tap(t, find.text('Start'));
@@ -2387,11 +2580,13 @@ void main() {
     }));
     testWidgets('coverage and links on the map', (t) => open(t, const Scaffold(body: MapTab(ground: SizedBox.expand())), 'reach-map', ready: () {
       MapThings.instance
-        ..show('coverage', yes: true)
+        ..show('signal', yes: true)
         ..show('links', yes: true);
       Links.instance.add(['05', '04'], DateTime.now());
-      for (var i = 0; i < 30; i++) {
-        Coverage.instance.add(Place(51.0 + i * .002, -104.06 + i * .003, 5, 0), i % 7 == 6 ? null : 11 - i * .6, DateTime.now());
+      // A drive: green near the repeaters, then answers only, then nothing.
+      for (var i = 0; i < 160; i++) {
+        final what = i < 60 ? Found.twoWay : i < 90 ? Found.answered : i < 130 ? Found.heard : Found.dropped;
+        SignalMap.instance.add(Place(51.0 + i * .0006 + sin(i / 9) * .004, -104.08 + i * .0011, 5, 0), what, what == Found.dropped ? null : 11 - i * .1, [4], DateTime.now());
       }
     }, then: () async {
       await t.longPressAt(const Offset(200, 420));
