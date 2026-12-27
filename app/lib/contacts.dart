@@ -123,17 +123,9 @@ class _ContactsTabState extends State<ContactsTab> {
                   ),
                 )
               else
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  sliver: SliverList.builder(
-                    itemCount: shown.length,
-                    itemBuilder: (context, i) => Material(
-                      color: l.card,
-                      clipBehavior: Clip.antiAlias,
-                      borderRadius: BorderRadius.vertical(top: Radius.circular(i == 0 ? 16 : 0), bottom: Radius.circular(i == shown.length - 1 ? 16 : 0)),
-                      child: Column(children: [if (i > 0) Divider(height: 1, thickness: 1, color: l.line), _row(shown[i])]),
-                    ),
-                  ),
+                SliverList.builder(
+                  itemCount: shown.length,
+                  itemBuilder: (context, i) => Column(children: [if (i > 0) Divider(height: 1, thickness: 1, color: l.line), _row(shown[i])]),
                 ),
               const SliverToBoxAdapter(child: SizedBox(height: 96)),
             ],

@@ -16,13 +16,13 @@ class Look {
     required this.onPine, required this.mist, required this.blaze, required this.onBlaze, required this.ok, required this.red,
   });
 
-  /// Day: dark ink on a pale ground, to be read in the sun.
+  /// Plain white, or plain black at night, with nothing behind the text.
   static const day = Look._(
-    bg: Color(0xFFE6ECEA), card: Color(0xFFF9FBFA), ink: Color(0xFF0F2A27), soft: Color(0xFF50655F), line: Color(0xFFC9D4D0), pine: Color(0xFF12564B),
+    bg: Color(0xFFFFFFFF), card: Color(0xFFFFFFFF), ink: Color(0xFF0F2A27), soft: Color(0xFF50655F), line: Color(0xFFDDE2E0), pine: Color(0xFF12564B),
     onPine: Color(0xFFF4FAF7), mist: Color(0xFFD3E3DD), blaze: Color(0xFFC9410B), onBlaze: Color(0xFFFFFFFF), ok: Color(0xFF1E7F45), red: Color(0xFFB3231B),
   );
   static const night = Look._(
-    bg: Color(0xFF0C1715), card: Color(0xFF152522), ink: Color(0xFFE6F0EC), soft: Color(0xFF9DB3AC), line: Color(0xFF28403A), pine: Color(0xFF7CCBB4),
+    bg: Color(0xFF121212), card: Color(0xFF121212), ink: Color(0xFFE6F0EC), soft: Color(0xFF9DB3AC), line: Color(0xFF333837), pine: Color(0xFF7CCBB4),
     onPine: Color(0xFF08231D), mist: Color(0xFF1D3A34), blaze: Color(0xFFFF8A4C), onBlaze: Color(0xFF2B0F00), ok: Color(0xFF6BD492), red: Color(0xFFFF8379),
   );
   static Look of(BuildContext c) => Theme.of(c).brightness == Brightness.dark ? night : day;
@@ -201,14 +201,14 @@ class CountBadge extends StatelessWidget {
 /// Rows that belong together.
 class Panel extends StatelessWidget {
   final List<Widget> children;
-  final EdgeInsets margin;
-  const Panel({super.key, required this.children, this.margin = const EdgeInsets.symmetric(horizontal: 16)});
+  final EdgeInsets? margin; // without one it goes from edge to edge
+  const Panel({super.key, required this.children, this.margin});
   @override
   Widget build(BuildContext context) => Padding(
-    padding: margin,
+    padding: margin ?? EdgeInsets.zero,
     child: Material(
       color: Look.of(context).card,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: margin == null ? null : BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
       child: Column(
         mainAxisSize: MainAxisSize.min,

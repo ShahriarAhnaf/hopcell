@@ -354,7 +354,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     final first = before == null || before.mine || before.who != i.who;
     final day = before == null || !DateUtils.isSameDay(before.at, i.at);
     final ink = i.mine ? l.onPineBubble : l.ink;
-    final back = i.mine ? l.pineBubble : l.card;
+    final back = i.mine ? l.pineBubble : l.theirBubble;
 
     Widget inside;
     if (i.voice != null) {
@@ -587,5 +587,6 @@ class _LinkedTextState extends State<LinkedText> {
 
 extension on Look {
   Color get pineBubble => this == Look.night ? const Color(0xFF1F4D44) : pine;
+  Color get theirBubble => this == Look.night ? const Color(0xFF2A2D2C) : const Color(0xFFEEF0EF);
   Color get onPineBubble => this == Look.night ? ink : onPine;
 }

@@ -86,7 +86,7 @@ class _MapTabState extends State<MapTab> {
               initialZoom: middle == null ? 3 : 11,
               minZoom: 2,
               maxZoom: 18,
-              backgroundColor: l.mist,
+              backgroundColor: l.bg,
               interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
               onTap: (_, _) {
                 FocusManager.instance.primaryFocus?.unfocus();

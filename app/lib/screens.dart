@@ -94,7 +94,7 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
   }
 
   Future<void> _call() async {
-    HapticFeedback.heavyImpact();
+    unawaited(HapticFeedback.heavyImpact());
     final place = _place();
     List<String> said;
     try {

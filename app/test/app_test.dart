@@ -230,7 +230,10 @@ Future<void> connect([WidgetTester? t]) async {
   radio.open();
   link.listen();
   await mesh.start(radio, const LastRadio('network', 'pretend:5000', 'HopCell Jordan'));
-  if (t != null) await t.pump(const Duration(seconds: 5));
+  // More than once: some steps wait for something outside the test's own clock.
+  for (var i = 0; t != null && i < 6; i++) {
+    await t.pump(const Duration(seconds: 1));
+  }
 }
 
 /// Every test ends without a radio, and without clocks that still run.
@@ -381,7 +384,7 @@ void main() {
     await connect(t);
     await t.pumpWidget(app(const HopShell()));
     await t.pump(const Duration(seconds: 1));
-    for (final (name, row) in [('Channels', 'Family'), ('Contacts', 'Robin'), ('Settings', 'Network access')]) {
+    for (final (name, row) in [('Channels', 'Family'), ('Contacts', 'Robin'), ('Settings', 'Test a tower spot')]) {
       await t.tap(find.descendant(of: find.byType(HopNav), matching: find.text(name)));
       await t.pump(const Duration(seconds: 1));
       expect(find.text(row).hitTestable(), findsOneWidget);
@@ -545,6 +548,9 @@ void main() {
     testWidgets('a reply names who it is for', (t) async {
       talked();
       await connect(t);
+      t.view.physicalSize = const Size(1080, 2400);
+      t.view.devicePixelRatio = 2.6;
+      addTearDown(t.view.reset);
       await t.pumpWidget(app(ConversationScreen(group: radio.groups[3])));
       await t.pump(const Duration(seconds: 1));
       await t.longPress(find.text('Supper is at six'));
@@ -885,7 +891,7 @@ void main() {
   });
   testWidgets('Public has no file button', (t) async {
     await connect(t);
-    for (final (screen, n) in [(ConversationScreen(group: radio.groups[1]), 0), (ConversationScreen(group: radio.groups[0]), 0), (ConversationScreen(group: radio.groups[2]), 1), (ConversationScreen(person: radio.people.first), 1)]) {
+    for (final (screen, n) in [(ConversationScreen(group: radio.groups[1]), 0), (ConversationScreen(group: radio.groups[0]), 0), (ConversationScreen(group: radio.groups[2]), 0), (ConversationScreen(group: radio.groups[3]), 1), (ConversationScreen(person: radio.people.first), 1)]) {
       await t.pumpWidget(MaterialApp(theme: hopTheme(Look.day), home: screen));
       await t.pump(const Duration(seconds: 1));
       expect(find.byTooltip('Send a photo or file'), n == 0 ? findsNothing : findsOneWidget);
