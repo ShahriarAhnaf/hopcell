@@ -200,6 +200,7 @@ class PretendRadio extends Pipe {
   final _start = <int>[]; // of a line that comes in parts
   bool empty = false, hopcell = true, helps = true;
   bool gone = false; // the connection just broke, and the app doesn't know yet
+  bool stuck = false; // takes a line, and never says that it was sent
   int battery = 4000; // millivolts
   int version = 5, share = 0;
   double lat = 51.01, lon = -104;
@@ -306,6 +307,7 @@ class PretendRadio extends Pipe {
   @override
   Future<void> send(Uint8List data) async {
     if (_ended.isCompleted || gone) throw const SocketException.closed();
+    if (stuck) return Completer<void>().future;
     sent.add(data);
     scheduleMicrotask(() {
       if (refused.contains(data[0])) return say([1, 1]);
@@ -4166,6 +4168,21 @@ void main() {
       expect(await link.ask('report'), isEmpty);
       expect(link.events.last, contains('Command not sent'));
       radio.gone = false;
+      await leave(t);
+    });
+    testWidgets('a line that got stuck does not hold up the next connection', (t) async {
+      await connect(t);
+      radio.status(tower: false);
+      radio.stuck = true;
+      addTearDown(() => radio.stuck = false);
+      unawaited(link.ask('id'));
+      await t.pump(const Duration(seconds: 1));
+      radio.stuck = false;
+      await connect(t);
+      radio.status(tower: false);
+      final id = link.ask('id');
+      await t.pump(const Duration(seconds: 1));
+      expect(await id, contains('request code K7QF-2M9X'));
       await leave(t);
     });
     testWidgets('a network with hundreds of admins, and two questions at once', (t) async {

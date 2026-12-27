@@ -179,6 +179,7 @@ class HopCellLink extends ChangeNotifier {
       event('Radio disconnected');
       notifyListeners();
     } else if (!_wasConnected && radio.isOn) {
+      _typing = Future.value(); // a line that got stuck in the last connection must not hold up this one
       event('Radio connected');
     }
     _wasConnected = radio.isOn;
