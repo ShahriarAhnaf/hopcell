@@ -345,6 +345,7 @@ class RadioNode : public Node {
   void played(const Id& from, const MessageId& recording);
   // Text to every admin, and to Public. Returns how many admins it is going to.
   size_t call_for_help(const std::string& place);
+  static constexpr const char* no_place = "No location available";
   static std::string help_text(const std::string& name, const std::string& place);
   bool send_news(EmergencyStep step, const Id& person = {});
 

@@ -32,14 +32,15 @@ class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
 
     private fun allowed() = activity.allowed(Manifest.permission.ACCESS_FINE_LOCATION) || activity.allowed(Manifest.permission.ACCESS_COARSE_LOCATION)
 
-    private fun words(l: Location) = mapOf("lat" to l.latitude, "lon" to l.longitude, "metres" to l.accuracy.toDouble())
+    private fun words(l: Location) = mapOf("lat" to l.latitude, "lon" to l.longitude, "metres" to l.accuracy.toDouble(), "minutes" to age(l) / 60e9)
 
-    /** A place from the last two minutes, if the phone has one. */
+    private fun age(l: Location) = SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos
+
+    /** The newest place the phone has, however old. The app doesn't send old ones. */
     @SuppressLint("MissingPermission")
     private fun known(): Map<String, Double>? = phone.allProviders
         .mapNotNull { try { phone.getLastKnownLocation(it) } catch (e: Exception) { null } }
-        .filter { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 120_000_000_000L }
-        .minByOrNull { it.accuracy }?.let { words(it) }
+        .minByOrNull { age(it) }?.let { words(it) }
 
     /** The first place within 50 m, or the best one after 45 seconds. */
     @SuppressLint("MissingPermission")
@@ -56,6 +57,7 @@ class Place(private val activity: MainActivity, messenger: BinaryMessenger) {
         }
         listener = object : LocationListener {
             override fun onLocationChanged(l: Location) {
+                if (age(l) >= 15 * 60_000_000_000L) return // some phones first repeat an old one
                 if (best == null || l.accuracy < best!!.accuracy) best = l
                 if (l.accuracy <= 50) end()
             }

@@ -357,7 +357,7 @@ extern "C" void app_main() {
   events.turned_by = [&](int n) { if (handset) handset->turned_by(n); };
   events.lora = [&](const uint8_t* b, size_t n) { modem.read(b, n); };
   events.gps = [&](const Gps& g) {
-    if (g.have_place && handset) handset->set_place(g.lat, g.lon);
+    if (g.have_place && handset) handset->measured(g.lat, g.lon);
     const Time now = node->now();
     if (g.time > 1767225600 && (now < g.time - 2 || now > g.time + 2)) node->set_time(g.time);
   };

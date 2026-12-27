@@ -60,7 +60,9 @@ static void gps_and_battery() {
   feed("GPRMC,123519.00,V,,,,,,,230326,,,N");
   feed("GPRMC,,A,,,,,,,,,,N");
   for (char c : std::string("$GPRMC,123519.00,A,4807.03800,N,01131.00000,E,022.4,084.4,230326,,,A*00\r\n")) news += g.read(c);
-  CHECK(news == 2);
+  CHECK(news == 2 && g.have_place);
+  feed("GPRMC,123519.00,A,,,,,022.4,084.4,230326,,,A");
+  CHECK(news == 3 && !g.have_place);  // the time, and no place
   for (int i = 0; i < 20000; i++) { uint8_t c; random_bytes(&c, 1); g.read(char(c)); }
   for (bool iron : {false, true}) {
     int last = 0;
@@ -524,6 +526,26 @@ static void help_over_lora() {
   air.clear();
   wait(200);
   CHECK(air.empty());  // answered, so it stops
+  // The radio's own button says only what GPS measured in the last 15 minutes, and how old that is.
+  b.h->lora_send = [&](const Bytes&) { return true; };
+  auto pressed = [&] {
+    air.clear();
+    b.messages();
+    a.h->emergency_held();
+    wait(3);
+    for (const auto& p : air) b.h->mesh.receive(p);
+    const auto m = b.messages();
+    return m.empty() ? std::string() : tail(m[0], 16);
+  };
+  const std::string start = "*** EMERGENCY. Ana needs help. ";
+  a.ask(Bytes{14, 0x40, 0x31, 0xED, 0x02, 0xC0, 0x20, 0xA8, 0xF8});  // the place its owner chose isn't one
+  CHECK(pressed() == start + "No location available. No GPS lock.");
+  a.h->measured(49100000, -123200000);
+  CHECK(pressed() == start + "At 49.10000, -123.20000. Last GPS lock: under 1 min ago");
+  wait(9 * 60);
+  CHECK(pressed() == start + "At 49.10000, -123.20000. Last GPS lock: 9 min ago");
+  wait(6 * 60);
+  CHECK(pressed() == start + "No location available. Last GPS lock: 15 min ago");
 }
 
 // What a hub on the USB cable uses, and how people show up in each other's contacts.

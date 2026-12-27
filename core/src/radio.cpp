@@ -350,7 +350,7 @@ bool RadioNode::send_news(EmergencyStep step, const Id& person) {
 }
 
 std::string RadioNode::help_text(const std::string& name, const std::string& place) {
-  return ("EMERGENCY. " + name + " needs help." + (place.empty() ? " Place unknown." : " At " + place)).substr(0, max_text);
+  return ("EMERGENCY. " + name + " needs help." + (place.empty() ? std::string(" ") + no_place + ". No GPS lock." : (place.rfind(no_place, 0) == 0 ? " " : " At ") + place)).substr(0, max_text);
 }
 
 size_t RadioNode::call_for_help(const std::string& place) {

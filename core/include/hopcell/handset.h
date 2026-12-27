@@ -99,7 +99,8 @@ class Handset : public DeviceSettings {
   void emergency_held();                     // after 3 seconds
   void contact_closed();
   size_t selected() const { return selected_; }
-  void set_place(int32_t lat, int32_t lon) { lat_ = lat; lon_ = lon; }  // from GPS
+  void set_place(int32_t lat, int32_t lon) { lat_ = lat; lon_ = lon; }  // chosen by its owner
+  void measured(int32_t lat, int32_t lon) { set_place(lat, lon); fix_ = {lat, lon, seconds_, true}; }  // from GPS
 
   std::function<void(Signal, int)> on_signal;
   std::function<bool(const Incoming&)> on_sound;       // for a speaker on the radio itself. True if it plays
@@ -187,6 +188,10 @@ class Handset : public DeviceSettings {
   uint8_t app_version_ = 0;
   uint32_t seconds_ = 0, last_status_ = 0;
   int32_t lat_ = 0, lon_ = 0;
+  // An emergency only ever says a place that GPS measured in the last 15 minutes.
+  static constexpr uint32_t fix_lasts = 15 * 60;
+  struct Fix { int32_t lat = 0, lon = 0; uint32_t at = 0; bool known = false; } fix_;
+  std::string last_fix() const;
 };
 
 // The app's side of a tower: commands, status and updates. A tower has no messages of its own.

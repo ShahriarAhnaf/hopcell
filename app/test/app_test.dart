@@ -1287,7 +1287,7 @@ void main() {
       mesh.setAlerts(public, Alerts.mentions);
       expect([wanted(public, 'Hi'), wanted(public, 'Hi @Jordan'), wanted(robin, 'Hi')], [false, true, true]);
       mesh.setAlerts(public, Alerts.muted);
-      for (final sos in ['SOS. EMERGENCY. I need help.', 'SOS. I am at 51.02000, -104.03000, within 12 m.', '*** EMERGENCY. Robin needs help.']) {
+      for (final sos in ['SOS. EMERGENCY. I need help.', 'SOS. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: under 1 min ago.', '*** EMERGENCY. Robin needs help.']) {
         expect(wanted(public, sos), isTrue); // rings in a muted channel
       }
       expect(wanted(public, 'What does SOS. mean'), isFalse);
@@ -1454,7 +1454,7 @@ void main() {
       known = found = null;
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('hopcell/place'), (c) async => c.method == 'known' ? known : found);
     });
-    const spot = {'lat': 51.02, 'lon': -104.03, 'metres': 11.2};
+    const spot = {'lat': 51.02, 'lon': -104.03, 'metres': 11.2, 'minutes': 0.4};
 
     List<int> numbers() => [for (final f in radio.sent) if (f[0] == 3) f[2]];
     bool called() => radio.sent.any((f) => f[0] == 0xC1 && utf8.decode(f.sublist(1)).startsWith('emergency'));
@@ -1479,7 +1479,7 @@ void main() {
         await hold(t, radio.groups[n]);
         expect(called(), isTrue);
         expect(numbers(), [0]);
-        expect(radio.texts.single, 'SOS. EMERGENCY. I need help. I am at 51.02000, -104.03000, within 12 m.');
+        expect(radio.texts.single, 'SOS. EMERGENCY. I need help. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: under 1 min ago.');
         expect(find.textContaining('Calling for help'), findsOneWidget);
         expect(find.textContaining('over LoRa'), findsOneWidget);
         await leave(t);
@@ -1506,19 +1506,38 @@ void main() {
       await hold(t, radio.groups[0]);
       expect(called(), isFalse);
       expect(numbers(), [0, 0]);
-      expect(radio.texts, ['SOS. EMERGENCY. I need help.', 'SOS. I am at 51.02000, -104.03000, within 12 m.']);
+      expect(radio.texts, ['SOS. EMERGENCY. I need help. No location available. No GPS lock.', 'SOS. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: under 1 min ago.']);
       expect(find.textContaining('SOS sent to Public over LoRa'), findsOneWidget);
       expect(find.textContaining('Your place was sent too'), findsOneWidget);
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/sos-sent.png'));
       await leave(t);
     });
-    testWidgets('without GPS it sends the saved place, and says so', (t) async {
+    testWidgets('a place from 9 minutes ago says so, and a newer one follows', (t) async {
+      radio.hopcell = false;
+      addTearDown(() => radio.hopcell = true);
+      known = {...spot, 'minutes': 9.7};
+      found = spot;
+      await connect(t);
+      await hold(t, radio.groups[0]);
+      expect(radio.texts, ['SOS. EMERGENCY. I need help. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: 9 min ago.', 'SOS. I am at 51.02000, -104.03000, within 12 m. Last GPS lock: under 1 min ago.']);
+      await leave(t);
+    });
+    testWidgets('an older place, or the one saved in the radio, is never sent', (t) async {
+      known = found = {...spot, 'minutes': 15.0};
       radio.hopcell = false;
       addTearDown(() => radio.hopcell = true);
       await connect(t);
       await hold(t, radio.groups[0]);
-      expect(radio.texts.last, startsWith('SOS. I may be at 51.01000, -104.00000.'));
-      expect(find.textContaining('could not find you'), findsOneWidget);
+      expect(radio.texts, ['SOS. EMERGENCY. I need help. No location available. Last GPS lock: 15 min ago.']);
+      expect(find.textContaining('No location available'), findsWidgets);
+      await leave(t);
+    });
+    testWidgets('a HopCell radio is not given the saved place either', (t) async {
+      radio.helps = true;
+      await connect(t);
+      radio.status(tower: false);
+      await hold(t, radio.groups[2]);
+      expect([for (final f in radio.sent) if (f[0] == 0xC1 && utf8.decode(f.sublist(1)).startsWith('emergency')) utf8.decode(f.sublist(1))], ['emergency']);
       await leave(t);
     });
     testWidgets('never says it went out when it did not', (t) async {

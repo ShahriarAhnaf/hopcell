@@ -287,7 +287,7 @@ class _PlaceScreenState extends State<PlaceScreen> {
           const SizedBox(height: 8),
           Text('On the Map tab you can hold your finger on a place to put it here.', style: softText(context, 15.5)),
           if (_link.isHopCell)
-            Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text('Goes out when you tell others you are here, and to the admins in an emergency.', style: softText(context, 15.5)))
+            Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text('Goes out when you tell others you are here. An emergency uses GPS instead.', style: softText(context, 15.5)))
           else
             SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Share it with others'), subtitle: const Text('Everyone who hears your radio can see it on their map'), value: _share, onChanged: (v) => setState(() => _share = v)),
           const SizedBox(height: 12),

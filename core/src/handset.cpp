@@ -462,8 +462,16 @@ static std::string degrees(int32_t v) {
   return b;
 }
 
+// The place for an emergency, and how old it is. Empty: GPS has never found one.
+std::string Handset::last_fix() const {
+  if (!fix_.known) return "";
+  const uint32_t age = seconds_ - fix_.at, m = age / 60;
+  const std::string ago = m < 1 ? "under 1 min" : m < 120 ? std::to_string(m) + " min" : m < 48 * 60 ? std::to_string(m / 60) + " h" : std::to_string(m / 1440) + " days";
+  return (age < fix_lasts ? degrees(fix_.lat) + ", " + degrees(fix_.lon) : std::string(RadioNode::no_place)) + ". Last GPS lock: " + ago + " ago";
+}
+
 void Handset::emergency_held() {
-  command("emergency " + (lat_ || lon_ ? degrees(lat_) + ", " + degrees(lon_) : ""));
+  command("emergency");
   if (on_signal) on_signal(Signal::sent, 0);
 }
 
@@ -538,6 +546,7 @@ void Handset::call_again_over_lora() {
 void Handset::command(const std::string& line) {
   std::string rest = line;
   const std::string word = first_word(rest);
+  if (word == "emergency" && rest.empty() && fix_.known) return command("emergency " + last_fix());
   if (word == "emergency" && rest != "open" && rest != "close") call_over_lora(rest);
   if (settings_command(word, rest)) {
     return;

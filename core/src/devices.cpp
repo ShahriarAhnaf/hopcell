@@ -150,6 +150,7 @@ bool Gps::read(char c) {
     return true;
   };
   int32_t a = 0, o = 0;
+  have_place = false;  // an old place is never passed off as a new one
   if (place(f[2], 2, f[3].empty() ? ' ' : f[3][0], a) && place(f[4], 3, f[5].empty() ? ' ' : f[5][0], o)) { lat = a; lon = o; have_place = true; }
   return true;
 }

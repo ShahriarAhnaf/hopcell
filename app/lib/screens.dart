@@ -105,11 +105,10 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
   bool get _voice => _link.isHopCell && (_public || ofHopCell(_to));
 
   /// Over HaLow, by the radio itself. What it answered, and whether it went.
-  Future<(bool, String)> _overHaLow(String? here) async {
-    final place = here ?? _saved;
+  Future<(bool, String)> _overHaLow(String? place) async {
     List<String> said;
     try {
-      said = await _link.ask('emergency${place.isEmpty ? '' : ' $place'}');
+      said = await _link.ask('emergency${place == null ? '' : ' $place'}');
     } catch (_) {
       said = const [];
     }
@@ -133,14 +132,14 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
     unawaited(HapticFeedback.heavyImpact());
     final here = await knownPlace(); // at most a second: the SOS never waits for GPS
     final both = await Future.wait([
-      if (_public && _link.isHopCell) _overHaLow(here),
-      _asText(_public ? _loraPublic : _to, 'SOS. EMERGENCY. I need help.${here == null ? '' : ' I am at $here.'}'),
+      if (_public && _link.isHopCell) _overHaLow(here != null && here.fresh ? here.words : null),
+      _asText(_public ? _loraPublic : _to, 'SOS. EMERGENCY. I need help. ${inSos(here)}'),
     ]);
     final went = both.any((x) => x.$1), words = [for (final x in both) x.$2].join('\n');
     _link.event('Emergency used, ${went ? 'taken by the radio' : 'NOT taken by the radio'}');
-    if (mounted) setState(() => _said = went ? '$words${here == null ? '' : '\nIt says where you are.'}' : 'NOT SENT. $words Find help another way.');
+    if (mounted) setState(() => _said = went ? '$words${here != null && here.fresh ? '\nIt says where you are.' : ''}' : 'NOT SENT. $words Find help another way.');
     if (_voice && mounted) await _speak();
-    if (went && here == null) await _sendPlace();
+    if (went && (here == null || here.minutes >= 1)) await _sendPlace(here != null && here.fresh);
   }
 
   Future<void> _speak() async {
@@ -153,26 +152,19 @@ class _EmergencyButtonState extends State<EmergencyButton> with SingleTickerProv
     _end = Timer(const Duration(seconds: 30), _finish);
   }
 
-  /// The coordinates, in a second message, as soon as the phone has them.
-  Future<void> _sendPlace() async {
+  /// The phone's newest place, in a second message, once it has one. An older one is never sent.
+  Future<void> _sendPlace(bool had) async {
     final first = _said;
     if (mounted) setState(() => _said = '$first\nFinding where you are...');
     final here = await findPlace();
-    final text = here != null ? 'SOS. I am at $here.' : _saved.isNotEmpty ? 'SOS. I may be at $_saved. That place was saved in my radio earlier.' : null;
     var went = false;
-    if (text != null) {
+    if (here != null && here.fresh) {
       for (final c in _public ? _radio.channels.where(openToAll).toList() : [_to]) {
-        if ((await _asText(c, text)).$1) went = true;
+        if ((await _asText(c, 'SOS. ${inSos(here)}')).$1) went = true;
       }
     }
     if (!mounted) return;
-    setState(() => _said = '$first\n${!went ? 'Your place was NOT sent. Write below where you are.' : here != null ? 'Your place was sent too.' : 'Your phone could not find you, so the place saved in your radio was sent. Write below where you are.'}');
-  }
-
-  /// Where the phone's owner set their position in the app, if they did.
-  String get _saved {
-    final s = _radio.self;
-    return s == null || !_radio.hasPlace ? '' : '${s.lat.toStringAsFixed(5)}, ${s.lon.toStringAsFixed(5)}';
+    setState(() => _said = '$first${went ? '\nYour place was sent too.' : had ? '' : '\nNo location available. Write below where you are.'}');
   }
 
   Future<void> _finish() async {
