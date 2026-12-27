@@ -96,6 +96,7 @@ class SettingsTab extends StatelessWidget {
           padding: const EdgeInsets.only(bottom: 24),
           children: [
             const TabTop('Settings'),
+            const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 20), child: EmergencyButton()),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
               child: Column(
@@ -143,6 +144,7 @@ class SettingsTab extends StatelessWidget {
                 ],
               ),
             ),
+            if (_link.recordings.any((r) => r.complete)) Panel(children: [row(Icons.mic_none, 'Voice messages', 'All of them in one list', const RecordingsScreen())]),
             if (hop)
               Panel(children: [
                 row(Icons.cell_tower, 'Test a tower spot', 'HaLow, LoRa and Bluetooth strength', const PlacementScreen()),

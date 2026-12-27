@@ -1,4 +1,4 @@
-// Hold to record, let go to send. Used by the Talk tab and by conversations.
+// Hold to record, let go to send. The microphone in every conversation.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -33,9 +33,11 @@ mixin HoldToTalk<T extends StatefulWidget> on State<T> {
   bool talking = false, sending = false, _live = false, _letGo = false, _starting = false;
   int seconds = 0;
   Timer? _clock;
+  VoiceTo? _to; // chosen when the button goes down, so a recording can't end up with anyone else
+  int _range = 0;
 
   void say(String s) {
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(s)));
+    if (mounted) ScaffoldMessenger.of(context)..removeCurrentSnackBar()..showSnackBar(SnackBar(content: Text(s)));
   }
 
   Future<void> holdStart(VoiceTo to, {bool live = false, int range = 0}) async {
@@ -43,10 +45,12 @@ mixin HoldToTalk<T extends StatefulWidget> on State<T> {
     _starting = true;
     _letGo = false;
     _live = live;
+    _to = to;
+    _range = range;
     final link = HopCellLink.instance;
     final talk = randomToken();
     var n = 0;
-    final ok = await recorder.start(live: live ? (p) => unawaited(link.sendLive(talk, n++, p)) : null, full: () => unawaited(holdEnd(to, range: range)));
+    final ok = await recorder.start(live: live ? (p) => unawaited(link.sendLive(talk, n++, p)) : null, full: () => unawaited(holdEnd()));
     _starting = false;
     if (!mounted) {
       if (ok) unawaited(recorder.stop());
@@ -62,19 +66,20 @@ mixin HoldToTalk<T extends StatefulWidget> on State<T> {
       talking = true;
       seconds = 0;
     });
-    if (_letGo) unawaited(holdEnd(to, range: range));
+    if (_letGo) unawaited(holdEnd());
   }
 
-  Future<void> holdEnd(VoiceTo to, {int range = 0}) async {
+  Future<void> holdEnd() async {
     _letGo = true;
-    if (!talking) return;
+    final to = _to;
+    if (!talking || to == null) return;
     _clock?.cancel();
     setState(() => talking = false);
     final sound = await recorder.stop();
     if (_live || !mounted) return;
     if (sound.length < 100) return say('Hold the button while you talk.');
     setState(() => sending = true);
-    final wrong = await HopCellLink.instance.sendRecording(to.place, to.key, to.place == winternetPublic ? range : 0, false, recorder.seconds.clamp(1, 30), sound);
+    final wrong = await HopCellLink.instance.sendRecording(to.place, to.key, to.place == winternetPublic ? _range : 0, false, recorder.seconds.clamp(1, 30), sound);
     if (!mounted) return;
     setState(() => sending = false);
     say(wrong ?? 'On its way to ${to.name}.');

@@ -490,7 +490,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 
 **Connection:** the pocket radio speaks MeshCore's standard app protocol over Bluetooth for text and settings. Voice uses a separate Bluetooth service that other apps ignore. That is why ordinary MeshCore apps also work with it. Only one app can be connected at a time.
 
-**Main tabs:** Contacts, Channels, **Talk**, Map and Settings, each on its own. The top of these tabs always shows the signal bars, whether the radio is registered, and whether HaLow and LoRa are each connected. Screens are plain, like the MeshCore app's, with nothing behind the text.
+**Main tabs:** Contacts, Channels, Map and Settings, each on its own. The top of these tabs always shows the signal bars, whether the radio is registered, and whether HaLow and LoRa are each connected. Screens are plain, like the MeshCore app's, with nothing behind the text.
 
 **Matching features**
 
@@ -515,8 +515,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 
 **HopCell additions**
 
-- **Talk tab:** a large hold-to-talk button that records and sends, recent voice messages, and who you are sending to.
-- **Talk button in each chat**, shown when that person or group can be reached by voice.
+- **Microphone in every contact and channel chat:** hold it to record, let go to send. It goes only to that person or that group. It is grey when voice can't work there, and tapping it says why.
 - **Voice or Text only** beside every contact, and HaLow or LoRa at the top of the screen.
 - **Map layers:** HopCell towers, links between them, and places where you have had HaLow signal.
 - **Access:** request access, show your code, and see your level. Admins approve, decline and remove people here.
@@ -775,7 +774,7 @@ Emergency voice may use these messages to reach all admins and responders, ahead
 | **M1e** | **LR2021 range test.** Two test boards using the chip's fast mode (FLRC), beside HaLow at the same places | Range and packet loss compared with HaLow at a similar speed; its LoRa mode texts normally with the local MeshCore network |
 | **A1** | **App, stage 1:** connect it to an ordinary MeshCore radio, check the "Base" list | Every "Base" feature is confirmed |
 | **M2** | PC simulator of HaLow clusters using the real positions, terrain, winter sun and M1 results | Voice messages meet the goal in 6.2; emergency live loss within the M0 limit over 3 links; towers last through a cloudy December week |
-| **M3** | Voice messages between two phones through one tower, using the Talk tab and the radio's button | The 6.2 goal is met; speech understood reliably; works with the Android phone locked; battery life measured |
+| **M3** | Voice messages between two phones through one tower, using the microphone in a chat and the radio's button | The 6.2 goal is met; speech understood reliably; works with the Android phone locked; battery life measured |
 | **M4** | One tower, 3-5 clients, registration, Public, matching MeshCore contacts and channels | Levels enforced; a radio without a pass gets nothing but an access request; a banned radio is still refused after being wiped; a pass copied to another radio is refused; removal works; packets with a bad hop tag are dropped; one key for both networks is confirmed or replaced |
 | **M5** | Three towers linked by HaLow, with roaming | A voice message still arrives after one tower on its route is unplugged |
 | **M6** | Two separate clusters, and holding messages (6.7) | Text works between clusters; a removal and a ban made in one reach the other as a signed notice; a client switched off for an hour gets its held messages on reconnecting, with no duplicates |

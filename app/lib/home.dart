@@ -1,4 +1,4 @@
-// The tabs: Contacts, Channels, Talk, Map and Settings.
+// The tabs: Contacts, Channels, Map and Settings.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -11,7 +11,6 @@ import 'look.dart';
 import 'map.dart';
 import 'screens.dart';
 import 'settings.dart';
-import 'talk.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;
@@ -62,10 +61,10 @@ class _HopShellState extends State<HopShell> {
       body: IndexedStack(
         index: _tab,
         children: [
-          for (var i = 0; i < 5; i++)
+          for (var i = 0; i < 4; i++)
             !_made.contains(i)
                 ? const SizedBox.shrink()
-                : TickerMode(enabled: i == _tab, child: switch (i) { 0 => const ContactsTab(), 1 => const ChannelsTab(), 2 => const TalkTab(), 3 => const MapTab(), _ => const SettingsTab() }),
+                : TickerMode(enabled: i == _tab, child: switch (i) { 0 => const ContactsTab(), 1 => const ChannelsTab(), 2 => const MapTab(), _ => const SettingsTab() }),
         ],
       ),
       bottomNavigationBar: HopNav(tab: _tab, onPick: _pick),
@@ -116,9 +115,8 @@ class HopNav extends StatelessWidget {
             children: [
               item(0, Icons.people_outline, Icons.people, 'Contacts', _radio.contacts.fold(0, (n, c) => n + unreadIn(person: c))),
               item(1, Icons.forum_outlined, Icons.forum, 'Channels', _radio.channels.fold(0, (n, c) => n + unreadIn(group: c))),
-              item(2, Icons.mic_none, Icons.mic, 'Talk', _link.recordings.where((r) => !r.mine && r.state != 3 && r.complete).length),
-              item(3, Icons.map_outlined, Icons.map, 'Map', 0),
-              item(4, Icons.settings_outlined, Icons.settings, 'Settings', 0),
+              item(2, Icons.map_outlined, Icons.map, 'Map', 0),
+              item(3, Icons.settings_outlined, Icons.settings, 'Settings', 0),
             ],
           ),
         ),

@@ -57,11 +57,11 @@ String inWords(String t) => t.replaceAll('\n', ' ').replaceAllMapped(RegExp(r'@\
 }
 
 int unreadIn({Contact? person, Channel? group}) =>
-    _radio.unread(_id(person, group)) + (_voiceHere(person, group) ? _link.unseenFiles(_place(person, group), person?.id) : 0);
+    _radio.unread(_id(person, group)) + (_voiceHere(person, group) ? _link.unseen(_place(person, group), person?.id) : 0);
 
 void readIn({Contact? person, Channel? group}) {
   _radio.read(_id(person, group));
-  if (_voiceHere(person, group)) _link.seeFiles(_place(person, group), person?.id);
+  if (_voiceHere(person, group)) _link.see(_place(person, group), person?.id);
 }
 
 // --- One conversation ---
@@ -105,7 +105,8 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   final _text = TextEditingController();
   final _scroll = ScrollController();
   String? _answering;
-  bool _busy = false;
+  bool _busy = false, _live = false;
+  int _range = 0; // how far a voice message to Public goes
 
   Contact? get _person => widget.person == null ? null : _radio.contact(widget.person!.id) ?? widget.person;
   Channel? get _group {
@@ -132,13 +133,13 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     if (yes || _radio.open == id) _radio.open = yes ? id : null;
   }
 
-  /// Files in an open conversation count as seen.
+  /// Files and voice messages in an open conversation count as seen.
   void _see() {
     if (!_voiceHere(widget.person, widget.group)) return;
     final place = _place(widget.person, widget.group), who = widget.person?.id;
-    if (_link.unseenFiles(place, who) == 0 || WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) return;
+    if (_link.unseen(place, who) == 0 || WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _link.seeFiles(place, who);
+      if (mounted) _link.see(place, who);
     });
   }
 
@@ -253,6 +254,80 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
       if (_person != null ? v.key != null && hex(v.key!) == _person!.id : v.key == null && ofHopCell(_group!) && v.place == _group!.number) return VoiceTo(v.place, v.key, _name);
     }
     return null;
+  }
+
+  /// Why the microphone is grey, or null if it works.
+  String? get _noVoice {
+    if (!_link.isHopCell) return 'Voice needs a HopCell radio. Text works with this one.';
+    if (_link.status?.isTower != false) return 'This is a tower. Connect to your own radio to talk.';
+    if (_voice == null) return _person != null ? '$_name has no HopCell radio on your network, so only text works.' : 'Voice works in HopCell channels. This one is MeshCore\'s, and only takes text.';
+    if (_link.status?.connected != true) return 'No tower in range. Voice needs one. Text may still go over LoRa.';
+    return null;
+  }
+
+  bool get _public => _group != null && ofHopCell(_group!) && _group!.number == winternetPublic;
+  bool get _mayLive => _public && _link.status?.level == 5 && _link.emergencyOpen;
+
+  /// Above the message box in Public: how far a voice message goes, and live voice for admins in an emergency.
+  List<Widget> _publicVoice(Look l) {
+    if (!_public || _noVoice != null) return const [];
+    final level = _link.status?.level ?? 0, live = _mayLive && _live;
+    return [
+      if (_link.someoneSpeaking) Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 4), child: Text('${_link.speaking} is speaking', style: smallTitle(context).copyWith(fontSize: 17, color: l.pine))),
+      if (_mayLive)
+        SwitchListTile(
+          title: const Text('Live voice'),
+          subtitle: const Text('Admins only, while an emergency is open. 60 seconds at a time.'),
+          value: _live,
+          onChanged: talking ? null : (v) => setState(() => _live = v),
+        ),
+      if (level >= 2 && !live)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          child: Row(children: [
+            Text('Voice goes to  ', style: softText(context, 14)),
+            Expanded(
+              child: MediaQuery.withClampedTextScaling(maxScaleFactor: 1.1, child: SegmentedButton<int>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact, padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6))),
+                segments: [
+                  const ButtonSegment(value: 0, label: Text('Nearby')),
+                  const ButtonSegment(value: 1, label: Text('3 towers')),
+                  if (level == 3 || level == 5) const ButtonSegment(value: 2, label: Text('All towers')),
+                ],
+                selected: {level == 2 || level == 4 ? _range.clamp(0, 1) : _range},
+                onSelectionChanged: talking ? null : (v) => setState(() => _range = v.first),
+              )),
+            ),
+          ]),
+        ),
+    ];
+  }
+
+  Widget _mic(Look l) {
+    final wrong = _noVoice, voice = _voice, live = _mayLive && _live;
+    if (wrong != null && !talking && !sending) {
+      return Semantics(
+        button: true,
+        label: 'Voice is off. $wrong',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: () => say(wrong),
+          child: Container(width: 54, height: 54, decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: l.line, width: 1.5)), child: Icon(Icons.mic_off_outlined, color: l.soft)),
+        ),
+      );
+    }
+    final range = _public && (_link.status?.level ?? 0) >= 2 ? _range : 0;
+    return Semantics(
+      button: true,
+      label: 'Hold to talk to $_name',
+      child: Listener(
+        onPointerDown: sending || voice == null ? null : (_) => unawaited(holdStart(voice, live: live, range: range)),
+        onPointerUp: (_) => unawaited(holdEnd()),
+        onPointerCancel: (_) => unawaited(holdEnd()),
+        child: Container(width: 54, height: 54, decoration: BoxDecoration(color: talking ? l.red : l.pine, borderRadius: BorderRadius.circular(14)), child: Icon(Icons.mic, color: talking ? l.card : l.onPine)),
+      ),
+    );
   }
 
   void _menu(_Item i) => unawaited(showModalBottomSheet<void>(
@@ -441,7 +516,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     }
     final empty = _text.text.trim().isEmpty;
     final voice = _voice;
-    final talk = empty && voice != null || talking || sending;
+    final talk = empty || talking || sending;
     final file = _link.sendingFile;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -463,6 +538,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               Expanded(child: LinearProgressIndicator(value: file)),
             ]),
           ),
+        ..._publicVoice(l),
         if (empty && !talking && _link.ready.isNotEmpty && _link.isHopCell)
           SizedBox(
             height: 48,
@@ -492,7 +568,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                         alignment: Alignment.centerLeft,
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         decoration: BoxDecoration(color: l.card, borderRadius: BorderRadius.circular(14), border: Border.all(color: l.red, width: 1.5)),
-                        child: Text(sending ? 'Sending...' : 'Recording, $seconds of 30 seconds', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600, color: l.red)),
+                        child: Text(sending ? 'Sending...' : _mayLive && _live ? 'Live, $seconds of 60 seconds' : 'Recording, $seconds of 30 seconds', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w600, color: l.red)),
                       )
                     : TextField(
                         controller: _text,
@@ -510,24 +586,15 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                       ),
               ),
               const SizedBox(width: 10),
-              if (talk && voice != null)
-                Semantics(
-                  button: true,
-                  label: 'Hold to talk to $_name',
-                  child: Listener(
-                    onPointerDown: sending ? null : (_) => unawaited(holdStart(voice)),
-                    onPointerUp: (_) => unawaited(holdEnd(voice)),
-                    onPointerCancel: (_) => unawaited(holdEnd(voice)),
-                    child: Container(width: 54, height: 54, decoration: BoxDecoration(color: talking ? l.red : l.pine, borderRadius: BorderRadius.circular(14)), child: Icon(Icons.mic, color: talking ? l.card : l.onPine)),
-                  ),
-                )
+              if (talk)
+                _mic(l)
               else
                 SizedBox.square(
                   dimension: 54,
                   child: IconButton.filled(
                     style: IconButton.styleFrom(foregroundColor: l.onPine, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
                     tooltip: 'Send',
-                    onPressed: empty || _left < 0 || _busy ? null : () => unawaited(_send()),
+                    onPressed: _left < 0 || _busy ? null : () => unawaited(_send()),
                     icon: const Icon(Icons.send),
                   ),
                 ),

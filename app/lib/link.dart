@@ -90,6 +90,7 @@ class Recording {
   final Uint8List sound;
   int have;
   int state; // mine: as the radio reports it. Others': 3 once played
+  bool seen; // its conversation was open since it came
   Recording({
     required this.id,
     required this.idBytes,
@@ -102,8 +103,10 @@ class Recording {
     required this.sound,
     this.have = 0,
     this.state = 0,
+    this.seen = false,
   });
   bool get complete => have == sound.length;
+  bool get unseen => complete && !mine && !seen && state != 3;
 }
 
 /// Everything a HopCell radio can do beyond MeshCore's protocol. It only talks to
@@ -474,6 +477,20 @@ class HopCellLink extends ChangeNotifier {
     return 'The radio did not get all of it. Try again.';
   }
 
+  Iterable<Recording> _unseenVoice(int place, String? person) => recordings.where((r) => r.unseen && r.place == place && (person == null || hex(r.from) == person.toLowerCase()));
+
+  /// New voice messages and files in one conversation. [person] is a key in hex, or null for a group.
+  int unseen(int place, String? person) => unseenFiles(place, person) + _unseenVoice(place, person).length;
+  void see(int place, String? person) {
+    final voices = _unseenVoice(place, person).toList();
+    for (final r in voices) {
+      r.seen = true;
+      unawaited(_save(r));
+    }
+    if (voices.isNotEmpty) notifyListeners();
+    seeFiles(place, person);
+  }
+
   // --- Small files ---
   final List<SmallFile> files = [];
   double? sendingFile; // how much of it the radio has
@@ -647,7 +664,7 @@ class HopCellLink extends ChangeNotifier {
     try {
       final head = utf8.encode(jsonEncode({
         'id': r.id, 'from': hex(r.from), 'place': r.place, 'seconds': r.seconds, 'emergency': r.emergency,
-        'mine': r.mine, 'sent': r.sent.millisecondsSinceEpoch, 'state': r.state,
+        'mine': r.mine, 'sent': r.sent.millisecondsSinceEpoch, 'state': r.state, 'seen': r.seen,
       }));
       await File('${(await _folder()).path}/${r.id}.rec').writeAsBytes([head.length & 255, head.length >> 8, ...head, ...r.sound], flush: true);
       return true;
@@ -669,7 +686,7 @@ class HopCellLink extends ChangeNotifier {
           recordings.add(Recording(
             id: h['id'] as String, idBytes: unhex(h['id'] as String), from: unhex(h['from'] as String), place: h['place'] as int,
             seconds: h['seconds'] as int, emergency: h['emergency'] as bool, mine: h['mine'] as bool,
-            sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), sound: sound, have: sound.length, state: h['state'] as int,
+            sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), sound: sound, have: sound.length, state: h['state'] as int, seen: h['seen'] == true,
           ));
         } catch (e) {
           event('A saved recording is damaged');

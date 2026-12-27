@@ -28,6 +28,7 @@ import 'package:hopcell/remote.dart';
 import 'package:hopcell/screens.dart';
 import 'package:hopcell/settings.dart';
 import 'package:hopcell/update.dart';
+import 'package:hopcell/voice.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
@@ -307,7 +308,7 @@ void main() {
     testWidgets('$kind access', (t) => open(t, const AccessScreen(), '$kind-access', ready: ready));
     testWidgets('$kind pins', (t) => open(t, const DevicesScreen(), '$kind-pins', ready: ready));
     testWidgets('$kind updates', (t) => open(t, const UpdatesScreen(), '$kind-updates', ready: ready));
-    testWidgets('$kind settings', (t) => open(t, const HopShell(tab: 4), '$kind-settings', ready: ready));
+    testWidgets('$kind settings', (t) => open(t, const HopShell(tab: 3), '$kind-settings', ready: ready));
   }
   testWidgets('placement test', (t) => open(t, const PlacementScreen(), 'placement', ready: () => radio.status(tower: true), then: () async => expect(link.heard.length, 5)));
   testWidgets('requests', (t) => open(t, const RequestsScreen(), 'requests', then: () async => expect(find.text('Code K7QF-2M9X'), findsOneWidget)));
@@ -364,9 +365,9 @@ void main() {
         expect(find.text('MeshCore Public'), findsOneWidget);
         expect(find.text('Robin'), findsNothing);
       }));
-      testWidgets('talk', (t) => show(t, shell(2), 'talk'));
-      testWidgets('map', (t) => show(t, const Scaffold(body: MapTab(ground: SizedBox.expand()), bottomNavigationBar: HopNav(tab: 3, onPick: _nothing)), 'map'));
-      testWidgets('settings', (t) => show(t, shell(4), 'settings', then: () async => expect(find.text('Settings'), findsNWidgets(2))));
+      testWidgets('talk', (t) => show(t, ConversationScreen(group: radio.groups[2]), 'talk'));
+      testWidgets('map', (t) => show(t, const Scaffold(body: MapTab(ground: SizedBox.expand()), bottomNavigationBar: HopNav(tab: 2, onPick: _nothing)), 'map'));
+      testWidgets('settings', (t) => show(t, shell(3), 'settings', then: () async => expect(find.text('Settings'), findsNWidgets(2))));
       testWidgets('conversation', (t) => show(t, ConversationScreen(person: radio.people.first), 'conversation'));
       testWidgets('channel', (t) => show(t, ConversationScreen(group: radio.groups[3]), 'channel', then: () async => expect(find.text('@Sam Field We will be there'), findsOneWidget)));
       testWidgets('repeater', (t) => show(t, RemoteScreen(radio.people[3]), 'repeater', then: () async {
@@ -380,7 +381,7 @@ void main() {
     });
   }
 
-  testWidgets('five separate tabs', (t) async {
+  testWidgets('four separate tabs, and no Talk tab', (t) async {
     talked();
     await connect(t);
     radio.status(tower: false);
@@ -391,9 +392,10 @@ void main() {
       await t.pump(const Duration(seconds: 1));
       expect(find.text(row).hitTestable(), findsOneWidget);
     }
-    for (final name in ['Contacts', 'Channels', 'Talk', 'Map', 'Settings']) {
+    for (final name in ['Contacts', 'Channels', 'Map', 'Settings']) {
       expect(find.descendant(of: find.byType(HopNav), matching: find.text(name)), findsOneWidget);
     }
+    expect(find.text('Talk'), findsNothing);
     await leave(t);
     forget();
   });
@@ -409,8 +411,8 @@ void main() {
     radio.empty = true;
     await connect(t);
     await mesh.disconnect();
-    for (var i = 0; i < 5; i++) {
-      await open(t, i == 3 ? const Scaffold(body: MapTab(ground: SizedBox.expand())) : shell(i), 'empty-$i', on: false, then: i != 2 ? null : () async => expect(find.text('Connect a HopCell radio to talk.'), findsOneWidget));
+    for (var i = 0; i < 4; i++) {
+      await open(t, i == 2 ? const Scaffold(body: MapTab(ground: SizedBox.expand())) : shell(i), 'empty-$i', on: false, then: null);
     }
     radio.empty = false;
   });
@@ -759,7 +761,7 @@ void main() {
         radio.helps = works;
         await connect(t);
         radio.status(tower: false);
-        await t.pumpWidget(app(shell(2)));
+        await t.pumpWidget(app(shell(3)));
         await t.pump(const Duration(seconds: 1));
         final g = await t.startGesture(t.getCenter(find.textContaining('mergency').last));
         for (var i = 0; i < 40; i++) {
@@ -773,6 +775,81 @@ void main() {
         radio.helps = true;
       });
     }
+  });
+
+  group('the microphone in a conversation', () {
+    Future<void> show(WidgetTester t, Widget w) async {
+      t.view.physicalSize = const Size(1080, 2400);
+      t.view.devicePixelRatio = 2.6;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(app(w));
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    testWidgets('goes only to that person or that group', (t) async {
+      forget();
+      await connect(t);
+      radio.status(tower: false);
+      radio.say([0xD9, ...key(1), 1, 1]);
+      await t.pump(const Duration(seconds: 1));
+      final all = voicePlaces();
+      expect(all.where((v) => v.place == 255).map((v) => hex(v.key!)), [hex(key(1))]);
+      await show(t, ConversationScreen(person: radio.people.first));
+      expect(find.bySemanticsLabel('Hold to talk to Robin'), findsOneWidget);
+      await show(t, ConversationScreen(key: const Key('group'), group: radio.groups[3]));
+      expect(find.bySemanticsLabel('Hold to talk to Family'), findsOneWidget);
+      await t.enterText(find.byType(TextField), 'Hi');
+      await t.pump();
+      expect(find.byTooltip('Send'), findsOneWidget); // writing: the microphone makes room for it
+      expect(find.bySemanticsLabel('Hold to talk to Family'), findsNothing);
+      // What the radio is told: a person by key, a group by its number and no key.
+      for (final (place, who) in [(255, key(1)), (9, null)]) {
+        radio.sent.clear();
+        unawaited(link.sendRecording(place, who, 0, false, 2, Uint8List(200)));
+        await t.pump(const Duration(seconds: 1));
+        final f = radio.sent.firstWhere((f) => f[0] == 0xC2);
+        expect(f[9], place);
+        expect(f.sublist(10, 42), who ?? Uint8List(32));
+        await t.pump(const Duration(seconds: 60));
+      }
+      await leave(t);
+    });
+
+    testWidgets('is grey when voice can not work, and says why', (t) async {
+      await connect(t);
+      radio.status(tower: false, connected: false);
+      radio.say([0xD9, ...key(1), 1, 1]);
+      await t.pump(const Duration(seconds: 1));
+      Future<void> why(Widget w, String words) async {
+        await show(t, w);
+        await t.tap(find.byIcon(Icons.mic_off_outlined));
+        await t.pump(const Duration(seconds: 1));
+        expect(find.textContaining(words), findsOneWidget);
+      }
+
+      await why(ConversationScreen(key: const Key('1'), person: radio.people.first), 'No tower in range');
+      radio.status(tower: false);
+      await why(ConversationScreen(key: const Key('2'), group: radio.groups[0]), 'Voice works in HopCell channels');
+      link.isHopCell = false;
+      await why(ConversationScreen(key: const Key('3'), person: radio.people.first), 'Voice needs a HopCell radio');
+      await leave(t);
+    });
+
+    testWidgets('new voice messages are counted until their conversation is open', (t) async {
+      talked();
+      mesh.saved.conversations.clear();
+      await connect(t);
+      radio.status(tower: false);
+      final robin = mesh.contact(hex(key(1)))!;
+      expect(unreadIn(person: robin), 1);
+      expect(link.unseen(9, null), 0); // that one was played
+      await show(t, ConversationScreen(person: robin));
+      await t.pump(const Duration(seconds: 1));
+      expect(unreadIn(person: robin), 0);
+      expect(link.recordings.first.state, isNot(3)); // seen, but not played
+      await leave(t);
+      forget();
+    });
   });
 
   group('files', () {

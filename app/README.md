@@ -8,8 +8,8 @@ Get it from the [latest release](https://github.com/bclml/hopcell/releases/lates
 |---|---|
 | `lib/radio/` | The connection, MeshCore's messages, and what the phone saves |
 | `lib/link.dart` | Talks to HopCell radios: voice, files, status |
-| `lib/home.dart` | The tabs: Contacts, Channels, Talk, Map and Settings |
-| `lib/contacts.dart`, `channels.dart`, `talk.dart`, `map.dart`, `settings.dart` | One file for each tab |
+| `lib/home.dart` | The tabs: Contacts, Channels, Map and Settings |
+| `lib/contacts.dart`, `channels.dart`, `map.dart`, `settings.dart` | One file for each tab |
 | `lib/chat.dart` | A conversation |
 | `lib/connect.dart` | Find your radio |
 | `lib/cards.dart` | Sharing contacts and channels by QR code or link |
