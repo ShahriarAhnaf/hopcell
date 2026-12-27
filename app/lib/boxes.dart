@@ -219,7 +219,7 @@ class Boxes extends ChangeNotifier {
       return await answer;
     } finally {
       _questions.remove(short);
-      if (_turn[id] == mine.future) _turn.remove(id);
+      if (_turn[id] == mine.future) unawaited(_turn.remove(id));
       mine.complete();
     }
   }

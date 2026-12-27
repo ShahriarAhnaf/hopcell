@@ -94,7 +94,7 @@ class Backup {
       final app = j['app'] as Map<String, dynamic>, radio = j['radio'] as Map<String, dynamic>?;
       if (radio != null && (radio['name'] is! String || radio['knobs'] is! Map || ['khz', 'hz', 'sf', 'cr', 'power'].any((k) => radio[k] is! int))) return null;
       // Only pins and messages: a file from somewhere else can't give the radio any other order.
-      if (radio?['lines'] case final List<dynamic> all) radio!['lines'] = [for (final x in all) if (x is String && x.length < 250 && RegExp(r'^(device [a-z0-9]+( \d{1,7}){1,12}|message \d{1,2} [^:\n]+: [^\n]+)$').hasMatch(x)) x];
+      if (radio?['lines'] case final List<dynamic> all) radio!['lines'] = [for (final x in all) if (x is String && x.length < 250 && RegExp(r'^(device [a-z0-9-]+( \d{1,7}){1,12}|message \d{1,2} [^:\n]+: [^\n]+)$').hasMatch(x)) x];
       return Backup(
         DateTime.parse(j['made'] as String).toLocal(),
         {for (final k in _kept) if (app[k] != null && _right(k, app[k])) k: app[k]},
