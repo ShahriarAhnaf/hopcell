@@ -1157,6 +1157,9 @@ void main() {
   });
 
   testWidgets('a name in a channel: reply, react, write to them', (t) async {
+    t.view.physicalSize = const Size(1080, 2400);
+    t.view.devicePixelRatio = 2.6;
+    addTearDown(t.view.reset);
     forget();
     await connect(t);
     final public = mesh.channels.firstWhere((c) => c.number == 0);
@@ -1359,6 +1362,7 @@ void main() {
       await t.tap(find.text('SOS alarm'));
       await t.pump(const Duration(seconds: 1));
       expect([mesh.sosRings(radio.groups[3].id), mesh.alerts(radio.groups[3].id)], [false, Alerts.all]);
+      await t.pump(const Duration(seconds: 1));
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/sos-alarm.png'));
       await t.tap(find.text('SOS alarm'));
       await t.pump(const Duration(seconds: 1));
