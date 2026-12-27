@@ -140,6 +140,7 @@ Result TowerJoin::handle(const Bytes& plain, const Arr<32>& before, Time now, bo
     proven = true;
     if (tower_.notices.banned(tag, c->pass.level == Level::admin)) return Result::banned;
     Result res = tower_.notices.check(*c, now);
+    if (res == Result::not_yet_valid) made_later_ = c->pass.issued;  // its signature was checked first
     if (res != Result::ok) return res;
     if (tag_of(*c) != tag) return Result::wrong_hardware;
     session_ = Session{};
@@ -234,6 +235,7 @@ Result RadioJoin::on_reply(const Bytes& reply, Time now, Bytes& proof) {
   auto c = Credential::decode(cred);
   if (!c) return Result::malformed;
   Result res = known_ ? known_->check(*c, now) : check_credential(radio_.owner, *c, now);
+  if (res == Result::not_yet_valid) made_later_ = c->pass.issued;
   if (res != Result::ok) return res;
   if (c->pass.role != Role::tower) return Result::wrong_role;
   if (!verify(c->pass.key, tower_domain, as_bytes(mix(transcript_, cred)), sig)) return Result::bad_signature;

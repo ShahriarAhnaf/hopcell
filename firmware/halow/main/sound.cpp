@@ -147,8 +147,10 @@ Bytes record_stop(uint8_t& seconds) {
   return b;
 }
 
-void play(const Bytes& sound) {
-  if (!speaker || sound.empty()) return;
+bool play(const Bytes& sound) {
+  if (!speaker || sound.empty()) return false;
   auto* b = new Bytes(sound);
-  if (xQueueSend(to_play, &b, 0) != pdTRUE) delete b;
+  if (xQueueSend(to_play, &b, 0) == pdTRUE) return true;
+  delete b;
+  return false;
 }

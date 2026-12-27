@@ -113,7 +113,58 @@ bool TowerNode::start() {
     print_("The saved bans are damaged. The radio stays off.");
     return started_ = false;
   }
+  // A power cut stops the clock. Carry on from the latest time that is certain to have passed.
+  Time known = std::max(newest_notice_, tower_->credential.pass.issued);
+  if (const auto c = storage_.get("clock"); c && c->size() == 4) {
+    Reader r(*c);
+    known = std::max(known, saved_clock_ = r.u32());
+  }
+  start_clock_at(known);
   return true;
+}
+
+// --- The time ---
+
+void TowerNode::start_clock_at(Time t) {
+  guess_time(t);
+  guess_ = t;
+  guess_at_ = seconds_;
+}
+
+void TowerNode::save_clock() {
+  save_clock_at_ = seconds_ + save_clock_every;
+  if (!tower_ || (now() > saved_clock_ ? now() - saved_clock_ : saved_clock_ - now()) < 600) return;
+  Writer w;
+  w.u32(saved_clock_ = now());
+  storage_.put("clock", w.out);
+}
+
+void TowerNode::time_was_set() {
+  save_clock();
+  for (auto l = links_.begin(); l != links_.end(); ++l) if (is_tower(*l)) tell_time(l);
+}
+
+void TowerNode::tell_time(Links::iterator to) {
+  if (!time_is_sure()) return;  // two towers that are both guessing must not convince each other
+  Writer w;
+  w.u8(uint8_t(Inside::time));
+  w.u32(now());
+  send_inside(to, w.out);
+}
+
+// Only listens after a restart. A tower or an admin settles it. Until then the last member to say
+// decides, but only within a month, so nobody can make everyone's key look expired.
+void TowerNode::told_time(Time t, const Pass& by) {
+  if (time_is_sure() || uint64_t(t) + 600 < earliest_time()) return;
+  if (by.role == Role::tower || by.level == Level::admin) {
+    set_time(t);
+    note("The time came from " + printable(by.name) + ".");
+    return;
+  }
+  const uint64_t least = uint64_t(guess_) + (seconds_ - guess_at_);
+  if (uint64_t(t) + 86400 < least || t > least + member_may_move) return;
+  if (t > now() ? t - now() > 60 : now() - t > 60) note("The time came from " + printable(by.name) + ", until an admin or another tower confirms it.");
+  guess_time(t);
 }
 
 void TowerNode::note(const std::string& line) {
@@ -179,6 +230,7 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
       joining_.erase(it);
       Bytes answer;
       const Result r = j->on_proof(body, now(), answer);
+      if (j->made_later() && !time_is_sure()) start_clock_at(*j->made_later());
       if (answer.empty()) return;
       if (j->session()) {
         const PublicKey who = j->session()->peer.pass.key;
@@ -202,7 +254,11 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
     case Packet::reply: {  // this tower is joining another one
       if (!up_ || !up_from_.empty()) return;
       Bytes proof;
-      if (up_->on_reply(body, now(), proof) != Result::ok) { up_.reset(); return; }
+      if (up_->on_reply(body, now(), proof) != Result::ok) {
+        if (up_->made_later() && !time_is_sure()) start_clock_at(*up_->made_later());
+        up_.reset();
+        return;
+      }
       up_from_ = from;
       send_(from, packet(Packet::proof, proof));
       return;
@@ -243,6 +299,7 @@ void TowerNode::tick(uint32_t seconds) {
   if (!held_loaded_) { held_loaded_ = true; if (!load_held()) print_("Some held messages were damaged and are lost."); }
   for (auto i = joining_.begin(); i != joining_.end();) i = seconds - i->second.since > join_timeout ? joining_.erase(i) : std::next(i);
   for (auto i = links_.begin(); i != links_.end();) i = seconds - i->second.heard > silent_timeout ? links_.erase(i) : std::next(i);
+  if (seconds_ >= save_clock_at_) save_clock();
   drop_expired();
   for (auto& p : people_)
     if (p.second.hops && seconds_ - p.second.route_seen > 3 * routes_every + 5) p.second.hops = 0;
@@ -256,7 +313,10 @@ void TowerNode::tick(uint32_t seconds) {
   }
   for (auto l = links_.begin(); l != links_.end(); ++l)
     if (l->second.ours && seconds_ - l->second.checked >= 10) { l->second.checked = seconds_; send_inside(l, {}); }
-  if (seconds_ % routes_every == 0) send_routes();
+  if (seconds_ % routes_every == 0) {
+    send_routes();
+    for (auto l = links_.begin(); l != links_.end(); ++l) if (is_tower(*l)) tell_time(l);
+  }
   // Repeats every ban to the other towers, one at a time, in case one missed it.
   if (seconds_ % 5 == 0 && std::any_of(links_.begin(), links_.end(), is_tower)) {
     const auto all = tower_->notices.current();
@@ -773,6 +833,11 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
       for (auto o = links_.begin(); o != links_.end(); ++o)
         if (o->first != from && !is_tower(*o)) send_inside(o, inside(Inside::mesh, packet));
       if (on_mesh_out) on_mesh_out(packet);
+      return;
+    }
+    case Inside::time: {
+      const Time t = r.u32();
+      if (r.done()) told_time(t, peer.pass);
       return;
     }
     case Inside::offer: case Inside::ask: case Inside::data:

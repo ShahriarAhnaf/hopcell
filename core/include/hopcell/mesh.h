@@ -37,6 +37,7 @@ class Mesh {
   struct Sent { uint32_t ack; bool flood; };
   std::optional<Sent> send_text(const PublicKey& to, const std::string& text, uint32_t stamp, uint8_t attempt = 0);
   bool send_channel(size_t index, const std::string& name, const std::string& text, uint32_t stamp);
+  void advert_now(const std::string& name) { send_(advert(name, true)); }  // so others know this radio
   Bytes advert(const std::string& name, bool flood, int32_t lat = 0, int32_t lon = 0) const;
 
   const std::vector<MeshContact>& contacts() const { return contacts_; }

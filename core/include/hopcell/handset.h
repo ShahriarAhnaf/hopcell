@@ -102,7 +102,8 @@ class Handset : public DeviceSettings {
   void set_place(int32_t lat, int32_t lon) { lat_ = lat; lon_ = lon; }  // from GPS
 
   std::function<void(Signal, int)> on_signal;
-  std::function<void(const Incoming&)> on_sound;       // for a speaker on the radio itself
+  std::function<bool(const Incoming&)> on_sound;       // for a speaker on the radio itself. True if it plays
+  void set_memory(size_t bytes) { voice_memory_ = bytes; }  // for voice messages that wait for the phone
   std::function<bool(const Bytes&)> lora_send;         // the radio's own LoRa, if it has one
   Mesh mesh;
 
@@ -119,6 +120,25 @@ class Handset : public DeviceSettings {
   struct Held { MessageId id{}; Id from{}; PublicKey key{}; bool person = false; Id to{}; Time sent = 0; std::string name; Bytes content; };
   static constexpr size_t max_held = 3;
 
+  // A voice message waits here until the phone has saved it. Only then is its sender told, unless
+  // the radio's own speaker played it.
+  struct HeldVoice { Incoming message; bool person = false, told = false; int tries = 0; Bytes note; };
+  static constexpr uint32_t voice_again = 60;
+  static constexpr int voice_tries = 3;                // each time the app opens
+  void keep_voice(const Incoming& i, bool heard);
+  void next_voice();
+  std::optional<uint8_t> place_of(const HeldVoice& v);
+
+  // A call for help over LoRa, to one admin.
+  struct Call { MeshContact admin; std::string text; uint32_t stamp = 0, since = 0, next = 0; uint8_t tries = 0; std::vector<uint32_t> acks; };
+  static constexpr uint8_t call_tries = 5;
+  static constexpr uint32_t call_again = 30;
+  static constexpr size_t max_admins = 8;
+  bool lora_ready() const { return lora_send && (!lora_works || lora_works()); }
+  void remember_admin(const Credential& c);
+  void call_over_lora(const std::string& place);
+  void call_again_over_lora();
+
   std::optional<Place> find(const std::string& name);
   void save_ready();
   std::optional<Id> app_place(const uint8_t* p);  // 1 byte, then a person's key
@@ -127,7 +147,7 @@ class Handset : public DeviceSettings {
   void ok() { frame({0}); }
   void error(uint8_t code) { frame({1, code}); }
   void message_for_app(const Bytes& b);
-  void text_for_app(const PublicKey& from, uint32_t stamp, const std::string& text, Mesh::Heard heard);
+  Bytes text_for_app(const PublicKey& from, uint32_t stamp, const std::string& text, Mesh::Heard heard);
   void channel_for_app(uint8_t index, uint32_t stamp, const std::string& text, Mesh::Heard heard);
   void voice_for_app(const Incoming& i);
   void contact_frame(uint8_t code, const MeshContact& c);
@@ -153,6 +173,13 @@ class Handset : public DeviceSettings {
   Upload upload_, file_upload_;
   std::string file_name_;
   std::deque<Held> files_;
+  std::deque<HeldVoice> voices_;
+  size_t voice_memory_ = 1 << 20;
+  std::optional<MessageId> voice_going_;               // one at a time: Bluetooth is slow
+  uint32_t voice_since_ = 0;
+  std::vector<Credential> admins_;                     // kept, so an emergency works with no tower
+  std::vector<Call> calls_;
+  uint32_t last_call_ = 0;
   bool app_ = false, hopcell_app_ = false, from_app_ = false;
   uint8_t app_version_ = 0;
   uint32_t seconds_ = 0, last_status_ = 0;

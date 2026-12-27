@@ -43,6 +43,7 @@ enum class Inside : uint8_t {
   offer = 13,    // both ways: firmware updates, see update.h
   ask = 14,
   data = 15,
+  time = 16,     // to a tower: what time it is. It listens only if it has lost its own
 };
 enum class Answer : uint8_t { sent = 0, holding = 1, slow_down = 2, unknown_person = 3, no_permission = 4, low_power = 5, line_busy = 6, too_old = 7 };
 
@@ -83,7 +84,12 @@ class Node {
   void log_event(const std::string& event) { remember(event); }  // from the firmware
   // Commands that belong to the firmware itself. Returns false if it isn't one.
   std::function<bool(const std::string& word, const std::string& rest)> firmware_command;
-  void set_time(Time t) { clock_ = t; clock_at_ = seconds_; }  // from GPS
+  // From GPS, a person, or a clock that kept running through a restart.
+  void set_time(Time t) { guess_time(t); sure_ = true; if (on_time) on_time(t); time_was_set(); }
+  // Close, but it may be behind. Something better replaces it.
+  void guess_time(Time t) { clock_ = t; clock_at_ = seconds_; }
+  bool time_is_sure() const { return sure_; }
+  std::function<void(Time)> on_time;  // so the firmware can keep it through a restart
   // An update is waiting, and restarting now disturbs nobody.
   bool should_restart() const { return updater_.ready() && idle(); }
 
@@ -96,6 +102,7 @@ class Node {
   virtual bool run(const std::string& word, const std::string& rest) = 0;
   virtual void status() = 0;
   virtual Time earliest_time() const { return 0; }
+  virtual void time_was_set() {}
   bool save(const char* name, const Bytes& value);
   bool started_ = false;
   Storage& storage_;
@@ -112,6 +119,7 @@ class Node {
   std::deque<std::string> events_;
   Time clock_ = 0;
   uint32_t clock_at_ = 0;
+  bool sure_ = false;
 };
 
 class TowerNode : public Node {
@@ -138,6 +146,8 @@ class TowerNode : public Node {
   static constexpr uint32_t live_limit = 60;         // seconds one admin may talk
   static constexpr uint32_t routes_every = 10;
   static constexpr uint32_t save_every = 300;
+  static constexpr uint32_t save_clock_every = 3600;
+  static constexpr uint32_t member_may_move = 30 * 86400;  // seconds an ordinary member may move a lost clock
 
   using Node::Node;
   bool start() override;
@@ -169,6 +179,7 @@ class TowerNode : public Node {
   bool run(const std::string& word, const std::string& rest) override;
   void status() override;
   Time earliest_time() const override { return newest_notice_; }
+  void time_was_set() override;
 
  private:
   struct Joining { std::unique_ptr<TowerJoin> join; uint32_t since; };
@@ -204,6 +215,10 @@ class TowerNode : public Node {
   bool allowed(const Credential& c) const;
   void forget(const Id& who);
   bool take_notice(const Notice& n, Result& result);
+  void start_clock_at(Time t);
+  void save_clock();
+  void told_time(Time t, const Pass& by);
+  void tell_time(Links::iterator to);
 
   static bool is_tower(const Links::value_type& l) { return l.second.link.session().peer.pass.role == Role::tower; }
   static const Pass& pass_of(const Links::value_type& l) { return l.second.link.session().peer.pass; }
@@ -239,6 +254,8 @@ class TowerNode : public Node {
   std::map<Peer, Joining> joining_;
   Links links_;
   Time newest_notice_ = 0;
+  Time guess_ = 0, saved_clock_ = 0;  // where the clock started after a restart
+  uint32_t guess_at_ = 0, save_clock_at_ = 0;
 
   Time emergency_until_ = 0, emergency_said_ = 0;
   Bytes emergency_news_;
@@ -322,11 +339,13 @@ class RadioNode : public Node {
   bool send_live(const Id& to, const MessageId& talk, uint16_t number, Codec codec, const Bytes& sound);
   // To a person or a group, only while on a tower. It keeps going if the tower is lost for a while.
   std::optional<MessageId> send_file(const Id& to, const std::string& name, const Bytes& content);
-  void received(const Id& from, const MessageId& file);  // the file is safe on the phone
+  void received(const Id& from, const MessageId& id);    // a file or recording is safe on the phone, or was played
+  void hold_voice(bool yes) { hold_voice_ = yes; }       // then received() tells the sender, not this class
   void allow_files(bool yes) { files_ok_ = yes; }        // a board needs extra memory for them
   void played(const Id& from, const MessageId& recording);
   // Text to every admin, and to Public. Returns how many admins it is going to.
   size_t call_for_help(const std::string& place);
+  static std::string help_text(const std::string& name, const std::string& place);
   bool send_news(EmergencyStep step, const Id& person = {});
 
   std::function<void(const Incoming&)> on_incoming;
@@ -384,7 +403,7 @@ class RadioNode : public Node {
   Radio radio_;
   std::unique_ptr<RadioJoin> join_;
   std::unique_ptr<Link> link_;
-  bool files_ok_ = true;
+  bool files_ok_ = true, hold_voice_ = false;
   Result last_answer_ = Result::ok;
   uint32_t answered_at_ = 0;
   uint32_t next_ = 0, heard_ = 0, last_check_ = 0, next_people_ = 0, show_people_until_ = 0;

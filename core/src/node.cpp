@@ -134,8 +134,7 @@ void Node::command(const std::string& line) {
     // 2026-01-01. An earlier date is a mistake, and going back in time could bring back old keys.
     if (!t || *t < 1767225600) { print_("Give the time as seconds since 1970."); return; }
     if (uint64_t(*t) + 600 < earliest_time()) { print_("That is earlier than a notice already saved. Check the date."); return; }
-    clock_ = *t;
-    clock_at_ = seconds_;
+    set_time(*t);
     print_("Time set.");
   } else if (word == "update") {
     if (!updater_.running()) print_("Updates are not available here.");
@@ -155,7 +154,7 @@ void Node::command(const std::string& line) {
     print_("request code " + request_code(key_.pub));
   } else if (word == "status") {
     print_(std::string("radio        ") + radio_.model + ", IC: " + radio_.certification + (label_ok_ ? "" : " (label not confirmed, radio off)"));
-    print_(std::string("time         ") + (now() ? std::to_string(now()) : "not set"));
+    print_(std::string("time         ") + (!now() ? "not set" : std::to_string(now()) + (sure_ ? "" : " (estimated after a restart)")));
     if (updater_.running())
       print_("firmware     " + std::to_string(updater_.version()) + (updater_.ready() ? ", update waiting for a restart" : updater_.percent() ? ", getting an update: " + std::to_string(updater_.percent()) + "%" : ""));
     status();

@@ -246,14 +246,22 @@ void Handset::start() {
     p.name = r.text(32);
     if (r.done() && p.type >= Place::everyone && p.type <= Place::group) talk_ = p;
   }
+  if (const auto a = storage_.get("admins")) {
+    Reader r(*a);
+    while (r.ok() && !r.done() && admins_.size() < max_admins)
+      if (const auto c = Credential::decode(r.blob(Credential::max_size)); r.ok() && c) admins_.push_back(*c);
+  }
+  node_.hold_voice(true);
   mesh.on_contact = [this](const MeshContact& c, bool is_new) {
     if (is_new) contact_frame(0x8A, c);
     else { Bytes b{0x80}; add(b, c.key); frame(b); }
   };
   mesh.on_text = [this](const MeshContact& c, uint32_t stamp, const std::string& text, Mesh::Heard h) {
     print_("[MeshCore] " + printable(c.name) + ": " + printable(text));
-    if (on_signal) on_signal(Signal::message, 0);
-    text_for_app(c.key, stamp, text, h);
+    // The same words that an admin's call for help gets over HaLow.
+    const bool emergency = node_.level() == Level::admin && text.rfind("EMERGENCY. ", 0) == 0;
+    if (on_signal) on_signal(emergency ? Signal::emergency : Signal::message, 0);
+    text_for_app(c.key, stamp, (emergency ? "*** " : "") + text, h);
   };
   mesh.on_channel = [this](size_t i, uint32_t stamp, const std::string& text, Mesh::Heard h) {
     print_("[MeshCore " + printable(mesh.channel(i).name) + "] " + printable(text));
@@ -261,6 +269,13 @@ void Handset::start() {
     channel_for_app(uint8_t(i), stamp, text, h);
   };
   mesh.on_ack = [this](uint32_t ack) {
+    const auto call = std::find_if(calls_.begin(), calls_.end(), [&](const Call& c) { return std::count(c.acks.begin(), c.acks.end(), ack) > 0; });
+    if (call != calls_.end()) {
+      print_("Your call for help reached " + printable(call->admin.name) + " over LoRa.");
+      calls_.erase(call);
+      if (on_signal) on_signal(Signal::sent, 0);
+      return;
+    }
     const auto e = std::find_if(expected_.begin(), expected_.end(), [&](const Expected& x) { return x.ack == ack; });
     if (e == expected_.end()) return;
     Bytes b{0x82};
@@ -280,6 +295,7 @@ void Handset::start() {
     if (!met_.count(id)) met_[id] = node_.now();
     const auto p = node_.people().find(id);
     if (p == node_.people().end()) return;
+    remember_admin(p->second);
     Bytes b{0x80};
     add(b, p->second.pass.key);
     frame(b);
@@ -301,7 +317,7 @@ void Handset::start() {
     frame(c);
   };
   node_.on_incoming = [this](const Incoming& i) {
-    if (on_sound && (i.kind == Kind::voice || i.kind == Kind::live)) on_sound(i);
+    const bool heard = on_sound && (i.kind == Kind::voice || i.kind == Kind::live) && on_sound(i);
     if (on_signal && i.kind != Kind::live) on_signal(i.emergency ? Signal::emergency : Signal::message, 0);
     if (i.kind == Kind::text) {
       const std::string say = (i.emergency ? "*** " : "") + i.text;
@@ -315,11 +331,10 @@ void Handset::start() {
       files_.push_back({i.id, i.from.id(), i.from.key, i.where.empty(), i.to, i.sent, i.text, i.sound});
       if (hopcell_app_) offer(files_.back());
       else text_for_app(i.from.key, i.sent, "File: " + i.text + ". Use the HopCell app to get it.", {});
+    } else if (i.kind == Kind::voice) {
+      keep_voice(i, heard);
     } else if (hopcell_app_) {
       voice_for_app(i);
-    } else if (i.kind == Kind::voice) {
-      // An ordinary MeshCore app can't play it, but should say that it came.
-      text_for_app(i.from.key, i.sent, "Voice message, " + std::to_string(i.seconds) + " seconds. Use the HopCell app to hear it.", {});
     }
   };
 }
@@ -329,6 +344,8 @@ void Handset::tick(uint32_t seconds) {
   mesh.tick(seconds);
   while (!expected_.empty() && seconds_ - expected_.front().since > 24 * 3600) expected_.pop_front();
   if (hopcell_app_ && seconds_ - last_status_ >= 5) status_for_app();
+  next_voice();
+  call_again_over_lora();
 }
 
 // --- Ready-made messages and buttons ---
@@ -431,11 +448,75 @@ void Handset::emergency_held() {
   if (on_signal) on_signal(Signal::sent, 0);
 }
 
+// --- Calling for help over LoRa ---
+//
+// The network's own message needs a tower. This one also goes over LoRa, as an ordinary private
+// MeshCore message to each admin, so it can get through where there is none.
+
+void Handset::remember_admin(const Credential& c) {
+  const auto old = std::find_if(admins_.begin(), admins_.end(), [&](const Credential& x) { return x.pass.key == c.pass.key; });
+  const bool admin = c.pass.level == Level::admin;
+  if (old == admins_.end() ? !admin : admin && old->encode() == c.encode()) return;
+  if (old != admins_.end()) admins_.erase(old);
+  if (admin) {
+    if (admins_.size() >= max_admins) admins_.erase(admins_.begin());
+    admins_.push_back(c);
+  }
+  Writer w;
+  for (const Credential& a : admins_) w.blob(a.encode());
+  storage_.put("admins", w.out);
+}
+
+void Handset::call_over_lora(const std::string& place) {
+  if (!node_.owner()) return;
+  calls_.clear();
+  for (const Credential& a : admins_) {
+    if (a.pass.key == node_.key() || check_credential(*node_.owner(), a, std::max(node_.now(), a.pass.issued)) != Result::ok) continue;
+    Call c;
+    const MeshContact* known = mesh.find(a.pass.key.data(), 32);
+    if (known) c.admin = *known;
+    c.admin.key = a.pass.key;
+    c.admin.name = a.pass.name;
+    if (!known && !mesh.put(c.admin)) continue;
+    c.text = RadioNode::help_text(node_.name(), place);
+    c.stamp = node_.now() ? node_.now() : seconds_ + 1;
+    c.since = seconds_;
+    calls_.push_back(c);
+  }
+  if (lora_ready() && !calls_.empty()) print_("Calling for help over LoRa too: " + std::to_string(calls_.size()) + (calls_.size() == 1 ? " admin." : " admins."));
+}
+
+void Handset::call_again_over_lora() {
+  if (calls_.empty() || (last_call_ && seconds_ - last_call_ < 2)) return;
+  if (!lora_ready() && !node_.connected()) {  // nothing to send it with. The tries are kept for later
+    calls_.erase(std::remove_if(calls_.begin(), calls_.end(), [&](const Call& c) { return seconds_ - c.since > 24 * 3600; }), calls_.end());
+    return;
+  }
+  const auto c = std::find_if(calls_.begin(), calls_.end(), [&](const Call& x) { return seconds_ >= x.next; });
+  if (c == calls_.end()) return;
+  last_call_ = seconds_;
+  if (c->tries >= call_tries) {
+    print_("No answer over LoRa from " + printable(c->admin.name) + ".");
+    calls_.erase(c);
+    return;
+  }
+  // Their radio can only read it if it knows who we are. The place isn't in this: anyone can read it.
+  const bool first = c == calls_.begin();
+  if (first && (c->tries == 0 || c->tries == 2)) mesh.advert_now(node_.name());
+  // The way there may have changed: from the third try on, it goes every way.
+  if (c->tries >= 2)
+    if (MeshContact* m = mesh.find(c->admin.key.data(), 32)) { m->path_len = MeshContact::no_path; m->path.clear(); }
+  if (const auto s = mesh.send_text(c->admin.key, c->text, c->stamp, c->tries)) c->acks.push_back(s->ack);
+  c->tries++;
+  c->next = seconds_ + call_again;
+}
+
 // --- Commands ---
 
 void Handset::command(const std::string& line) {
   std::string rest = line;
   const std::string word = first_word(rest);
+  if (word == "emergency" && rest != "open" && rest != "close") call_over_lora(rest);
   if (settings_command(word, rest)) {
     return;
   } else if (word == "message" || word == "messages") {
@@ -488,6 +569,8 @@ void Handset::app_connected(bool yes) {
   hopcell_app_ = false;
   upload_ = file_upload_ = {};
   sounds_.clear();
+  voice_going_.reset();
+  for (HeldVoice& v : voices_) v.tries = 0;
 }
 
 void Handset::message_for_app(const Bytes& b) {
@@ -496,7 +579,7 @@ void Handset::message_for_app(const Bytes& b) {
   frame({0x83});
 }
 
-void Handset::text_for_app(const PublicKey& from, uint32_t stamp, const std::string& text, Mesh::Heard h) {
+Bytes Handset::text_for_app(const PublicKey& from, uint32_t stamp, const std::string& text, Mesh::Heard h) {
   Bytes b;
   if (app_version_ >= 3) b = {16, uint8_t(h.snr), 0, 0};
   else b = {7};
@@ -506,6 +589,7 @@ void Handset::text_for_app(const PublicKey& from, uint32_t stamp, const std::str
   le32(b, stamp);
   add(b, text.substr(0, max_frame - b.size()));
   message_for_app(b);
+  return b;
 }
 
 void Handset::channel_for_app(uint8_t index, uint32_t stamp, const std::string& text, Mesh::Heard h) {
@@ -539,11 +623,51 @@ void Handset::voice_for_app(const Incoming& i) {
     frame(b);
     return;
   }
-  if (i.kind != Kind::voice) return;
+}
+
+std::optional<uint8_t> Handset::place_of(const HeldVoice& v) {
+  if (v.person) return 0xFF;
+  if (v.message.to == to_everyone) return public_channel;
+  const auto& g = node_.groups();
+  if (std::none_of(g.begin(), g.end(), [&](const Group& x) { return x.id() == v.message.to; })) return std::nullopt;  // the group was left
+  const int slot = slot_of(v.message.to);
+  return slot < 0 ? std::nullopt : std::optional<uint8_t>(uint8_t(slot));
+}
+
+void Handset::keep_voice(const Incoming& i, bool heard) {
+  HeldVoice v{i, i.where.empty(), heard, 0, {}};
+  if (heard && v.person) node_.received(i.from.id(), i.id);
+  // An ordinary MeshCore app can't play it, but should say that it came.
+  if (!hopcell_app_) v.note = text_for_app(i.from.key, i.sent, "Voice message, " + std::to_string(i.seconds) + " seconds. Use the HopCell app to hear it.", {});
+  voices_.push_back(std::move(v));
+  // When memory is short, the oldest goes first, and private and emergency ones last. The sender of
+  // one that goes is never told that it arrived.
+  size_t total = 0;
+  for (const HeldVoice& x : voices_) total += x.message.sound.size();
+  while (total > voice_memory_ && voices_.size() > 1) {
+    const auto least = std::min_element(voices_.begin(), voices_.end(), [](const HeldVoice& a, const HeldVoice& b) {
+      return a.person * 2 + a.message.emergency < b.person * 2 + b.message.emergency;
+    });
+    total -= least->message.sound.size();
+    voices_.erase(least);
+  }
+  next_voice();
+}
+
+void Handset::next_voice() {
+  if (!hopcell_app_ || (voice_going_ && seconds_ - voice_since_ < voice_again)) return;
+  voice_going_.reset();
+  voices_.erase(std::remove_if(voices_.begin(), voices_.end(), [&](const HeldVoice& v) { return !place_of(v); }), voices_.end());
+  const auto v = std::find_if(voices_.begin(), voices_.end(), [](const HeldVoice& x) { return x.tries < voice_tries; });
+  if (v == voices_.end()) return;
+  v->tries++;
+  voice_going_ = v->message.id;
+  voice_since_ = seconds_;
+  const Incoming& i = v->message;
   Bytes b{0xD2};
   add(b, i.id);
   add(b, i.from.key);
-  b.push_back(i.to == to_everyone ? public_channel : i.where.empty() ? 0xFF : uint8_t(slot_of(i.to)));
+  b.push_back(*place_of(*v));
   b.push_back(uint8_t(i.codec));
   b.push_back(i.seconds);
   b.push_back(i.emergency);
@@ -880,7 +1004,23 @@ void Handset::hopcell_command(const Bytes& f) {
       hopcell_app_ = true;
       status_for_app();
       for (const Held& h : files_) offer(h);
+      for (HeldVoice& v : voices_) {  // it gets the sound itself, so not the note about it
+        if (!v.note.empty()) for_app_.erase(std::remove(for_app_.begin(), for_app_.end(), v.note), for_app_.end());
+        v.note.clear();
+        v.tries = 0;
+      }
+      next_voice();
       return;
+    case 0xCE: {  // a voice message is saved on the phone: ID 8
+      if (n != 9) return;
+      const auto v = std::find_if(voices_.begin(), voices_.end(), [&](const HeldVoice& x) { return std::equal(x.message.id.begin(), x.message.id.end(), f.begin() + 1); });
+      if (v == voices_.end()) return done(0xCE, false);
+      if (v->person && !v->told) node_.received(v->message.from.id(), v->message.id);
+      if (voice_going_ == v->message.id) voice_going_.reset();
+      voices_.erase(v);
+      done(0xCE, true);
+      return next_voice();
+    }
     case 0xC1: command(whole_line(f)); return done(0xC1, true);
     case 0xCB: return part_of_line(f);
     case 0xC2: {  // start of a recording: token 8, place 1 + key 32, codec, seconds, range, emergency, size 3

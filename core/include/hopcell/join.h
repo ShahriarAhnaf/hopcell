@@ -73,6 +73,8 @@ class TowerJoin {
   // `answer` is what to send back; empty if the radio proved nothing and should be ignored.
   Result on_proof(const Bytes& proof, Time now, Bytes& answer);
   const std::optional<Session>& session() const { return session_; }
+  // Set if the other side's signed key was made later than `now`, so `now` must be wrong.
+  std::optional<Time> made_later() const { return made_later_; }
 
  private:
   Result handle(const Bytes& plain, const Arr<32>& signed_hash, Time now, bool& proven, Bytes& new_key);
@@ -80,6 +82,7 @@ class TowerJoin {
   int step_ = 0;
   Arr<32> transcript_{}, base_{};
   std::optional<Session> session_;
+  std::optional<Time> made_later_;
 };
 
 struct Radio {
@@ -103,6 +106,7 @@ class RadioJoin {
   Result on_answer(const Bytes& answer, Time now);
   const std::optional<Session>& session() const { return session_; }
   const std::optional<Credential>& new_key() const { return new_key_; }  // save it, then join again
+  std::optional<Time> made_later() const { return made_later_; }
 
  private:
   const Radio& radio_;
@@ -114,6 +118,7 @@ class RadioJoin {
   Credential tower_;
   std::optional<Session> session_;
   std::optional<Credential> new_key_;
+  std::optional<Time> made_later_;
 };
 
 }  // namespace hopcell

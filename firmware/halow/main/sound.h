@@ -11,4 +11,4 @@ void record_start(std::function<void(const hopcell::Bytes&)> live);
 hopcell::Bytes record_stop(uint8_t& seconds);
 bool recording();
 bool record_full();  // 30 seconds reached
-void play(const hopcell::Bytes& sound);
+bool play(const hopcell::Bytes& sound);  // false without a speaker

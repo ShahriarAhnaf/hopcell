@@ -127,6 +127,10 @@ void RadioNode::receive(const Peer& from, const Bytes& p) {
         heard_ = last_check_ = seconds_;
         print_("Connected to " + printable(link_->session().peer.pass.name) + ".");
         updater_.greet(tower_);
+        Writer t;  // before any message: a tower that has just restarted needs it to judge their age
+        t.u8(uint8_t(Inside::time));
+        t.u32(now());
+        send_inside(t.out);
         send_groups();
         next_people_ = seconds_;
         if (link_) ask_people();
@@ -320,8 +324,8 @@ std::optional<MessageId> RadioNode::send_file(const Id& to, const std::string& n
   return r.id;
 }
 
-void RadioNode::received(const Id& from, const MessageId& file) {
-  if (const auto e = make(Kind::receipt, from, Receipt{file, false}.encode(), Range::cluster, false)) queue(*e);
+void RadioNode::received(const Id& from, const MessageId& id) {
+  if (const auto e = make(Kind::receipt, from, Receipt{id, false}.encode(), Range::cluster, false)) queue(*e);
 }
 
 bool RadioNode::send_live(const Id& to, const MessageId& talk, uint16_t number, Codec codec, const Bytes& sound) {
@@ -345,11 +349,15 @@ bool RadioNode::send_news(EmergencyStep step, const Id& person) {
   return e && queue(*e);
 }
 
+std::string RadioNode::help_text(const std::string& name, const std::string& place) {
+  return ("EMERGENCY. " + name + " needs help." + (place.empty() ? " Place unknown." : " At " + place)).substr(0, max_text);
+}
+
 size_t RadioNode::call_for_help(const std::string& place) {
   const std::string say = "EMERGENCY. " + radio_.name + " needs help.";
   size_t admins = 0;
   for (const auto& p : people_)
-    if (p.second.pass.level == Level::admin && send_text(p.first, (say + (place.empty() ? " Place unknown." : " At " + place)).substr(0, max_text), true)) admins++;
+    if (p.second.pass.level == Level::admin && send_text(p.first, help_text(radio_.name, place), true)) admins++;
   send_text(to_everyone, say, true);  // without the place: anyone can read it
   return admins;
 }
@@ -549,7 +557,7 @@ bool RadioNode::on_message(const Envelope& e) {
       i.codec = v->codec;
       i.seconds = v->seconds;
       show(i);
-      confirm(v->recording);
+      if (!hold_voice_) confirm(v->recording);
       return true;
     }
     case Kind::file: {

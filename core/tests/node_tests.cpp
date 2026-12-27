@@ -75,10 +75,45 @@ static void restart_keeps_the_network() {
   w.joined();
   CHECK(w.boot_tower() && w.boot_radio());
   w.air.run(60);
-  CHECK(!w.radio->connected());  // no clock: nobody gets in
-  w.clocks();
+  CHECK(!w.radio->connected());  // the radio has no clock
+  w.radio->command("time " + std::to_string(w.time()));
   w.air.run(10);
   CHECK(w.radio->connected());
+}
+
+// A power cut with no GPS and nobody at the tower.
+static void tower_finds_the_time_again() {
+  World w;
+  w.joined();
+  w.air.run(4000);
+  const Time last = w.tower->now();
+  // Five days later, both start again from nothing.
+  const Time later = w.time() + 5 * 86400;
+  w.air.seconds = 0;
+  const auto real = [&] { return later + w.air.seconds; };
+  w.boot_radio();
+  CHECK(w.boot_tower() && !w.tower->time_is_sure() && w.tower->now() >= last - 3600 && w.tower->now() <= last);
+  w.radio->command("time " + std::to_string(real()));
+  w.air.run(120);
+  const auto off = [&] { return std::abs(int64_t(w.tower->now()) - int64_t(real())); };
+  CHECK(w.radio->connected() && off() < 5 && !w.tower->time_is_sure());
+  // A member can't move it far: that would make everyone's key look expired.
+  w.radio->command("time " + std::to_string(real() + 200 * 86400));
+  w.radio->ask_now();
+  w.air.nodes.erase("radio");
+  w.air.run(60);
+  w.air.nodes["radio"] = w.radio.get();
+  w.air.run(60);
+  CHECK(off() < 5);
+  // A person at the tower settles it, and then no member changes it.
+  w.tower->command("time " + std::to_string(real()));
+  CHECK(w.tower->time_is_sure());
+  w.radio->command("time " + std::to_string(real() + 86400));
+  w.air.nodes.erase("radio");
+  w.air.run(60);
+  w.air.nodes["radio"] = w.radio.get();
+  w.air.run(60);
+  CHECK(w.radio->connected() && off() < 5);
 }
 
 static void clock_cant_go_behind_a_ban() {
@@ -86,10 +121,11 @@ static void clock_cant_go_behind_a_ban() {
   w.joined();
   w.notice(Action::ban);
   w.boot_tower();
+  CHECK(w.tower->now() >= today);  // it carries on from the ban
   w.tower->command("time " + std::to_string(today - 100000));
-  CHECK(w.tower->now() == 0);
+  CHECK(w.tower->now() >= today);
   w.tower->command("time 12345");
-  CHECK(w.tower->now() == 0);
+  CHECK(w.tower->now() >= today);
 }
 
 static void damaged_memory_stops_the_tower() {
@@ -1173,6 +1209,7 @@ int main(int argc, char** argv) {
       {"only certified parts and allowed channels", only_certified_parts},
       {"a ban disconnects, and survives a power cut and a wipe", ban_disconnects_and_survives},
       {"a restart keeps the network", restart_keeps_the_network},
+      {"a tower finds the time again", tower_finds_the_time_again},
       {"the clock can't go behind a ban", clock_cant_go_behind_a_ban},
       {"damaged memory stops the tower", damaged_memory_stops_the_tower},
       {"a ban that can't be saved is reported", a_ban_that_cant_be_saved_is_reported},

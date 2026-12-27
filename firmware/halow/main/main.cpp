@@ -3,7 +3,9 @@
 // radios.
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <memory>
+#include <sys/time.h>
 
 #include "bluetooth.h"
 #include "board.h"
@@ -206,6 +208,13 @@ extern "C" void app_main() {
   if (!ready) print("Stopped. The HaLow radio is off.");
   static Slots slots;
   if (ready) node->use_updates(slots, HOPCELL_VERSION);
+  // The chip's own clock runs on through a restart or a nap, but not through a power cut. It is
+  // only set from a time that was sure. A nap makes it drift, so then it only counts as close.
+  if (const time_t kept = time(nullptr); ready && kept > 1767225600 && Time(kept) >= node->now()) {
+    if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) node->guess_time(Time(kept));
+    else node->set_time(Time(kept));
+  }
+  node->on_time = [](Time t) { const timeval v = {time_t(t), 0}; settimeofday(&v, nullptr); };
 
   if (is_tower) {
     panel = std::make_unique<TowerPanel>(flash, *tower, esp32s3_board, print);
@@ -319,7 +328,9 @@ extern "C" void app_main() {
   board_start(settings->devices, bluetooth, std::move(events));
   if (handset) {
     handset->on_signal = board_signal;
-    handset->on_sound = [](const Incoming& i) { play(i.sound); };
+    handset->on_sound = [](const Incoming& i) { return play(i.sound); };
+    const size_t extra = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+    handset->set_memory(extra ? extra / 4 : 50000);
     if (bluetooth && !sound_start(settings->devices)) print("The microphone or speaker didn't start. Check its pins.");
   }
 
@@ -331,7 +342,7 @@ extern "C" void app_main() {
   };
   // Woke up from a nap with an empty battery: sleep on until the sun has done something.
   if (const int mv = read_battery(); tower && mv && esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER &&
-                                     battery_percent(mv, board_battery_is_iron()) < 15) {
+                                     battery_percent(mv, board_battery_is_iron()) < 25) {
     printf("Battery still low. Sleeping.\n");
     esp_deep_sleep(nap);
   }

@@ -403,6 +403,129 @@ static void the_app_sends_files() {
   CHECK(delivered);
 }
 
+static void voice_waits_for_the_phone() {
+  Town t({"Ana", "Ben"});
+  App a(t, "Ana"), b(t, "Ben");
+  t.w.air.run(5);
+  a.ask({0xC0});
+  auto send = [&](uint8_t fill) {
+    CHECK(t["Ana"].send_voice(permanent_id(t["Ben"].key()), Codec::opus, 5, Bytes(3000, fill)));
+    t.w.air.run(8);
+  };
+  auto delivered = [&] { return std::count_if(a.got.begin(), a.got.end(), [](const Bytes& f) { return f[0] == 0xD4 && f.back() == uint8_t(Progress::delivered); }); };
+  auto starts = [&] { std::vector<Bytes> s; for (const auto& f : b.got) if (f[0] == 0xD2) s.push_back(f); return s; };
+  auto saved = [&](const Bytes& start) { Bytes s{0xCE}; s.insert(s.end(), start.begin() + 1, start.begin() + 9); return s; };
+  // Ben's app is closed. Nothing is lost, and Ana isn't told that he has it.
+  b.h->app_connected(false);
+  a.got.clear();
+  b.got.clear();
+  send(1);
+  send(2);
+  CHECK(!delivered() && starts().empty());
+  // It opens. They come one at a time, and without the note for other apps.
+  b.h->app_connected(true);
+  b.h->from_app({0xC0});
+  CHECK(starts().size() == 1);
+  if (starts().empty()) return;
+  const Bytes one = starts()[0];
+  CHECK(b.messages().empty());
+  // The phone goes away halfway, so the same one comes again.
+  b.h->app_connected(false);
+  b.h->app_connected(true);
+  b.got.clear();
+  b.h->from_app({0xC0});
+  CHECK(starts().size() == 1 && starts()[0] == one);
+  t.w.air.run(5);
+  CHECK(!delivered());
+  b.got.clear();
+  b.h->from_app(saved(one));
+  CHECK(b.has(0xDF) && starts().size() == 1 && starts()[0] != one);
+  t.w.air.run(5);
+  CHECK(delivered() == 1);
+  CHECK(b.ask(saved(one)) == (Bytes{0xDF, 0xCE, 0}));
+  // An app that never answers is not sent the same one for ever.
+  b.got.clear();
+  for (int i = 0; i < 400; i++) { t.w.air.run(1); b.h->tick(t.w.air.seconds); }
+  CHECK(starts().size() == 2);
+  b.h->from_app({0xC0});
+  b.h->from_app(saved(starts().back()));
+  t.w.air.run(5);
+  CHECK(delivered() == 2);
+  b.got.clear();
+  b.h->from_app({0xC0});
+  CHECK(starts().empty());
+  // The radio's own speaker played it: that counts, and the phone still gets it.
+  b.h->on_sound = [](const Incoming&) { return true; };
+  send(3);
+  CHECK(delivered() == 3 && starts().size() == 1);
+  // A full memory drops the oldest, and Public before private.
+  b.h->on_sound = nullptr;
+  b.h->app_connected(false);
+  b.h->set_memory(7000);
+  send(4);
+  CHECK(t["Ana"].send_voice(to_everyone, Codec::opus, 5, Bytes(3000, 5)));
+  t.w.air.run(8);
+  b.h->app_connected(true);
+  b.got.clear();
+  b.h->from_app({0xC0});
+  for (int i = 0; i < 5 && !starts().empty(); i++) b.h->from_app(saved(starts().back()));
+  CHECK(starts().size() == 2 && starts()[0][41] == 0xFF && starts()[1][41] == 0xFF);
+}
+
+static void help_over_lora() {
+  Town t({"Ana"});
+  t.add("Ben", Level::admin);
+  auto before = std::make_unique<App>(t, "Ana");
+  App b(t, "Ben");
+  t.w.air.run(700);  // the list of people comes
+  std::vector<Bytes> air;
+  b.h->lora_send = [&](const Bytes&) { return true; };
+  // Ana's radio restarts out of reach of every tower. It still knows who the admin is.
+  t.away("tower");
+  before.reset();
+  t.boot("Ana");
+  App a(t, "Ana");
+  a.h->lora_send = [&](const Bytes& p) { air.push_back(p); return true; };
+  bool works = false;
+  a.h->lora_works = [&] { return works; };
+  auto wait = [&](int n) { for (int i = 0; i < n; i++) { t.w.air.run(1); a.h->tick(t.w.air.seconds); } };
+  wait(1);
+  a.lines.clear();
+  a.h->command("emergency 49.10000, -123.20000");
+  wait(60);
+  CHECK(air.empty());  // LoRa isn't working yet. The tries are not wasted
+  CHECK(std::none_of(a.lines.begin(), a.lines.end(), [](const std::string& s) { return s.find("over LoRa") != std::string::npos; }));
+  works = true;
+  a.h->command("emergency 49.10000, -123.20000");
+  CHECK(std::count(a.lines.begin(), a.lines.end(), "Calling for help over LoRa too: 1 admin.") == 1);
+  wait(1);
+  CHECK(air.size() == 2);  // who she is, then the message
+  const std::string place = "49.1";
+  for (const auto& p : air) CHECK(std::search(p.begin(), p.end(), place.begin(), place.end()) == p.end());
+  // Nobody answers, so it is tried 5 times and no more.
+  wait(400);
+  CHECK(air.size() == 7);
+  // Pressed again, and this time Ben hears it.
+  air.clear();
+  a.h->command("emergency 49.10000, -123.20000");
+  wait(1);
+  std::vector<Bytes> back;
+  b.h->lora_send = [&](const Bytes& p) { back.push_back(p); return true; };
+  b.signals.clear();
+  b.messages();
+  for (const auto& p : air) b.h->mesh.receive(p);
+  const auto got = b.messages();
+  CHECK(got.size() == 1 && tail(got[0], 16) == "*** EMERGENCY. Ana needs help. At 49.10000, -123.20000");
+  CHECK(!b.signals.empty() && b.signals[0].first == Signal::emergency);
+  air.clear();
+  a.lines.clear();
+  for (const auto& p : back) a.h->mesh.receive(p);
+  CHECK(std::count(a.lines.begin(), a.lines.end(), "Your call for help reached Ben over LoRa.") == 1);
+  air.clear();
+  wait(200);
+  CHECK(air.empty());  // answered, so it stops
+}
+
 static void group_names() {
   Town t({"Ana"});
   auto& ana = *t.people["Ana"].radio;
@@ -609,7 +732,7 @@ int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
-      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
     const int before = failures;
