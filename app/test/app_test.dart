@@ -1139,8 +1139,9 @@ void main() {
         await t.tap(find.byIcon(Icons.mic_off_outlined));
         await t.pump(const Duration(seconds: 1));
         expect(find.textContaining(words), findsOneWidget);
-        await t.pump(const Duration(seconds: 5)); // until the words are gone from in front of it
-        await t.pump(const Duration(seconds: 1));
+        for (var i = 0; i < 10; i++) {
+          await t.pump(const Duration(seconds: 1)); // until the words are gone from in front of it
+        }
       }
 
       await why(ConversationScreen(key: const Key('1'), person: radio.people.first), 'No tower in range');
