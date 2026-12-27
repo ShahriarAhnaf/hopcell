@@ -3334,7 +3334,7 @@ void main() {
       await wait(t);
       expect(find.text('Press'), findsOneWidget);
       expect(find.text('Owners'), findsNothing);
-      expect(find.byIcon(Icons.settings_outlined).hitTestable(), findsNothing);
+      expect(find.byTooltip('Settings of Lake gate'), findsNothing);
     }));
 
     testWidgets('no answer is said, and nothing is repeated by itself', (t) => open(t, BoxScreen(mine()), 'box-silent', ready: ready, then: () async {
@@ -3346,6 +3346,20 @@ void main() {
       expect(barn.orders, ['relay 2 on']);
       expect(find.textContaining('It didn\'t answer'), findsWidgets);
       await wait(t, 6);
+    }));
+
+    testWidgets('a typed relay command asks too', (t) => open(t, const CommandScreen(), 'box-typed', ready: ready, then: () async {
+      radio.sent.clear();
+      you = false;
+      await t.enterText(find.byType(TextField), 'relay 1 on');
+      await t.tap(find.byTooltip('Send'));
+      await wait(t);
+      expect(radio.sent.where((f) => f[0] == 0xC1), isEmpty);
+      you = true;
+      await t.tap(find.byTooltip('Send'));
+      await wait(t);
+      expect(asked, ['relay 1 on', 'relay 1 on']);
+      expect(radio.sent.where((f) => f[0] == 0xC1).length, 1);
     }));
 
     testWidgets('orders wait for each other', (t) async {
@@ -3456,7 +3470,7 @@ void main() {
       };
       expect(Backup.read(jsonEncode(all))!.radio!['lines'], ['device gps 17 18', 'message 1 Public: On my way']);
       (all['radio']! as Map).remove('lines');
-      expect(Backup.read(jsonEncode(all))!.radio!['lines'], isEmpty);
+      expect(Backup.read(jsonEncode(all))!.radio!['lines'], isNull);
     });
   });
   testWidgets('damaged frames are ignored', (t) async {

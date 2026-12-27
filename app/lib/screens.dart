@@ -975,9 +975,10 @@ class CommandScreen extends StatefulWidget {
 
 class _CommandScreenState extends State<CommandScreen> {
   final _text = TextEditingController();
-  void _send() {
-    if (_text.text.trim().isEmpty) return;
-    unawaited(_link.command(_text.text.trim()));
+  Future<void> _send() async {
+    final line = _text.text.trim();
+    if (line.isEmpty || (switchesRelay(line) && await itIsYou(line) != true) || !mounted) return;
+    unawaited(_link.command(line));
     _text.clear();
   }
 

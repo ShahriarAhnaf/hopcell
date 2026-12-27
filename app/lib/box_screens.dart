@@ -510,7 +510,7 @@ class _BoxCommandScreenState extends State<BoxCommandScreen> {
   Future<void> _send() async {
     final line = _text.text.trim();
     if (line.isEmpty || _busy) return;
-    if (RegExp(r'^relay\s+\d+\s+(on|off)$').hasMatch(line) && await itIsYou(line) != true) return;
+    if (switchesRelay(line) && await itIsYou(line) != true) return;
     if (!mounted) return;
     _text.clear();
     setState(() {

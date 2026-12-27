@@ -210,7 +210,7 @@ class Boxes extends ChangeNotifier {
     if (!works) throw const BoxProblem('Connect to your own HopCell radio first.');
     final id = hex(key), mine = Completer<void>(), before = _turn[id];
     _turn[id] = mine.future;
-    await before;
+    if (before != null) await before;
     final short = id.substring(0, 12), q = _questions[short] = _Question();
     try {
       final answer = q.answer.future.timeout(const Duration(seconds: 25), onTimeout: () => throw const BoxProblem('No answer. Look at its state before you try again.'));
@@ -219,6 +219,7 @@ class Boxes extends ChangeNotifier {
       return await answer;
     } finally {
       _questions.remove(short);
+      if (_turn[id] == mine.future) _turn.remove(id);
       mine.complete();
     }
   }
@@ -277,6 +278,9 @@ class _Question {
   final answer = Completer<List<String>>();
   final said = BytesBuilder();
 }
+
+/// Whether a typed command switches a relay. Those ask first, too.
+bool switchesRelay(String line) => RegExp(r'^\s*relay\s+\S+\s+(on|off)\s*$').hasMatch(line);
 
 /// Android asks for the fingerprint, face or PIN of this phone. Null: the phone has no screen lock.
 Future<bool?> itIsYou(String why) async {
