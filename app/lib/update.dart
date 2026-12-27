@@ -56,10 +56,11 @@ class AppUpdate extends ChangeNotifier {
     }
   }
 
+  /// A version is the date and that day's release number, such as 2026.12.27-1. The first ones were 1.0.1 to 1.0.9.
   static bool isNewer(String a, String b) {
-    List<int> n(String s) => s.split('.').map((x) => int.tryParse(x) ?? 0).toList();
+    List<int> n(String s) => s.split(RegExp('[.-]')).map((x) => int.tryParse(x) ?? 0).toList();
     final x = n(a), y = n(b);
-    for (var i = 0; i < 3; i++) {
+    for (var i = 0; i < 4; i++) {
       final p = i < x.length ? x[i] : 0, q = i < y.length ? y[i] : 0;
       if (p != q) return p > q;
     }

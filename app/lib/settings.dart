@@ -155,8 +155,8 @@ class SettingsTab extends StatelessWidget {
             if (_link.recordings.any((r) => r.complete)) Panel(children: [row(Icons.mic_none, 'Voice messages', 'All of them in one list', const RecordingsScreen())]),
             if (hop)
               Panel(children: [
-                if (!tower) row(Icons.lock_outline, 'My repeaters', s.version < boxFirmware ? 'Needs firmware $boxFirmware. See Updates' : 'Relays, sensors, owners and alerts', const BoxesScreen()),
-                if (!tower) row(Icons.hub_outlined, 'Networks', s.version < netFirmware ? 'Needs firmware $netFirmware. See Updates' : 'Yours, the ones it is joined with, and votes', const NetworksScreen()),
+                if (!tower) row(Icons.lock_outline, 'My repeaters', s.version < boxFirmware ? 'Needs firmware ${firmwareName(boxFirmware)}. See Updates' : 'Relays, sensors, owners and alerts', const BoxesScreen()),
+                if (!tower) row(Icons.hub_outlined, 'Networks', s.version < netFirmware ? 'Needs firmware ${firmwareName(netFirmware)}. See Updates' : 'Yours, the ones it is joined with, and votes', const NetworksScreen()),
                 row(Icons.cell_tower, 'Test a tower spot', 'HaLow, LoRa and Bluetooth strength', const PlacementScreen()),
                 if (!tower) row(Icons.format_list_numbered, 'Ready-made messages', _link.written.isEmpty ? 'For the rotary switch and send button' : '${_link.written.length} on the rotary switch', const ReadyScreen()),
                 row(Icons.cable, 'Pins and sensors', set.isEmpty ? 'Lights, beeper, buttons, sensors' : set.join(', '), const DevicesScreen()),

@@ -1057,7 +1057,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
         _head(context, 'Connected $what'),
         if (s == null) _note(context, 'Connect to a HopCell radio or tower to see its firmware.'),
         if (s != null) ...[
-          ListTile(leading: const Icon(Icons.memory), title: Text('Firmware ${s.version}'), subtitle: Text(s.updateReady ? 'A new version is installed. It starts at the next restart.' : s.percent > 0 ? 'Getting a new version: ${s.percent}%' : 'Running')),
+          ListTile(leading: const Icon(Icons.memory), title: Text('Firmware ${firmwareName(s.version)}'), subtitle: Text(s.updateReady ? 'A new version is installed. It starts at the next restart.' : s.percent > 0 ? 'Getting a new version: ${s.percent}%' : 'Running')),
           SwitchListTile(
             secondary: const Icon(Icons.autorenew),
             title: const Text('Install updates automatically'),

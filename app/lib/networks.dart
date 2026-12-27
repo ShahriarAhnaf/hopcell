@@ -21,8 +21,8 @@ final _link = HopCellLink.instance;
 final _radio = _link.radio;
 final _nets = Networks.instance;
 
-// Firmware 8 has the same pages, but its votes can be faked, and firmware 9 no longer counts them.
-const netFirmware = 9;
+// Firmware 8 has the same pages, but its votes can be faked, and this one no longer counts them.
+const netFirmware = 2026122701; // 2026.12.27-1
 const halowChannels = {44: '44, 8 MHz wide', 37: '37, 1 MHz wide', 39: '39, 1 MHz wide', 41: '41, 1 MHz wide', 43: '43, 1 MHz wide', 45: '45, 1 MHz wide', 47: '47, 1 MHz wide', 49: '49, 1 MHz wide'};
 
 class NetMember {
@@ -358,7 +358,7 @@ class _NetPageState extends State<_NetPage> {
             padding: const EdgeInsets.only(bottom: 32),
             children: [
               if (_busy) const LinearProgressIndicator(),
-              if (!_nets.works) _words(context, _radio.isOn && _link.status?.isTower == true ? 'You are connected to a tower. Connect to your own radio: it holds the key of your network.' : 'Connect your HopCell radio first. It needs firmware $netFirmware or newer.')
+              if (!_nets.works) _words(context, _radio.isOn && _link.status?.isTower == true ? 'You are connected to a tower. Connect to your own radio: it holds the key of your network.' : 'Connect your HopCell radio first. It needs firmware ${firmwareName(netFirmware)} or newer.')
               else if (now == null) _words(context, _failed ? 'The radio didn\'t answer. Try again.' : 'Asking the radio...')
               else ...widget.children(context, now),
             ],

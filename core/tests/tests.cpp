@@ -2,6 +2,7 @@
 #include <algorithm>
 
 #include "hopcell/join.h"
+#include "hopcell/update.h"
 
 using namespace hopcell;
 
@@ -386,10 +387,20 @@ static void known_values() {
   CHECK(!shared_secret(e, zero));  // a useless key is refused
 }
 
+// The date and that day's release number, as people read it and as devices compare it.
+static void version_numbers() {
+  CHECK(version_name(2026122701) == "2026.12.27-1" && version_name(2027010512) == "2027.01.05-12" && version_name(8) == "8");
+  CHECK(version_number("2026.12.27-1") == 2026122701 && version_number("2027.01.05-12") == 2027010512 && version_number("8") == 8);
+  CHECK(version_number("2026.12.27-1") > 8 && version_number("2026.12.27-2") > version_number("2026.12.27-1"));
+  CHECK(version_number("2026.12.27-10") > version_number("2026.12.27-9") && version_number("2027.01.01-1") > version_number("2026.12.31-99"));
+  for (const char* bad : {"", "0", "x", "-1", "1.0.10", "2026.12.27", "2026.12.27-", "2026.12.27-0", "2026.12.27-100", "2026.13.01-1", "2026.12.32-1", "2026.1.05-1", "2026.12.27-a", "2026122701", "99999999999"}) CHECK(version_number(bad) == 0);
+}
+
 int main() {
   if (!crypto_init()) { std::printf("crypto failed to start\n"); return 1; }
   struct { const char* name; void (*run)(); } tests[] = {
       {"known values", known_values},
+      {"version numbers", version_numbers},
       {"a member joins", member_joins},
       {"no key gets only a request", no_key_gets_only_a_request},
       {"a ban survives a wipe", ban_survives_a_wipe},

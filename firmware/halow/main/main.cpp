@@ -266,7 +266,7 @@ extern "C" void app_main() {
   ESP_ERROR_CHECK(inbox ? ESP_OK : ESP_ERR_NO_MEM);
   ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 4096, 0, 0, nullptr, 0));
 
-  print(std::string(is_tower ? "HopCell tower" : "HopCell radio") + ", firmware " + std::to_string(HOPCELL_VERSION));
+  print(std::string(is_tower ? "HopCell tower" : "HopCell radio") + ", firmware " + version_name(HOPCELL_VERSION));
   const bool ready = node->start();
   if (!ready) print("Stopped. The HaLow radio is off.");
   static Slots slots;

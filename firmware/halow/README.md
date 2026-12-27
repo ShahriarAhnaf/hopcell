@@ -45,7 +45,7 @@ With ESP-IDF 5.4.4, in this folder:
 idf.py build
 ```
 
-The [build file](../../.github/workflows/build.yml) shows how the two download files are made. `version.txt` holds the version, and must go up for an update to spread.
+The [build file](../../.github/workflows/build.yml) shows how the two download files are made. `version.txt` holds the version: the date and that day's release number, such as `2026.12.27-1`. It must go up for an update to spread.
 
 ## Limits
 

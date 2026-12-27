@@ -3,10 +3,36 @@
 #include "hopcell/update.h"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "node_util.h"
 
 namespace hopcell {
+
+constexpr uint32_t first_date = 1000000000;  // below this it is a plain number, as the first releases had
+
+std::string version_name(uint32_t n) {
+  if (n < first_date) return std::to_string(n);
+  char s[48];
+  std::snprintf(s, sizeof(s), "%04u.%02u.%02u-%u", unsigned(n / 1000000), unsigned(n / 10000 % 100), unsigned(n / 100 % 100), unsigned(n % 100));
+  return s;
+}
+uint32_t version_number(const std::string& s) {
+  const auto digits = [&](size_t at, size_t n) {
+    uint32_t v = 0;
+    for (size_t i = at; i < at + n; i++) {
+      if (i >= s.size() || s[i] < '0' || s[i] > '9') return uint32_t(0);
+      v = v * 10 + uint32_t(s[i] - '0');
+    }
+    return v;
+  };
+  if (s.empty()) return 0;
+  if (s.find('.') == std::string::npos) return s.size() < 10 ? digits(0, s.size()) : 0;
+  if (s.size() < 12 || s.size() > 13 || s[4] != '.' || s[7] != '.' || s[10] != '-') return 0;
+  const uint32_t year = digits(0, 4), month = digits(5, 2), day = digits(8, 2), release = digits(11, s.size() - 11);
+  if (year < 2026 || year > 4000 || month < 1 || month > 12 || day < 1 || day > 31 || release < 1) return 0;
+  return ((year * 100 + month) * 100 + day) * 100 + release;
+}
 
 // Where the version that waits for its owner is saved. Not "held": a tower keeps its messages there, and in
 // firmware 8 the two wrote over each other. Every name in the flash is shared by the whole program.
@@ -105,7 +131,7 @@ void Updater::take_offer(const PublicKey& owner, const Peer& from, const Bytes& 
   const bool wanted = automatic_ || (asks_owner && asks_owner()) || from == "app" || (coming_ && coming_->version == r->version);
   if (!wanted) {
     if (waiting_ && waiting_->version > r->version) return;
-    if (!waiting_ || waiting_->version < r->version) print_("Update " + std::to_string(r->version) + " is available. Type: update");
+    if (!waiting_ || waiting_->version < r->version) print_("Update " + version_name(r->version) + " is available. Type: update");
     waiting_ = r;
     waiting_from_ = from;
     return;
@@ -141,7 +167,7 @@ void Updater::fetch(const Release& r, const Peer& from) {
     coming_ = r;
     source_ = from;
     got_ = 0;
-    print_("Getting update " + std::to_string(r.version) + ".");
+    print_("Getting update " + version_name(r.version) + ".");
   }
   heard_ = seconds_;
   ask();
@@ -192,7 +218,7 @@ void Updater::receive(const PublicKey& owner, const Peer& from, Step step, const
     held_ = coming_;
     coming_.reset();
     storage_->put(held_name, held_->encode());
-    print_("Update " + std::to_string(held_->version) + " is here. It waits for this tower's owner.");
+    print_("Update " + version_name(held_->version) + " is here. It waits for this tower's owner.");
     if (!held_->unsigned_copy()) for (const Peer& p : met_) if (p != source_) send_(p, Step::offer, held_->encode());
     return;
   }
@@ -206,7 +232,7 @@ void Updater::receive(const PublicKey& owner, const Peer& from, Step step, const
 bool Updater::install(const Release& r) {
   if (!storage_->put("update", r.unsigned_copy() ? Bytes{} : r.encode()) || !programs_->use_written()) return false;
   ready_ = true;
-  print_("Update " + std::to_string(r.version) + " is ready. It starts at the next restart.");
+  print_("Update " + version_name(r.version) + " is ready. It starts at the next restart.");
   return true;
 }
 

@@ -22,6 +22,14 @@ const int winternetPublic = 8;
 const int firstGroup = 9;
 const List<String> levelNames = ['No key', 'User', 'Announcer', 'Broadcaster', 'Operator', 'Admin'];
 
+/// Firmware's version is the date and that day's release number, sent as one whole number: 2026122701 is
+/// 2026.12.27-1. The first releases had plain numbers, 1 to 8. The same as version_name() in core/src/update.cpp.
+String firmwareName(int n) {
+  if (n < 1000000000) return '$n';
+  String two(int x) => '${x % 100}'.padLeft(2, '0');
+  return '${n ~/ 1000000}.${two(n ~/ 10000)}.${two(n ~/ 100)}-${n % 100}';
+}
+
 class RadioStatus {
   final bool connected, transmits, hasOwner, hasKey, lora, updateReady, automatic, updateWaiting, isTower;
   final int level, percent, version, millivolts, selected;
@@ -309,7 +317,7 @@ class HopCellLink extends ChangeNotifier {
         case 0xD0:
           final was = status;
           status = RadioStatus(f);
-          if (was == null) event('HopCell firmware ${status!.version}${status!.isTower ? ', tower' : ''}');
+          if (was == null) event('HopCell firmware ${firmwareName(status!.version)}${status!.isTower ? ', tower' : ''}');
           if (was != null && was.connected != status!.connected && !status!.isTower) event(status!.connected ? 'Tower found' : 'Tower lost');
           notifyListeners();
         case 0xDC:

@@ -538,7 +538,7 @@ The list of admins and the vote paper name every admin, so they grow with the ne
 - With two admins, the one who asks can remove the other's tower alone. That does no more than ending the link.
 - During its first 7 days in a group, a network with changed radios could bring in others without a vote. The admins can vote its towers out.
 - The owner's radio has to be on and near a tower to sign after a vote. With a vote on both sides, joining can take twice 5 days.
-- **Votes need firmware 9 on every tower and radio.** Firmware 7 and 8 named an admin by only 4 bytes of the key. Someone could make a key with the same 4 bytes and vote in that admin's place. Firmware 9 doesn't take their votes. What was decided before stays on the devices that know it, but open votes have to start again.
+- **Votes need firmware 2026.12.27-1 or newer on every tower and radio.** Firmware 7 and 8 named an admin by only 4 bytes of the key. Someone could make a key with the same 4 bytes and vote in that admin's place. The newer firmware doesn't take their votes. What was decided before stays on the devices that know it, but open votes have to start again.
 - A banned person who erases their radio looks new. They still need an owner to approve them, and towers they have used before recognise the radio.
 - Voice and file limits are kept by each radio. Towers only limit how much one person sends in a minute, because they can't look inside private messages.
 

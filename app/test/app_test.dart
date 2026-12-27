@@ -522,7 +522,7 @@ class PretendRadio extends Pipe {
   }
 
   void status({required bool tower, bool connected = true}) {
-    say([0xD0, 1, (connected ? 1 : 0) | 2 | 4 | 8 | 16 | 64, tower ? 0xFF : 5, 87, version, 0, 0, 0, 0xA0, 0x0F, 0, ...utf8.encode('Hilltop'), 0, ...utf8.encode('4 C, 61% humidity')]);
+    say([0xD0, 1, (connected ? 1 : 0) | 2 | 4 | 8 | 16 | 64, tower ? 0xFF : 5, 87, ...le32(version), 0xA0, 0x0F, 0, ...utf8.encode('Hilltop'), 0, ...utf8.encode('4 C, 61% humidity')]);
   }
 }
 
@@ -3546,7 +3546,12 @@ void main() {
         expect(u.newer, isNull);
       }
       expect(Directory('${folder.path}/update').existsSync(), isFalse);
-      expect(AppUpdate.isNewer('1.0.10', '1.0.9'), isTrue);
+      for (final (a, b) in [('1.0.10', '1.0.9'), ('2026.12.27-1', '1.0.9'), ('2026.12.27-2', '2026.12.27-1'), ('2026.12.27-10', '2026.12.27-9'), ('2026.12.28-1', '2026.12.27-3'), ('2027.01.01-1', '2026.12.31-2')]) {
+        expect(AppUpdate.isNewer(a, b), isTrue);
+        expect(AppUpdate.isNewer(b, a), isFalse);
+      }
+      expect(AppUpdate.isNewer('2026.12.27-1', '2026.12.27-1'), isFalse);
+      expect([for (final n in [8, 2026122701, 2027010512]) firmwareName(n)], ['8', '2026.12.27-1', '2027.01.05-12']);
     });
   });
   testWidgets('every tab has the dot, and it flashes', (t) => open(t, shell(0), 'dot', then: () async {
@@ -4085,7 +4090,7 @@ void main() {
     bool? you = true;
     setUp(() {
       net = PretendNet()..on = true;
-      radio.version = 9;
+      radio.version = netFirmware;
       you = true;
       asked.clear();
       mesh.saved.app
@@ -4449,7 +4454,7 @@ void main() {
       });
     }
 
-    testWidgets('a tower comes onto it, and its key stays out of every list', (t) => open(t, const AccessScreen(), 'net-tower', ready: () => radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 9, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]), then: () async {
+    testWidgets('a tower comes onto it, and its key stays out of every list', (t) => open(t, const AccessScreen(), 'net-tower', ready: () => radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, ...le32(netFirmware), 0xA0, 0x0F, 0, 0, 0]), then: () async {
       await tap(t, find.text('Put it on my network'));
       expect(Networks.instance.tower?.key, 'e1' * 32);
       expect(Networks.instance.tower?.hardware, 'f2' * 6);
@@ -4463,7 +4468,7 @@ void main() {
       expect(find.text('Its key is ready'), findsOneWidget);
       await t.pageBack();
       await wait(t);
-      radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 9, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]);
+      radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, ...le32(netFirmware), 0xA0, 0x0F, 0, 0, 0]);
       await wait(t);
       await tap(t, find.text('Finish: put it on my network'));
       expect(Networks.instance.setup, isNull);

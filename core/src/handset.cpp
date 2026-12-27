@@ -1041,7 +1041,7 @@ void Handset::from_app(const Bytes& f) {
       le32(b, 0);  // the pairing code stays private
       padded(b, "HopCell", 12);
       padded(b, "HopCell radio", 40);
-      padded(b, "v" + std::to_string(node_.updater().version()), 20);
+      padded(b, "v" + version_name(node_.updater().version()), 20);
       b.push_back(0);
       return frame(b);
     }
@@ -1646,7 +1646,7 @@ void TowerPanel::tick(uint32_t seconds) {
   if (const auto& h = tower_.updater().held(); h && box.claimed() && (h->hash != asked_ || seconds >= asked_at_ + 7 * 86400)) {
     asked_ = h->hash;
     asked_at_ = seconds;
-    box.tell_owners("Update " + std::to_string(h->version) + " is here. Open this tower to install it.");
+    box.tell_owners("Update " + version_name(h->version) + " is here. Open this tower to install it.");
   }
   if (seconds >= past_at_ + (past_at_ ? 3600 : 60)) { past_at_ = seconds; remember(); }
   if (hopcell_app_ && seconds - seconds_ >= 5) { seconds_ = seconds; status(); }
@@ -1666,7 +1666,7 @@ void TowerPanel::from_app(const Bytes& f) {
       le32(b, 0);
       padded(b, "HopCell", 12);
       padded(b, "HopCell tower", 40);
-      padded(b, "v" + std::to_string(tower_.updater().version()), 20);
+      padded(b, "v" + version_name(tower_.updater().version()), 20);
       b.push_back(0);
       return frame(b);
     }

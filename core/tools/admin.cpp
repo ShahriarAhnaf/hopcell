@@ -88,12 +88,12 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (a[0] == "update" && a.size() == 5) {
-    const long version = std::strtol(a[3].c_str(), nullptr, 10);
+    const uint32_t version = version_number(a[3]);
     std::ifstream in(a[2], std::ios::binary);
     const Bytes program((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (program.empty() || version <= 0) return fail("The program can't be read, or the version is wrong.");
+    if (program.empty() || version == 0) return fail("The program can't be read, or the version is wrong.");
     if (std::filesystem::exists(a[4])) return fail("That file already exists. Nothing was changed.");
-    const Bytes head = Release::make(n.owner.key, uint32_t(version), program).encode();
+    const Bytes head = Release::make(n.owner.key, version, program).encode();
     std::ofstream out(a[4], std::ios::binary);
     out.write(reinterpret_cast<const char*>(head.data()), std::streamsize(head.size()));
     out.write(reinterpret_cast<const char*>(program.data()), std::streamsize(program.size()));

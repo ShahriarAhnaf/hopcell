@@ -2,11 +2,19 @@
 // owner signs each update, so nobody else can put a program on anyone's radio.
 #pragma once
 #include <functional>
+#include <string>
 #include "hopcell/crypto.h"
 
 namespace hopcell {
 
 struct Storage;
+
+// A version is the date and that day's release number: 2026.12.27-1 is the first release of 27 December 2026.
+// Devices send and compare it as one whole number, 2026122701, which is higher than the 1 to 8 of the first
+// releases, so those still take it as an update. These two turn one into the other, and so do
+// firmware/halow/CMakeLists.txt and firmwareName() in the app (link.dart).
+std::string version_name(uint32_t number);          // for people to read
+uint32_t version_number(const std::string& name);  // also takes a plain number. 0: not a version
 
 // Goes at the front of an update file, and is what towers and radios offer each other.
 struct Release {

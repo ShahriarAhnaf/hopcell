@@ -149,7 +149,7 @@ void Node::command(const std::string& line) {
   } else if (word == "report") {
     // For a bug report. No names, keys, places or messages.
     print_("--- report ---");
-    print_("firmware " + std::to_string(updater_.version()) + ", running for " + std::to_string(seconds_) + " s, radio " + (label_ok_ ? "on" : "off"));
+    print_("firmware " + version_name(updater_.version()) + ", running for " + std::to_string(seconds_) + " s, radio " + (label_ok_ ? "on" : "off"));
     for (const auto& e : std::deque<std::string>(events_)) print_(e);
     print_("--- end ---");
   } else if (word == "id") {
@@ -160,7 +160,7 @@ void Node::command(const std::string& line) {
     print_(std::string("radio        ") + radio_.model + ", IC: " + radio_.certification + (label_ok_ ? "" : " (label not confirmed, radio off)"));
     print_(std::string("time         ") + (!now() ? "not set" : std::to_string(now()) + (sure_ ? "" : " (estimated after a restart)")));
     if (updater_.running())
-      print_("firmware     " + std::to_string(updater_.version()) + (updater_.ready() ? ", update waiting for a restart" : updater_.percent() ? ", getting an update: " + std::to_string(updater_.percent()) + "%" : ""));
+      print_("firmware     " + version_name(updater_.version()) + (updater_.ready() ? ", update waiting for a restart" : updater_.percent() ? ", getting an update: " + std::to_string(updater_.percent()) + "%" : ""));
     status();
   } else if (!run(word, rest)) {
     print_("Unknown command: " + printable(word) + ". Try: id, status, time, label");

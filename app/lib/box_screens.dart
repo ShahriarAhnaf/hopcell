@@ -287,7 +287,7 @@ class _BoxesScreenState extends State<BoxesScreen> {
           child: ListView(
             padding: const EdgeInsets.only(bottom: 24),
             children: [
-              if (!on) _words(context, _radio.isOn && _link.status?.isTower == true ? 'You are connected to a tower. Connect to your own radio: it is the key to your repeaters.' : 'Connect your HopCell radio first. It needs firmware $boxFirmware or newer.'),
+              if (!on) _words(context, _radio.isOn && _link.status?.isTower == true ? 'You are connected to a tower. Connect to your own radio: it is the key to your repeaters.' : 'Connect your HopCell radio first. It needs firmware ${firmwareName(boxFirmware)} or newer.'),
               if (on && _boxes.all.isEmpty) _words(context, _looking ? 'Looking...' : 'None found. A repeater has to be on, in reach over HaLow, and locked to this radio.'),
               if (_boxes.all.isNotEmpty)
                 Panel(children: [
@@ -295,7 +295,7 @@ class _BoxesScreenState extends State<BoxesScreen> {
                     PanelRow(
                       leading: Icon(b.owner ? Icons.cell_tower : Icons.toggle_on_outlined, color: l.ink),
                       title: b.name,
-                      about: !b.kept ? 'New. Tap to check its code' : b.owner ? 'Yours, firmware ${b.version}' : 'You may use something on it',
+                      about: !b.kept ? 'New. Tap to check its code' : b.owner ? 'Yours, firmware ${firmwareName(b.version)}' : 'You may use something on it',
                       trailing: Icon(Icons.chevron_right, color: l.soft),
                       onTap: () => unawaited(_open(b)),
                     ),
@@ -384,14 +384,14 @@ class _BoxScreenState extends State<BoxScreen> {
   Future<void> _install((int, String, bool) u) async {
     final ok = await sure(
       context,
-      'Install update ${u.$1} on ${_b.name}?',
+      'Install update ${firmwareName(u.$1)} on ${_b.name}?',
       u.$3
           ? 'It restarts, and is off the air for about a minute. Its LoRa board is updated too, if it needs it.'
           : 'This one is not signed by your network\'s owner. Only install it if you sent it yourself: a bad one can take the tower over.',
       'Install',
     );
     if (!ok || !mounted) return;
-    final you = await itIsYou('Install update ${u.$1} on ${_b.name}');
+    final you = await itIsYou('Install update ${firmwareName(u.$1)} on ${_b.name}');
     if (!mounted) return;
     if (you == null) return say(context, 'Set a screen lock on this phone first. Without one, anyone who picks it up could act for you.');
     if (!you) return;
@@ -467,7 +467,7 @@ class _BoxScreenState extends State<BoxScreen> {
               if (r == null && _problem.isEmpty) _words(context, 'Asking it...'),
               if (r != null) ...[
                 _words(context, [
-                  r.tower ? 'Tower, firmware ${r.version}' : 'Radio, firmware ${r.version}',
+                  r.tower ? 'Tower, firmware ${firmwareName(r.version)}' : 'Radio, firmware ${firmwareName(r.version)}',
                   if (r.battery != null && r.tower) 'battery ${r.battery}%',
                   if (r.connected != null && r.tower) '${r.connected} connected',
                   _ago(r.seconds),

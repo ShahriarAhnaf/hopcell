@@ -1,9 +1,20 @@
 cmake_minimum_required(VERSION 3.16)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-# A whole number. Updates only spread to devices with a lower one.
+# The date and that day's release number, such as 2026.12.27-1. Inside the program it is one whole number,
+# 2026122701 (core/include/hopcell/update.h). Updates only spread to devices with a lower one. The program's own
+# description holds the number too, because apps up to 1.0.9 can only read that.
 file(STRINGS version.txt HOPCELL_VERSION LIMIT_COUNT 1)
+if(NOT HOPCELL_VERSION MATCHES "^(20[0-9][0-9])\\.([01][0-9])\\.([0-3][0-9])-([1-9][0-9]?)$")
+  message(FATAL_ERROR "version.txt must look like 2026.12.27-1")
+endif()
+set(HOPCELL_RELEASE ${CMAKE_MATCH_4})
+set(HOPCELL_DAY ${CMAKE_MATCH_1}${CMAKE_MATCH_2}${CMAKE_MATCH_3})
+if(HOPCELL_RELEASE LESS 10)
+  set(HOPCELL_RELEASE 0${HOPCELL_RELEASE})
+endif()
+set(HOPCELL_VERSION ${HOPCELL_DAY}${HOPCELL_RELEASE})
 set(PROJECT_VER ${HOPCELL_VERSION})
-idf_build_set_property(COMPILE_OPTIONS "-DHOPCELL_VERSION=${HOPCELL_VERSION}" APPEND)
+idf_build_set_property(COMPILE_OPTIONS "-DHOPCELL_VERSION=${HOPCELL_VERSION}u" APPEND)
 file(STRINGS ../lora/version.txt HOPCELL_LORA_VERSION LIMIT_COUNT 1)
 idf_build_set_property(COMPILE_OPTIONS "-DHOPCELL_LORA_VERSION=${HOPCELL_LORA_VERSION}" APPEND)
 project(hopcell_halow)
