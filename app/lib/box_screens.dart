@@ -142,8 +142,10 @@ Future<void> openRecovery(BuildContext c) async {
   say(c, said.join('\n'));
   if (!said.join().startsWith('It is yours')) return;
   // The file held its key, so there is no code to compare.
-  await _try(c, () => _boxes.keep(Box(key, r.name, owner: true), true));
-  await _try(c, _boxes.find);
+  await _try(c, () async {
+    await _boxes.keep(Box(key, r.name, owner: true), true);
+    await _boxes.find();
+  });
 }
 
 String _ago(int seconds) => seconds < 120 ? 'just started' : seconds < 7200 ? 'on for ${seconds ~/ 60} minutes' : seconds < 172800 ? 'on for ${seconds ~/ 3600} hours' : 'on for ${seconds ~/ 86400} days';

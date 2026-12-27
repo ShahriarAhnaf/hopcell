@@ -26,7 +26,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 | Low battery | HaLow turns off below 25% and comes back at 35% |
 | Own towers | A tower can be locked to its owner's radio. Only that radio changes its settings, its relays and its sensors (5.10) |
 | Relays and sensors | Three connections, each a relay or a sensor, off until someone sets them up (5.10) |
-| Joined networks | Small networks join when both owners agree. Some things are decided by vote (5.11) |
+| Joined networks | Small networks join when both owners agree. Once three or more are joined, all admins vote on it (5.11) |
 | Bulletin board | Up to 40 short notes on a tower, 1 to 30 days each |
 | Updates | Signed by the owner, spread from tower to tower and to radios. Automatic updates can be turned off on each device. An unsigned file from the app updates only that device |
 | Pins | People choose which light, beeper, button, sensor, GPS or switch is on which pin |
@@ -50,7 +50,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 9. Every client has a **Public** voice channel, selected by default.
 10. **Nobody gets on Winternet without a key from an admin.** Each key is tied to one radio (5.4). Without one, a radio can only ask for access: no text, voice, listening or emergency button over HaLow.
 11. The owner and admins control keys and permission levels. **A banned radio can't rejoin, even after it is wiped** (5.5). **Winternet can't control who uses MeshCore over LoRa.**
-12. A new tower either joins an existing network with approval or creates its own. Networks join when both owners agree (5.11).
+12. A new tower either joins an existing network with approval or creates its own. Networks join when both owners agree, or by a vote of all admins once three or more are joined (5.11).
 13. Every device has a unique identity.
 14. A new tower joins on probation, and its installer can be made an **Operator**, a step below Admin. Promotion is never automatic. This is added after version 1.
 15. **Long-range voice messages** of up to 10 seconds, one-to-one, are added after version 1 on HopCell's own LoRa channels (section 10).
@@ -427,7 +427,10 @@ Someone who puts up a tower can **lock it to their own radio**. This is separate
 - The owner is a radio's public key. It is set with `claim` **over USB only**, so nobody can take a tower from a distance. The tower then shows its 10-character code, and the app shows the same code for that tower before it is first used.
 - Only the owner can change its settings, name, relays, sensors and people lists, restart it, or unlock it. A person connected to it by Bluetooth can't, and **neither can the network's admins**.
 - There can be one backup owner. An owner can hand the tower over. That empties the people lists and the log.
-- If the owner's radio is lost and there is no backup, the tower can only be erased over USB. It starts again as a new one.
+- **Recovery code.** Only an owner can ask the tower for one: 20 random bytes, sent sealed to the owner's radio, once. The tower keeps only the public key that is made from it, so the code can't be read out of the tower. The app locks the code with the owner's password (Argon2id with 64 MB and 3 rounds, then AES-256-GCM) and saves it as a file.
+- A new radio takes the tower back by signing the tower's one-time challenge, its own key and its name with the key made from the code. **The code itself is never sent.** The new radio takes the place of the one that made the code. The backup owner, settings and people lists stay. It also works over USB, where the code is typed.
+- A code works once. A new one ends the one before. Handing the tower over, unlocking it or removing an owner ends it too. The other owners are told when a code is made or used.
+- If the owner's radio is lost and there is no backup owner and no recovery code, the tower can only be erased over USB. It starts again as a new one.
 - A locked tower still relays everyone's messages and SOS.
 
 **Three connections**
@@ -463,16 +466,34 @@ Everyone can make their own small network, and small networks join together as t
 4. The other owner accepts or refuses. An accepted request carries **both signatures**, so neither owner can invent one.
 5. The towers that hear each other then link by themselves, if they use the same HaLow channel. A tower joins one other tower; one whose owner chose its link by hand keeps that one.
 
-- Networks that are joined to one another, directly or through others, form **one joined network**, of at most 16. Members can use every tower in it, and reach everyone in it.
+**Once three or more networks are joined, their admins decide together about the next one.** Each side's votes are counted separately:
+
+1. An admin asks to join a network nearby. That starts a vote among all admins of the asking side. It names the other network and says how many networks, towers and people it brings.
+2. If it passes, the owner's radio sends the request by itself.
+3. If the other side has three or more networks too, its admins vote. If not, its owner answers.
+4. After two yeses, the networks are joined. After a no, the same request can't be made again for a week.
+
+A network that has just come into a group is still being introduced: for 7 days, towers that hear of its other links accept them without a new vote, because two groups that join bring all their networks along.
+
+- Networks that are joined to one another, directly or through others, form **one joined network**, of at most 32. Members can use every tower in it, and reach everyone in it.
 - **Either owner can end their own link at any time, alone.** If nothing else connects the two, they are separate again. If something does, they stay on the same joined network, but their towers no longer link directly.
+- **An owner can leave the joined networks at once, without a vote,** and can take one tower out of them and put it back. Whoever paid for a tower decides about it. That tower then serves only its own network.
 - An owner's own settings, relays and sensors stay theirs (5.10). Hardware IDs are not shared: each network scrambles them with its own secret.
 
-**People.** Each owner and their admins decide who is on **their own towers**. Removing or banning somebody there changes nothing on other people's towers. Their owners get a warning with the reason, and decide for themselves.
+**Two kinds of ban**
 
-**What is decided by vote.** Each small network has **one vote**, given by its owner, however many admins or towers it has.
+| | Who decides | Where it counts |
+|---|---|---|
+| Ban from our own towers | The owner or any admin of that network, at once, without a vote. Also for a person from another joined network | On that network's own towers |
+| Ban from the whole network | A vote of all admins | On every tower of the joined network |
+
+After a ban on their own towers, the other owners get a warning with the reason, and decide for themselves. Removing someone works the same way.
+
+**What is decided by vote.** **Every admin of every joined network has one vote,** and all votes count the same. The owner of a network is one of its admins. A spare radio of the owner has no extra vote. The owner's radio signs the list of its admins, at most 16. Someone who became an admin less than a day ago can be left out of a new vote.
 
 | Vote | What happens |
 |---|---|
+| Join another network, with three or more joined | See above |
 | Remove a tower | Every tower in the joined network refuses it. Its owner's other towers stay |
 | Ban a person | Every tower refuses their radio |
 | Let a tower or person back in | Undoes either of those |
@@ -486,17 +507,20 @@ Everyone can make their own small network, and small networks join together as t
 
 - It ends at once when **80% of those who may vote** say yes, or 80% say no.
 - Otherwise it ends after **5 days**. Whoever hasn't answered is skipped, and it passes if 80% of the answers are yes.
-- **At least half of all the owners must have voted**, rounded up, or nothing changes.
-- The owner of the tower, or of the network that let the person in, is told but **has no vote on it**. They do count when working out the half.
+- **At least half of all the admins must have voted**, rounded up, or nothing changes.
+- The owner of the tower, or the person it is about, **has no vote on it**. They do count when working out the half. The other admins of that network do vote.
 - Who may vote is fixed when the vote starts, and written in it. A network that joins later has no say in it.
 - A vote can't be changed once given. Starting a vote counts as a yes.
 
-**How it is protected.** Every request, answer, vote and proposal is signed by an owner's key and checked by every tower and radio by itself. No tower is in charge. The towers pass them on to each other and to people's radios, so all of them come to the same result.
+**How it is protected.** Every request and answer is signed by an owner's key, and every proposal and vote by the admin who gives it. All are checked by every tower and radio by itself. No tower is in charge. The towers pass them on to each other and to people's radios, so all of them come to the same result.
 
 **What remains**
 
-- **Someone could make several small networks to get several votes.** Each has to be accepted by an owner who is already in, so only accept people you know.
-- With two owners, the one who asks can remove the other's tower alone. That does no more than ending the link.
+- **A network with more admins has more votes,** and its owner chooses them. Nobody can add admins to a vote that has started. Only join with people you know.
+- With two admins, the one who asks can remove the other's tower alone. That does no more than ending the link.
+- During its first 7 days in a group, a network with changed radios could bring in others without a vote. The admins can vote its towers out.
+- The owner's radio has to be on and near a tower to sign after a vote. With a vote on both sides, joining can take twice 5 days.
+- Radios with older firmware don't take part in votes. A device that joins later doesn't get decisions that were voted with firmware 7.
 - A banned person who erases their radio looks new. They still need an owner to approve them, and towers they have used before recognise the radio.
 - Voice and file limits are kept by each radio. Towers only limit how much one person sends in a minute, because they can't look inside private messages.
 
@@ -714,7 +738,7 @@ LoRa-only companions have no Winternet key. They can still text for help over Me
 | False or abusive emergency messages | Every use alerts admins and is logged; admins can revoke voice and channels; limits per person and per tower | Private emergency texts can't be fully blocked |
 | Banned radio is wiped and tries to rejoin | The ban covers its hardware ID, and joining needs an admin (5.4, 5.5) | Changed firmware can report a false ID, and people can buy another radio; an admin must still approve either |
 | Someone tries to open another person's gate | Only people on the tower's own list, with a signed order and a code that works once (5.10) | Someone holding both an allowed radio and its unlocked phone, or opening the box |
-| Someone tries to push out a tower or person that others want to keep | Votes signed by the owners, 80% yes, and at least half voting (5.11) | One person with several small networks has several votes |
+| Someone tries to push out a tower or person that others want to keep | Votes signed by each admin, 80% yes, and at least half voting (5.11) | A network with more admins has more votes |
 | Someone tries to take over a tower | It is locked to its owner over USB only; admins have no access | Someone with a USB cable at the tower can erase it, but not use its relays as its owner |
 | Jamming | Voice and text use different parts of the band | Can't be fully prevented |
 
