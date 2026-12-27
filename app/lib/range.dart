@@ -311,7 +311,7 @@ class LoraScan extends ChangeNotifier {
     _stop = false;
     _radio.saved.app['loraWas'] = {'key': hex(me.key), 'khz': mine.khz, 'hz': mine.hz, 'sf': mine.spreading, 'cr': mine.coding};
     _radio.saved.changed('app');
-    await _radio.saved.write();
+    await _radio.saved.write().timeout(const Duration(seconds: 3), onTimeout: () {});
     final sub = _radio.frames.listen((f) {
       if (f.isNotEmpty && f[0] == 0x88 && now != null) {
         heard[now!] = (heard[now!] ?? 0) + 1;
