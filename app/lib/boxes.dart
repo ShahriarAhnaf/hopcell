@@ -158,7 +158,7 @@ class Boxes extends ChangeNotifier {
         final b = Box(key, r.rest(), owner: what & 1 != 0, tower: what & 2 != 0, kept: what & 4 != 0, version: version);
         all.removeWhere((x) => x.id == b.id);
         all.add(b);
-        all.sort((a, b) => a.owner != b.owner ? (a.owner ? -1 : 1) : a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+        _order();
         notifyListeners();
       case 0xE3:
         final from = hex(r.bytes(6)), state = r.u8();
@@ -200,6 +200,9 @@ class Boxes extends ChangeNotifier {
         }
     }
   }
+
+  /// Your own first.
+  void _order() => all.sort((a, b) => a.owner != b.owner ? (a.owner ? -1 : 1) : a.name.toLowerCase().compareTo(b.name.toLowerCase()));
 
   // --- Orders ---
   final Map<String, _Question> _questions = {};
@@ -245,6 +248,7 @@ class Boxes extends ChangeNotifier {
     await _radio.send([0xE4, ...b.key, yes ? 1 : 0]);
     all.removeWhere((x) => x.id == b.id);
     if (yes) all.add(Box(b.key, b.name, owner: b.owner, tower: b.tower, kept: true, version: b.version));
+    _order();
     notifyListeners();
   }
 
