@@ -1,4 +1,5 @@
-// Hold to record, let go to send. The microphone in every conversation.
+// Hold to record. Letting go only stops the recording: the person then replays it, erases it or sends it.
+// The microphone in every conversation. Live voice, for admins in an emergency, goes out while they speak.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -28,25 +29,33 @@ List<VoiceTo> voicePlaces() {
   ];
 }
 
+/// A recording that is ready and not sent yet. [to] was chosen when the button went down, so that it can't
+/// end up with anyone else.
+class VoiceDraft {
+  final VoiceTo to;
+  final int seconds;
+  final Uint8List sound;
+  const VoiceDraft(this.to, this.seconds, this.sound);
+}
+
 mixin HoldToTalk<T extends StatefulWidget> on State<T> {
   final recorder = Recorder();
   bool talking = false, sending = false, _live = false, _letGo = false, _starting = false;
   int seconds = 0;
   Timer? _clock;
-  VoiceTo? _to; // chosen when the button goes down, so a recording can't end up with anyone else
-  int _range = 0;
+  VoiceTo? _to;
+  VoiceDraft? draft;
 
   void say(String s) {
     if (mounted) ScaffoldMessenger.of(context)..removeCurrentSnackBar()..showSnackBar(SnackBar(content: Text(s)));
   }
 
-  Future<void> holdStart(VoiceTo to, {bool live = false, int range = 0}) async {
-    if (sending || talking || _starting) return;
+  Future<void> holdStart(VoiceTo to, {bool live = false}) async {
+    if (sending || talking || _starting || draft != null) return;
     _starting = true;
     _letGo = false;
     _live = live;
     _to = to;
-    _range = range;
     final link = HopCellLink.instance;
     final talk = randomToken();
     var n = 0;
@@ -79,17 +88,42 @@ mixin HoldToTalk<T extends StatefulWidget> on State<T> {
     final sound = await recorder.stop();
     if (_live || !mounted) return;
     if (sound.length < 100) return say('Hold the button while you talk.');
+    setState(() => draft = VoiceDraft(to, recorder.seconds.clamp(1, HopCellLink.instance.voiceMost), sound));
+  }
+
+  Future<void> replayDraft() async {
+    try {
+      await HopCellLink.instance.playSound(draft!.sound);
+    } catch (_) {
+      say('This phone could not play it.');
+    }
+  }
+
+  void eraseDraft() {
+    unawaited(HopCellLink.instance.player.stop());
+    setState(() => draft = null);
+  }
+
+  /// [range]: how far it goes in Public. If it can't be sent, it stays, to try again.
+  Future<void> sendDraft({int range = 0}) async {
+    final d = draft;
+    if (d == null || sending) return;
+    unawaited(HopCellLink.instance.player.stop());
     setState(() => sending = true);
-    final wrong = await HopCellLink.instance.sendRecording(to.place, to.key, to.place == winternetPublic ? _range : 0, false, recorder.seconds.clamp(1, HopCellLink.instance.voiceMost), sound);
+    final wrong = await HopCellLink.instance.sendRecording(d.to.place, d.to.key, d.to.place == winternetPublic ? range : 0, false, d.seconds, d.sound);
     if (!mounted) return;
-    setState(() => sending = false);
-    say(wrong ?? 'On its way to ${to.name}.');
+    setState(() {
+      sending = false;
+      if (wrong == null) draft = null;
+    });
+    say(wrong ?? 'On its way to ${d.to.name}.');
   }
 
   @override
   void dispose() {
     _clock?.cancel();
     if (talking) unawaited(recorder.stop());
+    if (draft != null) unawaited(HopCellLink.instance.player.stop());
     super.dispose();
   }
 }

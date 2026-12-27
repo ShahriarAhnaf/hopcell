@@ -4,7 +4,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 S = 3
-BG, CARD, INK, SOFT, GREEN, RED = "#E6ECEA", "#F9FBFA", "#0F2A27", "#50655F", "#1E7F45", "#B3231B"
+BG, CARD, INK, SOFT, GREEN, RED = "#FFFFFF", "#FFFFFF", "#0F2A27", "#50655F", "#21894B", "#B3231B"
 
 
 def font(size, bold=False):
@@ -32,7 +32,7 @@ def mark(x, y, ok, color, r=8):
 def box(x, y, bars, key, halow, lora):
     d.rounded_rectangle([x * S, y * S, (x + 216) * S, (y + 74) * S], 16 * S, fill=CARD)
     color = GREEN if key else RED
-    pale = "#C4DDCF" if key else "#ECC8C5"
+    pale = "#D9EFE2" if key else "#FFD8D7"
     for i in range(5):
         h = 14 + i * 7
         d.rounded_rectangle([(x + 18 + i * 13) * S, (y + 58 - h) * S, (x + 27 + i * 13) * S, (y + 58) * S], 2 * S, fill=color if i < bars else pale)
@@ -43,7 +43,7 @@ def box(x, y, bars, key, halow, lora):
         d.text(((x + 146) * S, yy * S), name, INK if ok else SOFT, font(17, ok), "lm")
 
 
-rows = [(4, True, True, True, "Registered, tower in range", "Voice and text both work."),
+rows = [(4, True, True, True, "Registered, tower in range", "Text, voice and data all work."),
         (2, True, False, True, "Registered, no HaLow tower", "Text only, over LoRa."),
         (0, False, False, False, "Not registered, nothing connected", "Tap the box to see why.")]
 for i, (bars, key, halow, lora, title, words) in enumerate(rows):

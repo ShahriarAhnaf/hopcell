@@ -671,7 +671,7 @@ Every tower in range must repeat a Public message, which uses battery and channe
 
 **HopCell additions**
 
-- **Microphone in every contact and channel chat:** hold it to record, let go to send. It goes only to that person or that group. It is grey when voice can't work there, and tapping it says why.
+- **Microphone in every contact and channel chat:** hold it to record, and let go to stop. Then replay it, erase it or send it: nothing goes out by itself. It goes only to that person or that group. It is grey when voice can't work there, and tapping it says why.
 - **Voice or Text only** beside every contact, and HaLow or LoRa at the top of the screen.
 - **Map layers:** HopCell towers, links between them, and places where you have had HaLow signal.
 - **Access:** request access, show your code, and see your level. Admins approve, decline and remove people here.

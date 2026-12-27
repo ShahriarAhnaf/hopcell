@@ -329,6 +329,26 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
     ];
   }
 
+  /// After recording: nothing goes out until the person presses Send.
+  Widget _draft(Look l, VoiceDraft d) {
+    Widget words(String s) => FittedBox(fit: BoxFit.scaleDown, child: Text(s));
+    const size = Size(48, 54), pad = EdgeInsets.symmetric(horizontal: 8);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Semantics(liveRegion: true, child: Text('Recorded ${d.seconds == 1 ? '1 second' : '${d.seconds} seconds'} for ${d.to.name}. Not sent yet.', style: softText(context, 15.5))),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(child: OutlinedButton.icon(style: OutlinedButton.styleFrom(minimumSize: size, padding: pad), onPressed: () => unawaited(replayDraft()), icon: const Icon(Icons.play_arrow), label: words('Replay'))),
+          const SizedBox(width: 8),
+          Expanded(child: OutlinedButton.icon(style: OutlinedButton.styleFrom(minimumSize: size, padding: pad, foregroundColor: l.red), onPressed: eraseDraft, icon: const Icon(Icons.delete_outline), label: words('Erase'))),
+          const SizedBox(width: 8),
+          Expanded(child: FilledButton.icon(style: FilledButton.styleFrom(minimumSize: size, padding: pad), onPressed: () => unawaited(sendDraft(range: (_link.status?.level ?? 0) >= 2 ? _range : 0)), icon: const Icon(Icons.send), label: words('Send'))),
+        ]),
+      ]),
+    );
+  }
+
   Widget _mic(Look l) {
     final wrong = _noVoice, voice = _voice, live = _mayLive && _live;
     if (wrong != null && !talking && !sending) {
@@ -342,12 +362,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
         ),
       );
     }
-    final range = _public && (_link.status?.level ?? 0) >= 2 ? _range : 0;
     return Semantics(
       button: true,
       label: 'Hold to talk to $_name',
       child: Listener(
-        onPointerDown: sending || voice == null ? null : (_) => unawaited(holdStart(voice, live: live, range: range)),
+        onPointerDown: sending || voice == null ? null : (_) => unawaited(holdStart(voice, live: live)),
         onPointerUp: (_) => unawaited(holdEnd()),
         onPointerCancel: (_) => unawaited(holdEnd()),
         child: Container(width: 54, height: 54, decoration: BoxDecoration(color: talking ? l.red : l.pine, borderRadius: BorderRadius.circular(14)), child: Icon(Icons.mic, color: talking ? l.card : l.onPine)),
@@ -689,7 +708,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
           ),
         CheckInBar(_id(_person, _group)),
         ..._publicVoice(l),
-        if (empty && !talking && _link.ready.isNotEmpty && _link.isHopCell)
+        if (empty && !talking && draft == null && _link.ready.isNotEmpty && _link.isHopCell)
           SizedBox(
             height: 48,
             child: ListView(
@@ -704,7 +723,7 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
               ],
             ),
           ),
-        Padding(
+        if (draft case final d? when !sending) _draft(l, d) else Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.end,

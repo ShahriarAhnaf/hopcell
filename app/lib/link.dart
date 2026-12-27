@@ -436,9 +436,11 @@ class HopCellLink extends ChangeNotifier {
     } catch (_) {} // the radio sends it again the next time, and is answered then
   }
 
+  Future<void> playSound(Uint8List sound) => player.play(Opus.instance.decode(sound));
+
   Future<void> playRecording(Recording r) async {
     if (!r.complete) return;
-    await player.play(Opus.instance.decode(r.sound));
+    await playSound(r.sound);
     if (!r.mine && r.state != 3) {
       r.state = 3;
       unawaited(_save(r));
@@ -820,6 +822,14 @@ class Player {
     }
     await FlutterPcmSound.feed(PcmArrayInt16.fromList(samples));
     FlutterPcmSound.start();
+  }
+
+  Future<void> stop() async {
+    if (!_ready) return;
+    _ready = false;
+    try {
+      await FlutterPcmSound.release();
+    } catch (_) {} // it was silent already
   }
 }
 

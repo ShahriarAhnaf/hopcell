@@ -3119,6 +3119,39 @@ void main() {
       await leave(t);
     });
 
+    for (final (name, dark, size, text) in [('', false, const Size(1080, 2160), 1.0), ('-dark', true, const Size(1080, 2160), 1.0), ('-large', false, const Size(840, 1500), 1.6)]) {
+      testWidgets('letting go sends nothing: replay, erase or send$name', (t) => open(t, ConversationScreen(person: radio.people.first), 'voice-draft$name', dark: dark, size: size, text: text, ready: () {
+        forget();
+        radio.say([0xD9, ...key(1), 1, 1]);
+      }, then: () async {
+        final talk = t.state(find.byType(ConversationScreen)) as HoldToTalk;
+        Future<void> record() async {
+          // The sound library is not on the computer that runs the tests, so this is what holdEnd leaves.
+          talk.draft = VoiceDraft(VoiceTo(255, key(1), 'Robin'), 8, Uint8List(200));
+          (t.element(find.byType(ConversationScreen))).markNeedsBuild();
+          await t.pump(const Duration(seconds: 1));
+        }
+
+        bool sent() => radio.sent.any((f) => f[0] == 0xC2);
+        radio.sent.clear();
+        await record();
+        expect(find.text('Recorded 8 seconds for Robin. Not sent yet.'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+        await tap(t, find.text('Erase'));
+        expect((talk.draft, sent()), (null, false));
+        expect(find.bySemanticsLabel('Hold to talk to Robin'), findsOneWidget);
+        await record();
+        await tap(t, find.text('Replay'));
+        expect((talk.draft != null, sent()), (true, false));
+        // Without an answer from the radio it isn't lost.
+        await tap(t, find.text('Send'));
+        expect(sent(), isTrue);
+        await t.pump(const Duration(seconds: 60));
+        await t.pump(const Duration(seconds: 1));
+        expect(talk.draft, isNotNull);
+      }));
+    }
+
     testWidgets('is grey when voice can not work, and says why', (t) async {
       await connect(t);
       radio.status(tower: false, connected: false);

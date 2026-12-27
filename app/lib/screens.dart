@@ -823,7 +823,7 @@ class _SignalSheet extends StatelessWidget {
                 const SizedBox(height: 12),
                 const RadioLinks(),
                 const SizedBox(height: 12),
-                Text(_link.isHopCell ? 'To measure the signal where it stands, use "Test a tower spot" in the Settings tab.' : 'Text goes over LoRa. Voice and network keys need a HopCell radio.'),
+                Text(_link.isHopCell ? 'To measure the signal where it stands, use "Test a tower spot" in the Settings tab.' : 'Text goes over LoRa. Voice, data and network keys need a HopCell radio.'),
                 if (!_link.isHopCell) ...[
                   const SizedBox(height: 12),
                   Text(_radio.signal.$1 == 0 ? 'Signal between your radio and the nearest repeater: none heard yet' : 'Signal between your radio and the nearest repeater: ${_radio.signal.$1} of 5 (${_radio.signal.$2} dBm), over LoRa.'),

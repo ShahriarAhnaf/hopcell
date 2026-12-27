@@ -227,7 +227,8 @@ class SignalMap extends ChangeNotifier {
     final list = <Polygon>[
       for (final e in kinds.entries)
         () {
-          final (y, x) = e.key, s = y * by * Square.high, n = (y + 1) * by * Square.high, w = x * by * Square.wide, o = (x + 1) * by * Square.wide;
+          final (y, x) = e.key;
+          final s = y * by * Square.high, n = (y + 1) * by * Square.high, w = x * by * Square.wide, o = (x + 1) * by * Square.wide;
           return Polygon(points: [LatLng(s, w), LatLng(n, w), LatLng(n, o), LatLng(s, o)], color: Found.values.firstWhere((k) => e.value & k.bit != 0, orElse: () => Found.dropped).color.withValues(alpha: .6));
         }(),
     ];
