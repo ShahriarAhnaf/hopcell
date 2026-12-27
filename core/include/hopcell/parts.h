@@ -5,6 +5,7 @@
 // change_role() (app/lib/screens.dart, RoleSheet). To ask for one more part, add it to PartsSeen, to
 // parts_for(), and to the firmware.
 #pragma once
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
