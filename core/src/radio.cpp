@@ -11,6 +11,9 @@ bool RadioNode::start() {
   radio_.key = key_;
   radio_.hardware = hardware_;
   if (owner_) radio_.owner = *owner_;
+  if (!start_pact()) print_("The saved joined networks were damaged. A tower will tell this radio again.");
+  if (!load_owner_key()) print_("The saved network key is damaged. Restore it from its backup.");
+  watch_votes();
   if (auto n = storage_.get("name")) radio_.name.assign(n->begin(), n->end());
   speed_.send = [this](const Peer& to, const Bytes& b) {
     if (!link_ || to != tower_) return;
@@ -43,7 +46,7 @@ void RadioNode::stop(uint32_t wait) {
 }
 
 void RadioNode::begin() {
-  join_ = std::make_unique<RadioJoin>(radio_);
+  join_ = std::make_unique<RadioJoin>(radio_, nullptr, &pact_);
   tower_.clear();
   next_ = seconds_ + retry_every;
   send_(everyone_, packet(Packet::hello, join_->hello()));
@@ -52,6 +55,7 @@ void RadioNode::begin() {
 void RadioNode::tick(uint32_t seconds) {
   seconds_ = seconds;
   updater_.tick(seconds);
+  if (started_) pact_tick();
   if (!started_ || !may_transmit() || !owner_ || radio_.name.empty() || now() == 0) return;
   if (link_) {
     if (seconds_ - heard_ > silent_timeout) { print_("Tower lost. NO TOWER."); stop(0); }
@@ -139,6 +143,7 @@ void RadioNode::receive(const Peer& from, const Bytes& p) {
         t.u32(now());
         send_inside(t.out);
         send_groups();
+        papers_at_ = std::min(papers_at_, seconds_ + 1);
         next_people_ = seconds_;
         if (link_) ask_people();
         // Bans and removals travel between towers in people's pockets too.
@@ -347,6 +352,7 @@ std::optional<MessageId> RadioNode::send_text(const Id& to, const std::string& t
 std::optional<MessageId> RadioNode::send_voice(const Id& to, Codec codec, uint8_t seconds, const Bytes& sound, Range range, bool emergency) {
   if (!radio_.credential || !link_ || sound.empty() || sound.size() > VoicePiece::max_data * VoicePiece::max_pieces) return std::nullopt;
   if (to != to_everyone && !group(to) && !people_.count(to)) return std::nullopt;
+  if (!emergency && seconds > pact_.limits().voice_seconds) return std::nullopt;
   if (std::count_if(recordings_.begin(), recordings_.end(), [](const Recording& r) { return r.kind == Kind::voice; }) >= long(max_recordings)) return std::nullopt;
   // One at a time for each person or channel.
   if (!emergency) for (const auto& r : recordings_) if (r.to == to && r.kind == Kind::voice) return std::nullopt;
@@ -360,7 +366,7 @@ std::optional<MessageId> RadioNode::send_voice(const Id& to, Codec codec, uint8_
 }
 
 std::optional<MessageId> RadioNode::send_file(const Id& to, const std::string& name, const Bytes& content) {
-  if (!files_ok_ || !radio_.credential || !link_ || content.empty() || content.size() > max_file || !SmallFile::good_name(name)) return std::nullopt;
+  if (!files_ok_ || !radio_.credential || !link_ || content.empty() || content.size() > std::min<size_t>(max_file, pact_.limits().file_kb * 1024u) || !SmallFile::good_name(name)) return std::nullopt;
   if (to == to_everyone || (!group(to) && !people_.count(to))) return std::nullopt;
   if (std::count_if(recordings_.begin(), recordings_.end(), [](const Recording& r) { return r.kind == Kind::file; }) >= long(max_files)) return std::nullopt;
   Recording r{{}, to, Codec::opus, 0, SmallFile{name, content}.encode(), Range::cluster, false, 0, Kind::file, seconds_, seconds_};
@@ -531,7 +537,7 @@ void RadioNode::on_inside(const Bytes& plain) {
       const bool here = r.u8() == 1;
       const auto c = Credential::decode(r.blob(Credential::max_size));
       // The tower can't invent people: each key is signed by the owner or an admin.
-      if (!r.done() || !c || c->pass.role != Role::client || c->pass.key == key_.pub || check_credential(*owner_, *c, now()) != Result::ok) return;
+      if (!r.done() || !c || c->pass.role != Role::client || c->pass.key == key_.pub || !trusted(*c)) return;
       const Id id = c->pass.id();
       const bool known = people_.count(id);
       if (people_.size() >= max_people && !known) return;
@@ -582,6 +588,7 @@ void RadioNode::on_inside(const Bytes& plain) {
       }
       return;
     }
+    case Inside::pact: on_pact(r); return;
     case Inside::speed: speed_.receive(tower_, r.rest()); return;
     default: return;
   }
@@ -592,7 +599,7 @@ void RadioNode::on_inside(const Bytes& plain) {
 bool RadioNode::on_message(const Envelope& e) {
   if (e.from == permanent_id(key_.pub)) return true;
   const auto p = people_.find(e.from);
-  if (p == people_.end() || check_credential(*owner_, p->second, now()) != Result::ok) return false;
+  if (p == people_.end() || !trusted(p->second)) return false;
   const Key key{e.from, e.id};
   if (std::find(recent_.begin(), recent_.end(), key) != recent_.end()) return true;
   const Pass from = p->second.pass;
@@ -770,16 +777,17 @@ bool RadioNode::run(const std::string& word, const std::string& given) {
     const auto o = exactly<32>(from_hex(rest));
     if (!o) { print_("Use: owner <the network owner's public key>"); return true; }
     if (!save("owner", bytes_of(*o))) return true;
-    if (owner_ != o) { radio_.credential.reset(); people_.clear(); }
-    owner_ = o;
-    radio_.owner = *o;
-    stop(0);
+    set_owner(*o);
     print_("Network set.");
   } else if (word == "name") {
     if (rest.empty() || rest.size() > Pass::max_name) { print_("A name is 1 to 24 characters."); return true; }
     if (!save("name", Bytes(rest.begin(), rest.end()))) return true;
     radio_.name = rest;
     print_("Name saved.");
+  } else if (word == "network") {
+    network_command(rest);
+  } else if (word == "net") {
+    net_command(rest);
   } else if (word == "join") {
     if (link_) { print_("Already connected."); return true; }
     ask_now();

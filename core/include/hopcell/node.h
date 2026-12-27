@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include "hopcell/canada.h"
 #include "hopcell/join.h"
 #include "hopcell/message.h"
@@ -25,7 +26,7 @@ using Peer = std::string;  // whatever the network uses as an address
 using Send = std::function<void(const Peer& to, const Bytes& packet)>;
 using Print = std::function<void(const std::string& line)>;
 
-enum class Packet : uint8_t { hello = 1, reply = 2, proof = 3, answer = 4, data = 5 };
+enum class Packet : uint8_t { hello = 1, reply = 2, proof = 3, answer = 4, data = 5, meet = 6 };  // meet: between towers of networks that haven't joined
 
 // What travels inside an encrypted data packet. Empty means "are you there?".
 enum class Inside : uint8_t {
@@ -48,6 +49,7 @@ enum class Inside : uint8_t {
   box = 17,      // between a box and the people who may use it, passed on by towers. See box.h
   board = 18,    // the tower's bulletin board
   speed = 19,    // a test of this link, see speed.h
+  pact = 21,     // joined networks and votes, see pact.h
 };
 enum class Answer : uint8_t { sent = 0, holding = 1, slow_down = 2, unknown_person = 3, no_permission = 4, low_power = 5, line_busy = 6, too_old = 7 };
 
@@ -105,7 +107,27 @@ class Node {
   // An update is waiting, and restarting now disturbs nobody.
   bool should_restart() const { return updater_.ready() && idle(); }
 
+  // The networks that joined this one.
+  const Pact& pact() const { return pact_; }
+  std::function<void(const std::string& text)> on_news;  // something the owner should hear about
+  std::string describe(const Proposal& p) const;         // in a few words
+  std::string network_name(const Id& network) const;
+
  protected:
+  // Passing papers on. Each side tells which it has, and the other sends what is missing.
+  static constexpr uint32_t papers_every = 60, papers_again = 5;
+  static constexpr size_t papers_at_once = 12;
+  enum class PactStep : uint8_t { paper = 1, list = 2, near = 3 };
+  bool start_pact();
+  std::map<Pact::Name, Bytes> papers_for(const Id& network) const;
+  std::vector<Bytes> paper_lists(const Id& network) const;
+  std::vector<Bytes> missing(Reader& r, const Id& network) const;
+  bool take_paper(const Bytes& paper);    // and tells the owner
+  static Bytes paper_packet(const Bytes& paper);
+  void save_pact();
+  Pact pact_;
+  uint32_t papers_at_ = 0, pact_saved_ = 0;
+
   // Kept for bug reports. Never message text, names or keys.
   void remember(const std::string& event);
   virtual void send_update(const Peer& to, const Bytes& inside) = 0;
@@ -173,6 +195,24 @@ class TowerNode : public Node {
   std::string name() const { return tower_ ? tower_->credential.pass.name : "New tower"; }
   std::function<void(const Bytes&)> on_app_update;  // as in RadioNode
 
+  // Meeting the tower of another network. The firmware joins it as a guest, calls visit() with the
+  // address for a first call, and leaves when visiting() is false.
+  struct Near { PublicKey owner{}; Id tower{}; std::string name; Time seen = 0; Pact::Name given{}; };
+  static constexpr size_t max_near = 16;
+  static constexpr uint32_t visit_lasts = 12;
+  bool may_visit() const;                      // false in an emergency, on a low battery, or before setup
+  void visit(const Peer& everyone);
+  bool visiting() const { return visiting_ && seconds_ - visit_since_ <= visit_lasts; }
+  std::optional<Id> visited() const { return visited_; }  // the network it belongs to
+  const std::vector<Near>& near() const { return near_; }
+  // There is something to hand to that network, such as a request, or an answer is awaited.
+  int wants_to_meet(const Id& network) const;   // 0: no, 1: an answer is awaited, 2: now
+  bool should_link(const Id& network) const { return tower_ && network != network_id(*owner_) && pact_.may_link(network); }
+  // The channel that was voted, once its hour has passed. 0: none, or this tower keeps its own.
+  int voted_channel() const;
+  bool follows() const { return follows_; }
+  void follow(bool yes);
+
   // How much memory held messages may use. The firmware sets it from what the board has.
   void set_memory(size_t bytes) { memory_ = bytes; }
   // Joins another tower as well. `everyone` is the address for the first call to it.
@@ -213,7 +253,9 @@ class TowerNode : public Node {
     uint8_t hops = 0;             // 0: not reachable through another tower
     uint32_t route_seen = 0;
     uint32_t seen = 0, minute = 0, checked = 0;
-    int texts = 0, pieces = 0, files = 0, receipts = 0, live = 0, emergencies = 0, boxes = 0;
+    int texts = 0, pieces = 0, files = 0, receipts = 0, live = 0, emergencies = 0, boxes = 0, papers = 0;
+    Id tag{};                     // their hardware ID here, once they have been on this tower
+    void new_minute(uint32_t s) { if (s - minute >= 60) { minute = s; texts = pieces = files = receipts = live = boxes = papers = 0; } }
   };
   struct Waiting {
     MessageId id;
@@ -237,6 +279,17 @@ class TowerNode : public Node {
   bool allowed(const Credential& c) const;
   void forget(const Id& who);
   bool take_notice(const Notice& n, Result& result);
+  void warn(const Notice& n, const Bytes& raw);
+  bool ours(const Pass& p) const { return p.network == network_id(*owner_); }
+  void on_meet(const Peer& from, const Bytes& body);
+  Bytes meet_packet(bool answer, const PublicKey* to) const;
+  Pact::Name given_to(const PublicKey& other) const;
+  void save_near();
+  void load_near();
+  void send_near(Links::iterator to);
+  void spread_paper(const Bytes& paper, const Peer& except);
+  void on_pact(const Peer& from, Reader& r);
+  void pact_tick();
   void start_clock_at(Time t);
   void save_clock();
   void told_time(Time t, const Pass& by);
@@ -302,6 +355,14 @@ class TowerNode : public Node {
   int battery_ = 100;
   bool radio_resting_ = false;
   size_t next_notice_ = 0;
+
+  std::vector<Near> near_;
+  std::deque<Pact::Name> warned_;             // so a restart doesn't warn about the same bans again
+  bool visiting_ = false, follows_ = true, out_ = false;
+  uint32_t visit_since_ = 0, meet_minute_ = 0, pact_changes_ = 0;
+  int meets_ = 0;
+  Peer visit_to_;
+  std::optional<Id> visited_;
 
   Peer uplink_, up_from_;
   Radio as_radio_;
@@ -398,6 +459,10 @@ class RadioNode : public Node {
   bool read_board();
   bool post_note(const std::string& text, uint8_t days);
   bool remove_note(const Arr<4>& id);
+  // The networks near its tower that haven't joined, for the owner.
+  struct NearNetwork { PublicKey owner{}; std::string tower; Time seen = 0; };
+  bool is_owner() const { return issuer_.has_value(); }  // it holds the key of its network
+  const std::vector<NearNetwork>& near() const { return near_; }
   std::function<void(const BoardNote&)> on_note;
   std::function<void(BoardAnswer)> on_board;  // after the last note
 
@@ -419,6 +484,22 @@ class RadioNode : public Node {
   void send_inside(const Bytes& plain);
   void on_inside(const Bytes& plain);
   bool on_message(const Envelope& e);
+  bool trusted(const Credential& c) const { return pact_.check(c, now()) == Result::ok; }
+  void set_owner(const PublicKey& o);
+  bool load_owner_key();
+  bool renew_own_key();
+  void pact_tick();
+  void on_pact(Reader& r);
+  void paper_news(const Bytes& paper);
+  void watch_votes();
+  void say_news(const std::string& text);
+  void network_command(std::string rest);
+  void net_command(std::string rest);
+  void show_networks();
+  bool issue_paper(const Bytes& paper);       // made here
+  void give_notice(Action a, std::string rest);
+  std::optional<Issuer> signer() const;
+  std::optional<Credential> person_or_tower(const std::string& who) const;
   void show(const Incoming& i);
   void on_answer(const MessageId& id, Answer a);
   void tell(const MessageId& id, Progress p);
@@ -436,6 +517,11 @@ class RadioNode : public Node {
   std::optional<Id> find(const std::string& who, bool groups_too);
   bool save_groups();
 
+  std::optional<Issuer> issuer_;
+  HardwareSecret net_secret_{};
+  std::string net_name_;
+  uint32_t pact_changes_ = 0;
+  std::vector<NearNetwork> near_;
   std::map<Id, Credential> people_;
   std::map<Id, bool> here_;
   std::vector<Group> groups_;

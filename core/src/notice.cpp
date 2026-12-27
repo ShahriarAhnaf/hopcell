@@ -171,6 +171,14 @@ bool NoticeStore::is_removed(const Pass& p) const {
   return !is_admin_pass(p) && e.admin.set && p.issued <= e.admin.issued;
 }
 
+Result NoticeStore::refuses(const Pass& p) const {
+  if (banned(p.id())) return Result::banned;
+  const auto it = removals_.find(p.id());
+  if (it == removals_.end()) return Result::ok;
+  const Entry& e = it->second;
+  return (e.owner.set && p.issued <= e.owner.issued) || (e.admin.set && p.issued <= e.admin.issued) ? Result::removed : Result::ok;
+}
+
 bool NoticeStore::in_force(const Table& t, const Id& key, bool is_admin, Time now) {
   auto it = t.find(key);
   if (it == t.end()) return false;

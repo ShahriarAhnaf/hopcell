@@ -95,7 +95,8 @@ std::optional<Bytes> TowerJoin::on_hello(const Bytes& hello) {
   uint8_t v = r.u8();
   Id network = r.arr<16>();
   PublicKey theirs = r.arr<32>();
-  if (!r.done() || v != version || network != network_id(tower_.notices.owner())) return std::nullopt;
+  if (!r.done() || v != version || (network != network_id(tower_.notices.owner()) && !(tower_.pact && tower_.pact->knows(network)))) return std::nullopt;
+  home_ = network == network_id(tower_.notices.owner());
 
   ExchangeKey once = ExchangeKey::generate();
   auto shared = shared_secret(once, theirs);
@@ -138,16 +139,22 @@ Result TowerJoin::handle(const Bytes& plain, const Arr<32>& before, Time now, bo
     // Prove the radio holds the secret key before telling it anything.
     if (!verify(c->pass.key, radio_domain, signed_part, sig)) return Result::bad_signature;
     proven = true;
-    if (tower_.notices.banned(tag, c->pass.level == Level::admin)) return Result::banned;
-    Result res = tower_.notices.check(*c, now);
-    if (res == Result::not_yet_valid) made_later_ = c->pass.issued;  // its signature was checked first
+    const bool ours = c->pass.network == network_id(tower_.notices.owner());
+    if (tower_.notices.banned(tag, ours && c->pass.level == Level::admin)) return Result::banned;
+    if (tower_.pact && tower_.pact->tag_barred(tag)) return Result::banned;
+    Result res = tower_.check(*c, now);
+    if (res == Result::banned) refused_ = {c->pass.key, tag};
+    if (ours && res == Result::not_yet_valid) made_later_ = c->pass.issued;  // its signature was checked first
     if (res != Result::ok) return res;
-    if (tag_of(*c) != tag) return Result::wrong_hardware;
+    // Another network scrambles hardware IDs with its own secret. The secret key was proven above.
+    if (ours && tag_of(*c) != tag) return Result::wrong_hardware;
+    if (c->pass.role == Role::tower && tower_.pact && !tower_.pact->may_link(c->pass.network)) return Result::not_allowed;
     session_ = Session{};
     session_->peer = *c;
+    session_->tag = tag;
     return Result::ok;
   }
-  if (kind == kind_request) {
+  if (kind == kind_request && home_) {
     AccessRequest q;
     q.key = r.arr<32>();
     q.name = r.text(Pass::max_name);
@@ -156,6 +163,7 @@ Result TowerJoin::handle(const Bytes& plain, const Arr<32>& before, Time now, bo
     if (!r.done()) return Result::malformed;
     if (!verify(q.key, radio_domain, signed_part, sig)) return Result::bad_signature;
     proven = true;
+    if (tower_.pact && tower_.pact->tag_barred(tag)) return Result::banned;
     if (auto c = tower_.requests.collect(q.key, tag, tower_.notices, now)) {
       new_key = c->encode();
       return Result::approved;
@@ -234,7 +242,7 @@ Result RadioJoin::on_reply(const Bytes& reply, Time now, Bytes& proof) {
   if (!r.done()) return Result::malformed;
   auto c = Credential::decode(cred);
   if (!c) return Result::malformed;
-  Result res = known_ ? known_->check(*c, now) : check_credential(radio_.owner, *c, now);
+  Result res = pact_ && pact_->started() ? pact_->check(*c, now, known_) : known_ ? known_->check(*c, now) : check_credential(radio_.owner, *c, now);
   if (res == Result::not_yet_valid) made_later_ = c->pass.issued;
   if (res != Result::ok) return res;
   if (c->pass.role != Role::tower) return Result::wrong_role;

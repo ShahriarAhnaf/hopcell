@@ -11,7 +11,7 @@
 // Everything in { } is encrypted. The radio checks the tower first, so a fake tower never learns
 // who is there. Both signatures cover everything sent so far, so nothing can be replayed or swapped.
 #pragma once
-#include "hopcell/notice.h"
+#include "hopcell/pact.h"
 
 namespace hopcell {
 
@@ -20,6 +20,7 @@ struct Session {
   Arr<32> receive{};
   Arr<32> context{};
   Credential peer;
+  Id tag{};  // on a tower: their hardware ID, scrambled with this network's own secret
 };
 
 struct AccessRequest {
@@ -59,6 +60,8 @@ struct Tower {
   HardwareSecret secret{};
   NoticeStore notices;
   RequestDesk requests;
+  const Pact* pact = nullptr;  // the networks that joined this one
+  Result check(const Credential& c, Time now) const { return pact ? pact->check(c, now, &notices) : notices.check(c, now); }
 };
 
 // One join attempt. Each object handles exactly one, and is then finished.
@@ -75,14 +78,18 @@ class TowerJoin {
   const std::optional<Session>& session() const { return session_; }
   // Set if the other side's signed key was made later than `now`, so `now` must be wrong.
   std::optional<Time> made_later() const { return made_later_; }
+  // The key and scrambled hardware ID of somebody whose key was refused.
+  const std::optional<std::pair<PublicKey, Id>>& refused() const { return refused_; }
 
  private:
   Result handle(const Bytes& plain, const Arr<32>& signed_hash, Time now, bool& proven, Bytes& new_key);
   Tower& tower_;
   int step_ = 0;
+  bool home_ = true;  // it says it belongs to this network
   Arr<32> transcript_{}, base_{};
   std::optional<Session> session_;
   std::optional<Time> made_later_;
+  std::optional<std::pair<PublicKey, Id>> refused_;
 };
 
 struct Radio {
@@ -96,7 +103,7 @@ struct Radio {
 
 class RadioJoin {
  public:
-  RadioJoin(const Radio& r, const NoticeStore* known = nullptr) : radio_(r), known_(known) {}
+  RadioJoin(const Radio& r, const NoticeStore* known = nullptr, const Pact* pact = nullptr) : radio_(r), known_(known), pact_(pact) {}
   ~RadioJoin();
   RadioJoin(const RadioJoin&) = delete;
   RadioJoin& operator=(const RadioJoin&) = delete;
@@ -111,6 +118,7 @@ class RadioJoin {
  private:
   const Radio& radio_;
   const NoticeStore* known_;
+  const Pact* pact_;
   int step_ = 0;
   ExchangeKey once_;
   Bytes hello_;

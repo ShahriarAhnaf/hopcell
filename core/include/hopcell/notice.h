@@ -49,6 +49,8 @@ class NoticeStore {
   // Is this key good right now? Signature, dates, bans, removals, and the admin who signed it.
   Result check(const Credential& c, Time now) const;
   bool banned(const Id& id, bool is_admin = false) const;
+  // For someone whose key was signed by a joined network. Here they are never an admin.
+  Result refuses(const Pass& p) const;
   bool may_use_emergency_voice(const Pass& p, Time now) const;
 
   const PublicKey& owner() const { return owner_; }

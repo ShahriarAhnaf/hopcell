@@ -20,12 +20,14 @@ bool TowerNode::load_network() {
   if (!owner_ || !secret || !raw) return false;
   const auto c = Credential::decode(*raw);
   if (!c) return false;
-  tower_.reset(new Tower{key_, *c, *secret, NoticeStore(*owner_, max_notices), {}});
+  tower_.reset(new Tower{key_, *c, *secret, NoticeStore(*owner_, max_notices), {}, &pact_});
   as_radio_.owner = *owner_;
   as_radio_.key = key_;
   as_radio_.hardware = hardware_;
   as_radio_.credential = *c;
   as_radio_.name = c->pass.name;
+  if (!start_pact()) print_("The saved joined networks were damaged. Other towers will tell this one again.");
+  load_near();
   return true;
 }
 
@@ -162,7 +164,7 @@ void TowerNode::tell_time(Links::iterator to) {
 // Only listens after a restart. A tower or an admin settles it. Until then the last member to say
 // decides, but only within a month, so nobody can make everyone's key look expired.
 void TowerNode::told_time(Time t, const Pass& by) {
-  if (time_is_sure() || uint64_t(t) + 600 < earliest_time()) return;
+  if (!ours(by) || time_is_sure() || uint64_t(t) + 600 < earliest_time()) return;
   if (by.role == Role::tower || by.level == Level::admin) {
     set_time(t);
     note("The time came from " + printable(by.name) + ".");
@@ -206,10 +208,12 @@ void TowerNode::send_update(const Peer& to, const Bytes& plain) {
 void TowerNode::connect(const Peer& from, const Session& s, bool ours) {
   const Pass& who = s.peer.pass;
   links_.emplace(from, Connected{Link(s), seconds_, ours});
-  if (who.role == Role::client) remember(s.peer);
+  if (who.role == Role::client) { remember(s.peer); people_.at(who.id()).tag = s.tag; }
   updater_.greet(from);
   if (who.role == Role::client) send_held_mesh(links_.find(from));
   print_("joined: " + std::string(who.role == Role::tower ? "tower " : "") + printable(who.name));
+  papers_at_ = std::min(papers_at_, seconds_ + 1);
+  if (who.role == Role::client) send_near(links_.find(from));
 }
 
 void TowerNode::receive(const Peer& from, const Bytes& p) {
@@ -239,6 +243,7 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
       Bytes answer;
       const Result r = j->on_proof(body, now(), answer);
       if (j->made_later() && !time_is_sure()) start_clock_at(*j->made_later());
+      if (j->refused()) pact_.met(j->refused()->first, j->refused()->second);
       if (answer.empty()) return;
       if (j->session()) {
         const PublicKey who = j->session()->peer.pass.key;
@@ -295,6 +300,7 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
       else if (!it->second.ours) send_inside(it, {});
       return;
     }
+    case Packet::meet: on_meet(from, body); return;
     default: return;
   }
 }
@@ -309,6 +315,7 @@ void TowerNode::tick(uint32_t seconds) {
   for (auto i = links_.begin(); i != links_.end();) i = seconds - i->second.heard > silent_timeout ? links_.erase(i) : std::next(i);
   if (seconds_ >= save_clock_at_) save_clock();
   drop_expired();
+  pact_tick();
   for (auto& p : people_)
     if (p.second.hops && seconds_ - p.second.route_seen > 3 * routes_every + 5) p.second.hops = 0;
   if (!wants_radio() || !may_transmit()) return;
@@ -316,7 +323,7 @@ void TowerNode::tick(uint32_t seconds) {
   if (!uplink_.empty() && seconds_ >= up_next_ && std::none_of(links_.begin(), links_.end(), [](const auto& l) { return l.second.ours; })) {
     up_next_ = seconds_ + 10;
     up_from_.clear();
-    up_ = std::make_unique<RadioJoin>(as_radio_, &tower_->notices);
+    up_ = std::make_unique<RadioJoin>(as_radio_, &tower_->notices, &pact_);
     send_(uplink_, packet(Packet::hello, up_->hello()));
   }
   for (auto l = links_.begin(); l != links_.end(); ++l)
@@ -339,7 +346,7 @@ void TowerNode::tick(uint32_t seconds) {
 
 // --- Keys and bans ---
 
-bool TowerNode::allowed(const Credential& c) const { return tower_->notices.check(c, now()) == Result::ok; }
+bool TowerNode::allowed(const Credential& c) const { return tower_->check(c, now()) == Result::ok; }
 
 // A tower whose own key was removed or has expired serves nobody.
 bool TowerNode::own_key_works() {
@@ -357,7 +364,10 @@ bool TowerNode::own_key_works() {
 // small chip, so otherwise it is done only when a member sends something.
 void TowerNode::drop_disallowed() {
   if (!own_key_works()) return;
+  // Remembered, so that a radio that was voted out can't come back by erasing it.
+  for (const auto& p : people_) if (p.second.tag != Id{}) pact_.met(p.second.credential.pass.key, p.second.tag);
   std::vector<Id> gone;
+  for (const auto& l : links_) if (is_tower(l) && !ours(pass_of(l)) && !pact_.may_link(pass_of(l).network)) gone.push_back(pass_of(l).id());
   for (const auto& l : links_) if (!allowed(l.second.link.session().peer)) gone.push_back(pass_of(l).id());
   for (const auto& p : people_) if (!allowed(p.second.credential)) gone.push_back(p.first);
   for (const Id& g : gone) forget(g);
@@ -393,6 +403,12 @@ bool TowerNode::take_notice(const Notice& n, Result& result) {
   const Bytes raw = n.encode();
   const bool fresh = first_time(recent_notices_, hash("Winternet notice seen", raw), 512);
   if (!fresh) { result = Result::ok; return true; }
+  if (n.network != network_id(*owner_)) {
+    // Another network's decision changes nothing here. Its owner is warned, and decides.
+    result = Result::wrong_network;
+    warn(n, raw);
+    return true;
+  }
   result = tower_->notices.apply(n, now());
   // A full store may still have taken half of a ban, so save and act on it either way.
   if (result != Result::ok && result != Result::store_full) return true;
@@ -489,7 +505,7 @@ void TowerNode::on_routes(const Id& neighbour, Reader& r) {
 // What a member sends is checked here, by their own tower. A changed radio can't get around it.
 Answer TowerNode::permission(Person& who, const Envelope& e) {
   const Pass& p = who.credential.pass;
-  if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = who.boxes = 0; }
+  who.new_minute(seconds_);
   const bool open_channel = e.is_public() || e.to_group();
   if (e.kind == Kind::live) {
     if (!may_talk_live(p.level, emergency_open())) return Answer::no_permission;
@@ -517,14 +533,15 @@ Answer TowerNode::permission(Person& who, const Envelope& e) {
       if (!may_send_public(p.level, e.range())) return Answer::no_permission;
       if (battery_ <= 40 && !emergency_open()) return Answer::low_power;
     }
-    if (who.pieces >= pieces_per_minute) return Answer::slow_down;
+    if (who.pieces >= (e.emergency() ? pieces_per_minute : pieces_per_minute * pact_.limits().voice_seconds / 30)) return Answer::slow_down;
     if (e.emergency() && open_channel && p.level != Level::admin) {
       if (who.emergencies >= emergency_recordings * int(VoicePiece::max_pieces)) return Answer::no_permission;
       who.emergencies++;
     }
     who.pieces++;
   } else if (e.kind == Kind::file) {
-    if (who.files >= file_pieces_per_minute) return Answer::slow_down;
+    if (!pact_.limits().file_kb) return Answer::no_permission;
+    if (who.files >= (file_pieces_per_minute * pact_.limits().file_kb + 99) / 100) return Answer::slow_down;
     who.files++;
   } else {
     int& used = e.kind == Kind::receipt ? who.receipts : who.texts;
@@ -661,7 +678,7 @@ Answer TowerNode::spread(Envelope e, const Id* came_from) {
     if (!room_for_file(people.size() + towers.size(), cost(*here))) return Answer::slow_down;
   }
   const bool keep = !e.is_public();
-  const Time left = e.time_left(now());
+  const Time left = std::min<Time>(e.time_left(now()), e.emergency() ? 24 * 3600 : pact_.limits().hours * 3600u);
   const size_t copies = people.size() + towers.size();
   if (copies && !make_room(copies * cost(*here), e.from)) return Answer::slow_down;
   const uint32_t until = seconds_ + (keep ? left : std::min<uint32_t>(left, public_for));
@@ -833,7 +850,7 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
       if (tower) return;
       const Bytes packet = r.rest();
       Person& who = people_.at(me);
-      if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = who.boxes = 0; }
+      who.new_minute(seconds_);
       if (packet.empty() || packet.size() > 255 || ++who.texts > 2 * texts_per_minute) return;
       // The tower's LoRa radio can't hear itself, so people on this tower get it from here.
       for (auto o = links_.begin(); o != links_.end(); ++o)
@@ -852,7 +869,7 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
         // A member can only speak for itself, and not without end.
         Person& who = people_.at(me);
         if (sender != me) return;
-        if (seconds_ - who.minute >= 60) { who.minute = seconds_; who.texts = who.pieces = who.files = who.receipts = who.live = who.boxes = 0; }
+        who.new_minute(seconds_);
         if (++who.boxes > boxes_per_minute) return;
       }
       pass_box(&me, std::min(relays, box_relays), tag, to, sender, body);
@@ -861,6 +878,7 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
     case Inside::board:
       if (!tower) on_board(l, r);
       return;
+    case Inside::pact: on_pact(from, r); return;
     case Inside::speed:
       speed_.receive(from, r.rest());
       return;
@@ -981,7 +999,7 @@ void TowerNode::on_board(Links::iterator from, Reader& r) {
   board_.erase(std::remove_if(board_.begin(), board_.end(), [&](const Note& n) { return n.until <= now(); }), board_.end());
   const uint8_t what = r.u8();
   Person& p = people_.at(me);
-  if (seconds_ - p.minute >= 60) { p.minute = seconds_; p.texts = p.pieces = p.files = p.receipts = p.live = p.boxes = 0; }
+  p.new_minute(seconds_);
   if (++p.texts > texts_per_minute) a = BoardAnswer::too_many;
   else if (what == 2) {
     const uint32_t days = r.u8();
@@ -1101,6 +1119,12 @@ bool TowerNode::run(const std::string& word, const std::string& given) {
     const auto l = std::find_if(links_.begin(), links_.end(), [&](const auto& x) { return is_tower(x) && same_name(pass_of(x).name, rest); });
     if (l == links_.end()) print_("No linked tower has that name.");
     else print_(speed_.start(l->first, printable(pass_of(*l).name)) ? "Testing. It takes up to 20 seconds." : "Not now. A test is running, there is an emergency, or the battery is low.");
+  } else if (word == "follow") {
+    if (rest == "on" || rest == "off") follow(rest == "on");
+    print_(std::string("This tower ") + (follows_ ? "uses the channel that the joined networks vote for" : "keeps its own channel, and can't link to towers on another one") + ". Use: follow on, or follow off");
+  } else if (word == "near") {
+    for (const Near& n : near_) print_("near|" + to_hex(network_id(n.owner).data(), 16) + "|" + printable(n.name) + "|" + std::to_string(n.seen) + "|" + (pact_.knows(network_id(n.owner)) ? "1" : "0"));
+    print_(std::to_string(near_.size()) + " other networks met");
   } else if (word == "board") {
     const std::string what = first_word(rest);
     if (what == "remove") print_(remove_note(rest) ? "Note removed." : "No note has that number.");
