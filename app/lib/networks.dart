@@ -241,8 +241,13 @@ class TowerPanel extends StatelessWidget {
       final s = towerState(context, id, name), when = _nets.now?.spot(id)?.seen ?? seen;
       return Panel(children: [
         PanelRow(leading: const HexIcon(Icons.cell_tower, size: 44), title: name, about: when == null ? 'HopCell tower' : 'HopCell tower. Last heard ${shortTime(context, when)}'),
-        Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: Text('${s.about}.', style: softText(context, 15.5))),
-        if (s.act != null) Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: SizedBox(width: double.infinity, child: FilledButton(onPressed: s.act, child: Text(s.button)))),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('${s.about}.', style: softText(context, 15.5)),
+            if (s.act != null) Padding(padding: const EdgeInsets.only(top: 12), child: FilledButton(onPressed: s.act, child: Text(s.button))),
+          ]),
+        ),
       ]);
     },
   );
