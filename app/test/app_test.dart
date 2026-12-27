@@ -1100,7 +1100,23 @@ void main() {
       expect(find.text('Command line'), findsOneWidget);
       await leave(t);
     });
-    testWidgets('picture', (t) => open(t, SectionScreen(ridge, 'Repeating'), 'repeater-settings', then: () => settle(t)));
+    for (final (name, w) in [
+      ('repeater-settings', SectionScreen(ridge, 'Repeating')),
+      ('repeater-lora', SectionScreen(ridge, 'LoRa radio')),
+      ('repeater-regions', RegionsScreen(ridge)),
+      ('repeater-neighbours', NeighboursScreen(ridge)),
+      ('radio-all', const DeviceScreen()),
+    ]) {
+      testWidgets('picture: $name', (t) => open(t, w, name, then: () => settle(t)));
+    }
+    testWidgets('picture: message options', (t) async {
+      final public = radio.groups[2];
+      void write() => mesh.saved.of(public.id).messages.add(Message(mine: false, who: 'Robin', text: 'Road is open past the bridge', at: ago(3), stamp: 1700000000));
+      await open(t, ConversationScreen(group: public), 'message-options', ready: write, then: () async {
+        await t.tap(find.text('Robin'));
+        await settle(t, 5);
+      });
+    });
     test('answers are understood', () async {
       Future<String?> said(Knob k, String v) async {
         try {

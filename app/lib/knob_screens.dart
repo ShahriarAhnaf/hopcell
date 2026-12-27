@@ -636,6 +636,6 @@ class _RegionsScreenState extends _ListState<RegionsScreen, Region> {
       ),
   ], more: [
     if (_cut) Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: Text('The answer was full, so some regions may be missing here.', style: softText(context))),
-    if (all!.isNotEmpty) Padding(padding: const EdgeInsets.all(16), child: OutlinedButton.icon(onPressed: busy ? null : () => unawaited(_add('*')), icon: const Icon(Icons.add), label: const Text('Add a region'))),
+    if (all?.isNotEmpty ?? false) Padding(padding: const EdgeInsets.all(16), child: OutlinedButton.icon(onPressed: busy ? null : () => unawaited(_add('*')), icon: const Icon(Icons.add), label: const Text('Add a region'))),
   ]);
 }
