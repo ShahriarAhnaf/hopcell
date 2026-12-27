@@ -24,8 +24,10 @@ import 'package:hopcell/link.dart';
 import 'package:hopcell/look.dart';
 import 'package:hopcell/main.dart';
 import 'package:hopcell/map.dart';
+import 'package:hopcell/message_tools.dart';
 import 'package:hopcell/notices.dart';
 import 'package:hopcell/old.dart';
+import 'package:hopcell/person_tools.dart';
 import 'package:hopcell/place.dart';
 import 'package:hopcell/radio/frames.dart';
 import 'package:hopcell/radio/pipe.dart';
@@ -206,6 +208,9 @@ class PretendRadio extends Pipe {
           say([0x8E, heard, 0xA6, 0, 0x92, hears & 255, ...tag, ...key(n)]);
         }
         say([0x8E, 1, 2]);
+      case 52: // look for someone through the whole network
+        say([6, 1, 1, 2, 3, 4, ...le32(1000)]);
+        if (far) say([0x8D, 0, ...f.sublist(2, 8), 2, 5, 4, 1, 4]);
       case 36: // a trace: how well each step heard the one before
         say([6, 0, ...f.sublist(1, 5), ...le32(1000)]);
         final way = f.sublist(10);
@@ -1546,6 +1551,141 @@ void main() {
       });
       radio.people.removeLast();
       expect(sameIds(radio.people, 1), isEmpty);
+    });
+  });
+  group('tools for people and messages', () {
+    const place = MethodChannel('hopcell/place'), compass = MethodChannel('hopcell/compass');
+    setUp(Air.instance.rested);
+    tearDown(() {
+      radio.far = true;
+      for (final k in ['later', 'confirmed', 'signals']) {
+        mesh.saved.app.remove(k);
+      }
+      forget();
+    });
+    Future<void> tap(WidgetTester t, Finder f) async {
+      await t.tap(f);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    Widget button(void Function(BuildContext) f) => Scaffold(body: Builder(builder: (c) => TextButton(onPressed: () => f(c), child: const Text('Go'))));
+
+    testWidgets('ping: a repeater by its route, a person through the network', (t) async {
+      await connect(t);
+      await t.pumpWidget(app(button((c) => unawaited(ping(c, radio.people[3])))));
+      await tap(t, find.text('Go'));
+      expect(radio.sent.lastWhere((f) => f[0] == 36).sublist(10), [4]);
+      expect(find.text('Ridge answered'), findsOneWidget);
+      expect(find.textContaining('direct range'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+      Air.instance.rested();
+      await t.pumpWidget(app(button((c) => unawaited(ping(c, radio.people[0])))));
+      await tap(t, find.text('Go'));
+      expect(find.text('Robin answered'), findsOneWidget);
+      expect(find.textContaining('There: 2 hops. Back: 1 hop.'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+      Air.instance.rested();
+      radio.far = false;
+      await t.pumpWidget(app(button((c) => unawaited(ping(c, radio.people[0])))));
+      await tap(t, find.text('Go'));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('No answer'), findsOneWidget);
+      await leave(t);
+    });
+    test('the code to compare is the same on both phones, and for nobody else', () {
+      final a = key(1), b = key(2), code = confirmCode(a, b);
+      expect(code, matches(r'^\d{5} \d{5} \d{5} \d{5}$'));
+      expect(confirmCode(b, a), code);
+      expect(confirmCode(a, key(3)), isNot(code));
+      final almost = Uint8List.fromList(a)..[31] ^= 1;
+      expect(confirmCode(almost, b), isNot(code));
+    });
+    testWidgets('someone confirmed is shown as that', (t) => open(t, ConfirmScreen(radio.people[0]), 'tool-confirm', then: () async {
+      expect(isConfirmed(radio.people[0]), isFalse);
+      await tap(t, find.text('The numbers are the same'));
+      expect(isConfirmed(radio.people[0]), isTrue);
+      expect(isConfirmed(radio.people[1]), isFalse);
+      expect(find.textContaining('You confirmed Robin'), findsOneWidget);
+    }));
+    testWidgets('the compass points the right way', (t) async {
+      final m = t.binding.defaultBinaryMessenger;
+      m.setMockMethodCallHandler(place, (c) async => {'lat': 51.0, 'lon': -104.0, 'metres': 8.0, 'minutes': 0.0});
+      m.setMockMethodCallHandler(compass, (_) async => true);
+      addTearDown(() {
+        m.setMockMethodCallHandler(place, null);
+        m.setMockMethodCallHandler(compass, null);
+      });
+      await open(t, const CompassScreen('Camp', 51.01, -104), 'tool-compass', then: () async {
+        expect(find.textContaining('no compass'), findsOneWidget);
+        await m.handlePlatformMessage(compass.name, compass.codec.encodeMethodCall(const MethodCall('facing', 90.0)), (_) {});
+        await t.pump();
+        expect(find.text('1.1 km'), findsOneWidget);
+        expect(find.text('0°, north'), findsOneWidget);
+        final arrow = t.widget<Transform>(find.ancestor(of: find.byIcon(Icons.navigation), matching: find.byType(Transform)).first).transform;
+        expect(arrow.entry(1, 0), closeTo(-1, .01)); // facing east, so north is to the left
+      });
+      expect([for (final d in [0.0, 44, 180, 270, 359]) towards(d.toDouble())], ['north', 'northeast', 'south', 'west', 'north']);
+    });
+    testWidgets('signal history keeps the best of each half hour, for 7 days', (t) async {
+      final half = DateTime.fromMillisecondsSinceEpoch(now.millisecondsSinceEpoch ~/ 1800000 * 1800000);
+      for (final (minutes, snr) in [(60 * 24 * 8, 9.0), (3000, 3.0), (600, -7.0), (120, 5.0), (0, 2.0), (0, 6.5), (0, 1.0)]) {
+        Air.instance.remember('04', snr, half.subtract(Duration(minutes: minutes)));
+      }
+      Air.instance.remember('05', 1, half);
+      await open(t, SignalScreen(radio.people[3]), 'tool-signal', then: () async {
+        expect([for (final x in Air.instance.history(radio.people[3])) x.$2], [3.0, -7.0, 5.0, 6.5]);
+        expect(find.text('6.5 dB'), findsOneWidget);
+      });
+    });
+    testWidgets('a message sent later goes out once, at its time, and never much too late', (t) async {
+      await connect(t);
+      radio.texts.clear();
+      final due = DateTime.now().add(const Duration(hours: 2)), later = Later.instance;
+      later
+        ..add(LaterMessage(radio.groups[3].id, 'Time to go', due))
+        ..add(LaterMessage(hex(key(1)), 'Old news', due.subtract(const Duration(hours: 5))))
+        ..add(LaterMessage(hex(key(88)), 'To nobody here', due));
+      await later.look(due.subtract(const Duration(minutes: 1)));
+      expect(radio.texts, isEmpty);
+      await later.look(due);
+      await later.look(due.add(const Duration(minutes: 1)));
+      expect(radio.texts, ['Time to go']);
+      expect([for (final m in later.all) m.text], ['Old news', 'To nobody here']);
+      await leave(t);
+      later.add(LaterMessage(radio.groups[3].id, 'No radio', due));
+      await later.look(due);
+      expect(radio.texts, ['Time to go']);
+      expect(later.all.length, 3);
+    });
+    testWidgets('writing one for later', (t) => open(t, LaterScreen(group: radio.groups[3]), 'tool-later', then: () async {
+      await tap(t, find.text('Send it then'));
+      expect(Later.instance.all, isEmpty);
+      await t.enterText(find.byType(TextField), 'x' * 134);
+      await tap(t, find.text('Send it then'));
+      expect(Later.instance.all, isEmpty);
+      await t.enterText(find.byType(TextField), 'Supper in an hour');
+      await tap(t, find.text('Send it then'));
+      expect(Later.instance.all.single.text, 'Supper in an hour');
+      expect(find.byTooltip('Remove'), findsOneWidget);
+    }));
+    testWidgets('search finds words and names, here or everywhere', (t) async {
+      talked();
+      await open(t, SearchScreen(group: radio.groups[3]), 'tool-search', then: () async {
+        await t.enterText(find.byType(TextField), 'ROAD');
+        await t.pump();
+        expect(find.text('Nothing found.'), findsOneWidget);
+        await tap(t, find.text('All conversations'));
+        expect(find.text('2 found'), findsOneWidget);
+        await tap(t, find.text('Road is open past the bridge'));
+        expect(find.byType(ConversationScreen), findsOneWidget);
+      });
+    });
+    test('a conversation as text', () {
+      final at = DateTime(2026, 3, 4, 9, 5);
+      Message m(String s, {bool mine = false, bool command = false}) => Message(mine: mine, who: 'Robin', text: s, at: at, stamp: 1, command: command);
+      expect(asText('Robin', [m('Hi\nthere'), m('Hello', mine: true), m('ver', command: true)]), 'Robin\n\n2026-03-04 09:05  Robin: Hi\n    there\n2026-03-04 09:05  You: Hello\n');
     });
   });
   testWidgets('the tabs stay below every screen', (t) async {
