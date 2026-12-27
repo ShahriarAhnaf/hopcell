@@ -20,7 +20,7 @@ jobs:
           run=$(head -1 message.txt | grep -oE '^run [0-9]+$' | cut -d' ' -f2)
           tail -n +2 message.txt > notes.md
           mkdir files && gh run download "$run" -D files
-          rm -rf files/pictures
+          rm -rf files/pictures files/lora-program
           unzip -l files/app/hopcell.apk | grep -E 'lib/arm64-v8a/(libopus|libflutter|libapp)\.so'
           test "$(unzip -l files/app/hopcell.apk | grep -cE 'lib/arm64-v8a/(libopus|libflutter|libapp)\.so')" = 3
           find files -type f -exec mv -n {} . \;

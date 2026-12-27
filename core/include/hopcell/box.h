@@ -89,6 +89,7 @@ class Box {
   std::function<void()> on_wipe;
   std::function<Time()> now;
   std::function<std::string()> own_name, health;             // health: "battery|people connected"
+  std::function<std::vector<std::string>()> more;            // other lines for its owner
   uint32_t version = 0;
   bool tower = false;
 

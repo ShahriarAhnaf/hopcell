@@ -1,3 +1,5 @@
+// The forms of messages on the air, and what is signed and sealed in them. The fields are in message.h
+// and in SPEC.md. A changed form needs a new version number, or old radios refuse it.
 #include "hopcell/message.h"
 
 #include <algorithm>

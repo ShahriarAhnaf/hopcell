@@ -1,3 +1,5 @@
+// The radio that a person carries, without its app or buttons (those are in handset.cpp): joining a
+// tower, sending and receiving messages, and what it asks of its tower.
 #include <cctype>
 #include "node_util.h"
 

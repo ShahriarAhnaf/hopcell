@@ -1,3 +1,6 @@
+// HopCell's own part of the connection: what a HopCell radio or tower says beyond MeshCore's protocol
+// (frames 0xC0 and up). Voice, files, live talk, typed commands and firmware updates. The other half is
+// Handset::from_app and TowerPanel::from_app in core/src/handset.cpp. MeshCore's part is radio/radio.dart.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';

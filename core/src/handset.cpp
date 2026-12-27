@@ -1,3 +1,9 @@
+// The layer between the network part (radio.cpp, tower.cpp) and the person: settings, buttons, ready-made
+// messages, MeshCore over LoRa, and the phone app's frames. In order: DeviceSettings, what both kinds have;
+// Handset, a person's radio; TowerPanel, a tower.
+//
+// To add a typed command: put it in settings_command, and if anybody may use it on a tower that belongs to
+// someone, also in Box::open_to_all. The app sends the same commands, so it needs no frame of its own.
 #include "hopcell/handset.h"
 
 #include <cstdlib>
@@ -1468,6 +1474,16 @@ TowerPanel::TowerPanel(Storage& s, TowerNode& t, const Board& board, Print print
   box.run = [this](const std::string& line) { do_command(line); };
   box.send = [this](const Id& to, const Bytes& b) { tower_.send_box(to, b); };
   tower_.on_box = [this](const Id& from, const Bytes& b) { box.receive(from, b); };
+  // Once it belongs to someone, nothing new runs on it without their yes. They can switch that off.
+  Updater& u = tower_.updater();
+  u.owned = [this] { return box.claimed(); };
+  u.asks_owner = [this] { return box.claimed() && !tower_.updater().chosen_automatic(); };
+  box.more = [this] {
+    std::vector<std::string> out;
+    if (const auto& h = tower_.updater().held()) out.push_back("update|" + std::to_string(h->version) + "|" + to_hex(h->hash.data(), 8) + "|" + (h->unsigned_copy() ? "0" : "1"));
+    if (const std::string b = lora_board ? lora_board() : ""; !b.empty()) out.push_back("lora|" + b);
+    return out;
+  };
   tower_.on_app_update = [this](const Bytes& b) {
     Bytes f{0xCA};
     f.insert(f.end(), b.begin(), b.end());
@@ -1554,7 +1570,7 @@ void TowerPanel::status() {
   const Updater& u = tower_.updater();
   Bytes b{0xD0, 1};
   b.push_back(uint8_t((tower_.connected() ? 1 : 0) | (tower_.may_transmit() ? 2 : 0) | (tower_.owner() ? 4 : 0) | (lora_works && lora_works() ? 16 : 0) |
-                      (u.ready() ? 32 : 0) | (u.automatic() ? 64 : 0)));
+                      (u.ready() ? 32 : 0) | (u.automatic() && !(u.asks_owner && u.asks_owner()) ? 64 : 0)));
   b[2] |= 0x80;  // on a tower this bit is always set and means "this is a tower"; the version below says if an update waits
   b.push_back(0xFF);  // no level: it isn't a person
   b.push_back(uint8_t(u.percent()));
@@ -1571,6 +1587,12 @@ void TowerPanel::tick(uint32_t seconds) {
   clock_ = seconds;
   box.tick(seconds);
   if (seconds >= 60) check_battery();
+  // Asked once a week, and after a restart, for as long as it waits.
+  if (const auto& h = tower_.updater().held(); h && box.claimed() && (h->hash != asked_ || seconds >= asked_at_ + 7 * 86400)) {
+    asked_ = h->hash;
+    asked_at_ = seconds;
+    box.tell_owners("Update " + std::to_string(h->version) + " is here. Open this tower to install it.");
+  }
   if (seconds >= past_at_ + (past_at_ ? 3600 : 60)) { past_at_ = seconds; remember(); }
   if (hopcell_app_ && seconds - seconds_ >= 5) { seconds_ = seconds; status(); }
 }

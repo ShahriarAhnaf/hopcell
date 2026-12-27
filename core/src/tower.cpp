@@ -1,3 +1,5 @@
+// A tower: letting radios join, passing messages on, holding them for people who are away, and keeping
+// in step with other towers. Joined networks and votes are in joined.cpp, its settings in handset.cpp.
 #include <cmath>
 #include <cstdlib>
 

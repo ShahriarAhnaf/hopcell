@@ -150,7 +150,7 @@ class DeviceScreen extends StatelessWidget {
                         row('Packets to a hub on the USB cable', 'Everything it hears over LoRa, still locked', () => _pick(context, 'Packets to a hub', onOffWords, (v) => 'packets $v')),
                       ],
                       row('Bluetooth code', 'Changes after a restart', () => _type(context, 'Bluetooth code', '6 digits, not starting with 0', (v) => _between(v, 100000, 999999), (v) => 'pin $v')),
-                      row('Automatic updates', 'It gets new firmware by itself', () => _pick(context, 'Automatic updates', onOffWords, (v) => 'updates $v')),
+                      row('Automatic updates', 'Off: a tower asks its owner first', () => _pick(context, 'Automatic updates', onOffWords, (v) => 'updates $v')),
                       row('Set its clock from this phone', 'Only if it is wrong', () => _run(context, 'time ${DateTime.now().millisecondsSinceEpoch ~/ 1000}')),
                     ]),
                     if (!tower && s.level == 5) ...[

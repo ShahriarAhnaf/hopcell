@@ -1,3 +1,5 @@
+// A new version goes: greet, offer, ask and data for each piece, then install or, on a tower that belongs
+// to someone, held until its owner approves. held_ is saved, so it waits through a restart.
 #include "hopcell/update.h"
 
 #include <algorithm>
@@ -48,21 +50,33 @@ void Updater::start(Storage& storage, Programs& programs, uint32_t version, Send
   version_ = version;
   send_ = std::move(send);
   print_ = std::move(print);
-  if (const auto a = storage.get("autoupdate")) automatic_ = a->empty() || (*a)[0] != 0;
+  if (const auto a = storage.get("autoupdate"); a && !a->empty()) { automatic_ = (*a)[0] != 0; chosen_ = true; }
   if (const auto saved = storage.get("update")) {
     const auto r = Release::decode(*saved);
     if (r && r->version == version) mine_ = r;  // checked when it arrived
   }
+  if (const auto saved = storage.get("held")) {
+    const auto r = Release::decode(*saved);
+    if (r && (r->version > version || r->unsigned_copy()) && programs.hash_written(r->size) == r->hash) held_ = r;
+  }
 }
 
 void Updater::greet(const Peer& p) {
-  if (programs_ && mine_) send_(p, Step::offer, mine_->encode());
+  if (std::find(met_.begin(), met_.end(), p) == met_.end()) {
+    if (met_.size() >= 64) met_.erase(met_.begin());
+    met_.push_back(p);
+  }
+  if (!programs_) return;
+  if (held_ && !held_->unsigned_copy()) send_(p, Step::offer, held_->encode());
+  else if (mine_) send_(p, Step::offer, mine_->encode());
 }
 
 void Updater::take_offer(const PublicKey& owner, const Peer& from, const Bytes& body) {
   const auto r = Release::decode(body);
   if (!r || r->board != Release::this_board) return;
   if (from == "app" && r->unsigned_copy()) {
+    // Anybody can connect a phone to a tower. Theirs doesn't take the place of a signed one.
+    if (owned && owned() && (ready_ || (held_ && !held_->unsigned_copy()))) return;
     ready_ = false;
     bad_until_ = 0;
     coming_.reset();
@@ -78,8 +92,9 @@ void Updater::take_offer(const PublicKey& owner, const Peer& from, const Bytes& 
     }
     return;
   }
+  if (held_ && !held_->unsigned_copy() && held_->version >= r->version) return;
   // One that the person sends with the app is one they want.
-  const bool wanted = automatic_ || from == "app" || (coming_ && coming_->version == r->version);
+  const bool wanted = automatic_ || (asks_owner && asks_owner()) || from == "app" || (coming_ && coming_->version == r->version);
   if (!wanted) {
     if (waiting_ && waiting_->version > r->version) return;
     if (!waiting_ || waiting_->version < r->version) print_("Update " + std::to_string(r->version) + " is available. Type: update");
@@ -92,8 +107,10 @@ void Updater::take_offer(const PublicKey& owner, const Peer& from, const Bytes& 
 
 void Updater::set_automatic(bool a) {
   automatic_ = a;
+  chosen_ = true;
   storage_->put("autoupdate", {uint8_t(a)});
-  if (a) accept();
+  if (a && held_ && !held_->unsigned_copy()) approve("");
+  else if (a) accept();
 }
 
 bool Updater::accept() {
@@ -112,6 +129,7 @@ void Updater::fetch(const Release& r, const Peer& from) {
     source_ = from;  // carry on where the other one stopped
   } else {
     if (!programs_->begin(r.size)) { print_("An update is too big for this board."); bad_until_ = seconds_ + 3600; return; }
+    if (held_) { held_.reset(); storage_->put("held", {}); }  // its place is needed
     coming_ = r;
     source_ = from;
     got_ = 0;
@@ -138,7 +156,9 @@ void Updater::receive(const PublicKey& owner, const Peer& from, Step step, const
   const uint32_t version = r.u32(), at = r.u32();
   if (step == Step::ask) {
     const size_t want = std::min<size_t>(r.u16(), piece);
-    if (!r.done() || paused_ || !mine_ || version != version_ || at >= mine_->size) return;
+    const bool newer = held_ && !held_->unsigned_copy() && version == held_->version;
+    const auto& from_here = newer ? held_ : mine_;
+    if (!r.done() || paused_ || !from_here || version != from_here->version || at >= from_here->size) return;
     served_.erase(std::remove_if(served_.begin(), served_.end(), [&](const auto& s) { return seconds_ - s.second > 5; }), served_.end());
     const auto s = std::find_if(served_.begin(), served_.end(), [&](const auto& x) { return x.first == from; });
     if (s != served_.end()) s->second = seconds_;
@@ -147,7 +167,8 @@ void Updater::receive(const PublicKey& owner, const Peer& from, Step step, const
     Writer w;
     w.u32(version);
     w.u32(at);
-    w.raw(programs_->read_running(at, std::min<size_t>(want, mine_->size - at)));
+    const size_t n = std::min<size_t>(want, from_here->size - at);
+    w.raw(newer ? programs_->read_written(at, n) : programs_->read_running(at, n));
     send_(from, Step::data, w.out);
     return;
   }
@@ -157,15 +178,39 @@ void Updater::receive(const PublicKey& owner, const Peer& from, Step step, const
   bool good = programs_->write(got_, data);
   got_ += uint32_t(data.size());
   if (good && got_ < coming_->size) { ask(); return; }
-  good = good && programs_->hash_written(coming_->size) == coming_->hash && storage_->put("update", coming_->unsigned_copy() ? Bytes{} : coming_->encode()) && programs_->use_written();
-  if (good) {
-    ready_ = true;
-    print_("Update " + std::to_string(coming_->version) + " is ready. It starts at the next restart.");
-  } else {
+  good = good && programs_->hash_written(coming_->size) == coming_->hash;
+  // One without the network owner's signature always waits for the tower's owner.
+  if (good && asks_owner && (asks_owner() || (coming_->unsigned_copy() && owned && owned()))) {
+    held_ = coming_;
+    coming_.reset();
+    storage_->put("held", held_->encode());
+    print_("Update " + std::to_string(held_->version) + " is here. It waits for this tower's owner.");
+    if (!held_->unsigned_copy()) for (const Peer& p : met_) if (p != source_) send_(p, Step::offer, held_->encode());
+    return;
+  }
+  if (!good || !install(*coming_)) {
     bad_until_ = seconds_ + 600;
     print_("The update was damaged and was thrown away. Trying again in 10 minutes.");
   }
   coming_.reset();
+}
+
+bool Updater::install(const Release& r) {
+  if (!storage_->put("update", r.unsigned_copy() ? Bytes{} : r.encode()) || !programs_->use_written()) return false;
+  ready_ = true;
+  print_("Update " + std::to_string(r.version) + " is ready. It starts at the next restart.");
+  return true;
+}
+
+bool Updater::approve(const std::string& hash) {
+  if (!held_ || ready_ || to_hex(held_->hash.data(), 32).rfind(hash, 0) != 0) return false;
+  const Release r = *held_;
+  // Read again: it may have waited for weeks.
+  const bool good = programs_->hash_written(r.size) == r.hash && install(r);
+  held_.reset();
+  storage_->put("held", {});
+  if (!good) print_("The update was damaged and was thrown away. It comes again by itself.");
+  return good;
 }
 
 void Updater::tick(uint32_t seconds) {

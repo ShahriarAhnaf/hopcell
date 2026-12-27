@@ -480,11 +480,6 @@ static void hostile_member() {
   CHECK(t.count("Ben", "keep me") == 1);
 }
 
-static Bytes sound_of(size_t n, uint8_t seed) {
-  Bytes b(n);
-  for (size_t i = 0; i < n; i++) b[i] = uint8_t(i * 7 + i / 251 + seed);
-  return b;
-}
 struct Ear {
   std::vector<Incoming> heard;
   void listen(RadioNode& r) { r.on_incoming = [this](const Incoming& i) { heard.push_back(i); }; }
@@ -1096,6 +1091,7 @@ struct Slots : Programs {
   Arr<32> hash_running(uint32_t size) override { return size <= run.size() ? sha256(Bytes(run.begin(), run.begin() + long(size))) : Arr<32>{}; }
   bool begin(uint32_t size) override { next.assign(size, 0); return size < 100000; }
   bool write(uint32_t at, const Bytes& d) override { std::copy(d.begin(), d.end(), next.begin() + long(at)); return true; }
+  Bytes read_written(uint32_t at, size_t n) override { return Bytes(next.begin() + long(at), next.begin() + long(at + n)); }
   Arr<32> hash_written(uint32_t) override { return sha256(next); }
   bool use_written() override { used = true; return true; }
 };

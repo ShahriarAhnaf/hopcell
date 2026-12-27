@@ -58,6 +58,13 @@ class BoxReport {
   bool tower = true, locked = false, owner = false;
   int version = 0, seconds = 0;
   int? battery, connected;
+
+  /// A new version that waits for its owner's yes: the version, the start of its hash, and whether
+  /// the network's owner signed it.
+  (int, String, bool)? update;
+
+  /// How the program of its LoRa board is, in the tower's own words.
+  String loraBoard = '';
   bool? recovery; // whether a recovery code was made. Null: older firmware
   final owners = <Holder>[];
   final ports = <Port>[];
@@ -84,6 +91,10 @@ class BoxReport {
             r?.owners.add(Holder(p[1], p[2]));
           case 'recovery':
             r?.recovery = p[1] == '1';
+          case 'update':
+            r?.update = (int.parse(p[1]), p[2], p[3] == '1');
+          case 'lora':
+            r?.loraBoard = p[1];
           case 'port':
             r?.ports.add(Port(p));
           case 'may':

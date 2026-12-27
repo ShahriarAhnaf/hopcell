@@ -1,3 +1,4 @@
+// What a tower and a radio have in common: starting up, the clock, updates and the simplest commands.
 #include "node_util.h"
 
 namespace hopcell {
@@ -139,10 +140,12 @@ void Node::command(const std::string& line) {
     print_("Time set.");
   } else if (word == "update") {
     if (!updater_.running()) print_("Updates are not available here.");
-    else if (!updater_.accept()) print_("No update is waiting.");
+    else if (updater_.held()) {
+      if (!updater_.approve(rest)) print_("That is not the update that is waiting here.");
+    } else if (!updater_.accept()) print_("No update is waiting.");
   } else if (word == "updates") {
     if (updater_.running() && (rest == "on" || rest == "off")) updater_.set_automatic(rest == "on");
-    print_(std::string("Automatic updates are ") + (updater_.automatic() ? "on" : "off") + ". Use: updates on, or updates off");
+    print_(std::string("Automatic updates are ") + (updater_.asks_owner && updater_.asks_owner() ? "off: this tower asks its owner first" : updater_.automatic() ? "on" : "off") + ". Use: updates on, or updates off");
   } else if (word == "report") {
     // For a bug report. No names, keys, places or messages.
     print_("--- report ---");

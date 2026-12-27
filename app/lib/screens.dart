@@ -1,3 +1,4 @@
+// Settings > Updates and other smaller screens that didn't need a file of their own.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -970,7 +971,7 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
             secondary: const Icon(Icons.autorenew),
             title: const Text('Install updates automatically'),
             subtitle: Text(s.isTower
-                ? 'On: this tower takes a newer version from another tower by itself. Only versions signed by the network\'s owner.'
+                ? 'Off: it gets a newer version from another tower, then asks its owner. On: it doesn\'t ask. Only versions signed by the network\'s owner.'
                 : 'On: this radio takes a newer version from its tower by itself. Only versions signed by the network\'s owner.'),
             value: s.automatic,
             onChanged: (v) => _link.command(v ? 'updates on' : 'updates off'),

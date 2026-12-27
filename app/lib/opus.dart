@@ -1,3 +1,4 @@
+// The voice codec, a C library that Android's build adds (libopus.so), called directly.
 import 'dart:ffi';
 import 'dart:typed_data';
 

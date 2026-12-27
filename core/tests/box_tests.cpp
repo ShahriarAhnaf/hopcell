@@ -1,4 +1,6 @@
 // Owner lock, relays and sensors. Most of these try to open a gate that isn't theirs.
+#include <set>
+
 #include "hopcell/handset.h"
 #include "pretend.h"
 
@@ -707,6 +709,95 @@ static void modem_numbers() {
   CHECK(s.noise == -112 && s.heard == 1 && heard == 1 && s.heard_ms == air && s.rssi == -80 && s.snr_times_4 == 26);
 }
 
+// A new version comes over HaLow. The tower keeps it, passes it on, and runs it once its owner says yes.
+struct TwoSlots : Programs {
+  Bytes run, next;
+  int used = 0;
+  Bytes read_running(uint32_t at, size_t n) override { return Bytes(run.begin() + long(at), run.begin() + long(at + n)); }
+  Arr<32> hash_running(uint32_t size) override { return size <= run.size() ? sha256(Bytes(run.begin(), run.begin() + long(size))) : Arr<32>{}; }
+  bool begin(uint32_t size) override { next.assign(size, 0); return size < 100000; }
+  bool write(uint32_t at, const Bytes& d) override { std::copy(d.begin(), d.end(), next.begin() + long(at)); return true; }
+  Bytes read_written(uint32_t at, size_t n) override { return Bytes(next.begin() + long(at), next.begin() + long(at + n)); }
+  Arr<32> hash_written(uint32_t size) override { return size == next.size() ? sha256(next) : Arr<32>{}; }
+  bool use_written() override { used++; return true; }
+};
+
+static void update_asks_owner() {
+  Gate g;
+  TwoSlots tower, ben;
+  const Bytes old = sound_of(20000, 1), fresh = sound_of(30000, 9), newer = sound_of(31000, 4);
+  tower.run = ben.run = old;
+  auto& air = g.t.w.air;
+  auto start = [&] { g.t.w.tower->use_updates(tower, 1); };
+  start();
+  g.t["Ben"].use_updates(ben, 1);
+  Updater& u = g.t.w.tower->updater();
+  // What another tower does: offer it, and give the pieces that are asked for.
+  Bytes giving;
+  std::deque<Bytes> pieces;
+  g.boot();
+  g.t.w.tower->on_app_update = [&](const Bytes& ask) {
+    Reader r(ask);
+    if (Step(r.u8()) != Step::ask) return;
+    const uint32_t v = r.u32(), at = r.u32(), n = r.u16();
+    Writer w;
+    w.u32(v);
+    w.u32(at);
+    w.raw(Bytes(giving.begin() + long(at), giving.begin() + long(std::min<size_t>(giving.size(), at + n))));
+    pieces.push_back(w.out);
+  };
+  auto push = [&](const Release& r, const Bytes& program) {
+    giving = program;
+    pieces.clear();
+    u.receive(g.t.w.owner.key.pub, "app", Step::offer, r.encode());
+    for (int i = 0; i < 100 && !pieces.empty(); i++) { const Bytes b = pieces.front(); pieces.pop_front(); u.receive(g.t.w.owner.key.pub, "app", Step::data, b); }
+  };
+  auto line = [&](const std::string& who) { const std::string a = g.ask(who, "box"); const size_t i = a.find("update|"); return i == std::string::npos ? "" : a.substr(i, a.find('\n', i) - i); };
+  Bytes keep{0xE4};
+  keep.insert(keep.end(), g.box().begin(), g.box().end());
+  keep.push_back(1);
+  g.phones["Ana"]->h->from_app({0xE1});
+  air.run(3);
+  g.phones["Ana"]->h->from_app(keep);
+  // The radio tells the phone again until it confirms, so each one counts once.
+  auto alerts = [&](const std::string& n) { std::set<Bytes> ids; for (const Bytes& x : g.phones[n]->got) if (x[0] == 0xE5) ids.insert(Bytes(x.begin() + 1, x.begin() + 17)); return ids.size(); };
+  push(Release::make(g.t.w.owner.key, 2, fresh), fresh);
+  CHECK(u.held() && !u.ready() && !tower.used && !g.t.w.tower->should_restart());
+  air.run(10);
+  CHECK(alerts("Ana") == 1 && alerts("Ben") == 0 && alerts("Dot") == 0);
+  const std::string said = line("Ana");
+  CHECK(said.rfind("update|2|", 0) == 0 && said.back() == '1' && line("Dot").empty() && line("Ben").empty());
+  const std::string hash = said.substr(9, 16);
+  // It goes on to others in the meantime: Ben's own radio takes it and uses it.
+  g.t.w.air.run(300);
+  CHECK(ben.used == 1 && ben.next == fresh);
+  // Nobody else can say yes: not a stranger, not an admin, and not a phone that is connected to the tower.
+  for (const char* n : {"Ben", "Cam", "Dot"}) g.ask(n, "update " + hash);
+  for (const std::string& x : {"update " + hash, std::string("update"), std::string("updates on")}) { Bytes f{0xC1}; f.insert(f.end(), x.begin(), x.end()); g.p->from_app(f); }
+  // Nor can a phone nearby put its own in this one's place.
+  Release own = Release::make(g.t.w.owner.key, 9, newer);
+  own.signature = {};
+  push(own, newer);
+  CHECK(!tower.used && u.held() && u.held()->version == 2 && line("Ana") == said);
+  // It still waits after a restart, and asks again.
+  g.phones["Ana"]->got.clear();
+  g.t.w.boot_tower();
+  g.t.w.tower->command("time " + std::to_string(g.t.w.time()));
+  g.t.w.tower->use_updates(tower, 1);
+  g.boot();
+  air.run(60);
+  CHECK(g.t.w.tower->updater().held() && !tower.used && line("Ana") == said);
+  air.run(90);  // her radio had to find the tower again first
+  CHECK(alerts("Ana") == 1);
+  // A yes to another one than is there does nothing. The owner's yes to this one does.
+  g.ask("Ana", "update 0011223344556677");
+  CHECK(!tower.used);
+  g.ask("Ana", "update " + hash);
+  CHECK(tower.used == 1 && tower.next == fresh && g.t.w.tower->updater().ready() && !g.t.w.tower->updater().held());
+  air.run(5);
+  CHECK(g.t.w.tower->should_restart() && line("Ana").empty());
+}
+
 int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
@@ -714,7 +805,7 @@ int main() {
       {"admins and strangers", admins_and_strangers}, {"copied and changed orders", copied_orders}, {"late orders", late_orders}, {"lying about who it is", lying_about_who},
       {"orders lost on the way", lost_on_the_way}, {"pulses and restarts", pulses_and_restarts}, {"a damaged owner", damaged}, {"handing over", handing_over}, {"recovery code", recovery_code},
       {"finding boxes, and alerts", finding_and_alerts}, {"across towers", across_towers}, {"a locked radio", a_locked_radio}, {"bulletin board", bulletin_board},
-      {"link speed", link_speed}, {"MeshCore texts wait", held_meshcore}, {"the quietest channel", quietest_channel}, {"battery and history", battery_and_history}, {"questions for repeaters", questions_for_repeaters}, {"modem numbers", modem_numbers}};
+      {"link speed", link_speed}, {"MeshCore texts wait", held_meshcore}, {"the quietest channel", quietest_channel}, {"battery and history", battery_and_history}, {"questions for repeaters", questions_for_repeaters}, {"modem numbers", modem_numbers}, {"an update asks the owner", update_asks_owner}};
   for (auto& t : tests) {
     const int before = failures;
     t.run();

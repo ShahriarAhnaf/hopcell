@@ -17,6 +17,13 @@ static int failures = 0, checks = 0;
 static constexpr Time today = 1800000000;
 static const std::string label = "IC: 10224A-026FGH100MH";
 
+// Any bytes: a recording, or a program.
+inline Bytes sound_of(size_t n, uint8_t seed) {
+  Bytes b(n);
+  for (size_t i = 0; i < n; i++) b[i] = uint8_t(i * 7 + i / 251 + seed);
+  return b;
+}
+
 struct Flash : Storage {
   std::map<std::string, Bytes> data;
   bool broken = false;

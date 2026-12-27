@@ -32,6 +32,7 @@ struct Programs {
   virtual Arr<32> hash_running(uint32_t size) = 0;
   virtual bool begin(uint32_t size) = 0;  // false if it doesn't fit
   virtual bool write(uint32_t at, const Bytes& data) = 0;
+  virtual Bytes read_written(uint32_t at, size_t n) = 0;
   virtual Arr<32> hash_written(uint32_t size) = 0;
   virtual bool use_written() = 0;         // run it from the next restart
 };
@@ -55,8 +56,16 @@ class Updater {
   // Off: a newer version is only mentioned, and accept() starts it. On is the default.
   void set_automatic(bool a);
   bool automatic() const { return automatic_; }
-  uint32_t available() const { return waiting_ ? waiting_->version : 0; }
+  bool chosen_automatic() const { return automatic_ && chosen_; }
+  uint32_t available() const { return held_ ? held_->version : waiting_ ? waiting_->version : 0; }
   bool accept();
+  // Of a tower that belongs to someone: it gets a new version by itself and passes it on, but runs it
+  // only after its owner said yes. True while that is so.
+  std::function<bool()> asks_owner;
+  std::function<bool()> owned;                    // the tower belongs to someone, whether it asks or not
+  const std::optional<Release>& held() const { return held_; }
+  // `hash` is the start of its hash, so that the owner says yes to this one and no other.
+  bool approve(const std::string& hash);
   void pause(bool p) { paused_ = p; }            // during emergencies and on a low battery
   bool ready() const { return ready_; }          // restart to finish
   int percent() const { return coming_ ? int(uint64_t(got_) * 100 / coming_->size) : 0; }
@@ -64,6 +73,7 @@ class Updater {
  private:
   void ask();
   void fetch(const Release& r, const Peer& from);
+  bool install(const Release& r);
   void take_offer(const PublicKey& owner, const Peer& from, const Bytes& body);
 
   Storage* storage_ = nullptr;
@@ -71,13 +81,14 @@ class Updater {
   uint32_t version_ = 0, seconds_ = 0;
   SendTo send_;
   std::function<void(const std::string&)> print_;
-  std::optional<Release> mine_, coming_;
+  std::optional<Release> mine_, coming_, held_;
+  std::vector<Peer> met_;
   Peer source_;
   uint32_t got_ = 0, asked_ = 0, heard_ = 0, bad_until_ = 0;
   std::vector<std::pair<Peer, uint32_t>> served_;
   std::optional<Release> waiting_;                // offered, but updates aren't automatic
   Peer waiting_from_;
-  bool paused_ = false, ready_ = false, automatic_ = true;
+  bool paused_ = false, ready_ = false, automatic_ = true, chosen_ = false;
   size_t piece_ = piece;
 
  public:

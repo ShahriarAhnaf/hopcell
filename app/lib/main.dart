@@ -1,3 +1,4 @@
+// Where the app starts: it loads what was saved, starts the notifications, and shows the first screen.
 import 'dart:async';
 
 import 'package:flutter/material.dart';

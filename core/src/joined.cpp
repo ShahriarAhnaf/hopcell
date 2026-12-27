@@ -359,12 +359,12 @@ void TowerNode::load_near() {
       if (r.ok()) spots_.push_back(s);
     }
   }
-  if (const auto raw = exactly<8>(storage_.get("place"))) {
-    Reader r(bytes_of(*raw));
+  if (const auto raw = storage_.get("place"); raw && raw->size() == 8) {
+    Reader r(*raw);
     lat_ = int32_t(r.u32());
     lon_ = int32_t(r.u32());
   }
-  if (const auto raw = exactly<4>(storage_.get("aired"))) { Reader r(bytes_of(*raw)); aired_ = r.u32(); }
+  if (const auto raw = storage_.get("aired"); raw && raw->size() == 4) { Reader r(*raw); aired_ = r.u32(); }
   if (const auto raw = storage_.get("warned")) {
     Reader r(*raw);
     while (r.ok() && !r.done()) { const auto n = r.arr<8>(); if (r.ok()) warned_.push_back(n); }

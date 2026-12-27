@@ -292,6 +292,25 @@ class _BoxScreenState extends State<BoxScreen> {
     if (mounted) setState(() => _busy = false);
   }
 
+  /// The tower already has the new version. It only runs it after this, and only the one that was shown.
+  Future<void> _install((int, String, bool) u) async {
+    final ok = await sure(
+      context,
+      'Install update ${u.$1} on ${_b.name}?',
+      u.$3
+          ? 'It restarts, and is off the air for about a minute. Its LoRa board is updated too, if it needs it.'
+          : 'This one is not signed by your network\'s owner. Only install it if you sent it yourself: a bad one can take the tower over.',
+      'Install',
+    );
+    if (!ok || !mounted) return;
+    final you = await itIsYou('Install update ${u.$1} on ${_b.name}');
+    if (!mounted) return;
+    if (you == null) return say(context, 'Set a screen lock on this phone first. Without one, anyone who picks it up could act for you.');
+    if (!you) return;
+    await _tell('update ${u.$2}');
+    if (mounted) await _look();
+  }
+
   Future<void> _tell(String line) async {
     if (_busy) return;
     setState(() => _busy = true);
@@ -369,6 +388,15 @@ class _BoxScreenState extends State<BoxScreen> {
                   _words(context, 'It belongs to nobody yet. Its relays and sensors work once it is locked to its owner.'),
                   ClaimHelp(line: _b.isMyRadio ? 'claim me' : 'claim ${hex(_radio.myKey!)} ${safeInCommand(_radio.myName)}'),
                 ],
+                if (own && r.update != null)
+                  Panel(children: [
+                    PanelRow(
+                      leading: Icon(Icons.system_update_alt, color: l.ink),
+                      title: 'Update ${r.update!.$1} is here',
+                      about: r.update!.$3 ? 'Signed by your network\'s owner' : 'Not signed. Someone sent it from a phone nearby',
+                      trailing: FilledButton(onPressed: _busy ? null : () => unawaited(_install(r.update!)), child: const Text('Install')),
+                    ),
+                  ]),
                 if (r.ports.isNotEmpty) ...[
                   _head(context, 'Relays and sensors'),
                   Panel(children: [for (final p in r.ports) _port(context, p, own)]),
@@ -385,6 +413,7 @@ class _BoxScreenState extends State<BoxScreen> {
                     if (r.recovery != null) act(Icons.lock_reset, 'Recovery code', r.recovery! ? 'Made. Tap to make a new one' : 'Not made yet. Without one, a lost radio is a lost tower', () => unawaited(saveRecovery(context, _b, again: r.recovery!))),
                     if (r.tower) act(Icons.show_chart, 'Battery, sun and signal', 'Every hour of the last week', () => goTo(context, HistoryScreen(name: r.name, ask: (x) => _boxes.order(_b.key, x)))),
                     if (r.tower) act(Icons.tune, 'All tower settings', 'Channel, LoRa, updates, people, log and restart', () => goTo(context, DeviceScreen(name: r.name, ask: (x) => _boxes.order(_b.key, x)))),
+                    if (r.loraBoard.isNotEmpty) PanelRow(leading: Icon(Icons.memory, color: l.ink), title: 'LoRa board', about: r.loraBoard),
                     act(Icons.terminal, 'Command line', 'Everything it can do', () => goTo(context, BoxCommandScreen(_b))),
                   ]),
                   if (r.used.isNotEmpty) ...[

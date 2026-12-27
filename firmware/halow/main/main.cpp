@@ -29,6 +29,10 @@
 #include "nvs_sec_provider.h"
 #include "sound.h"
 
+// firmware/lora, put in by CMakeLists.txt. Only a few letters if there is none.
+extern const uint8_t lora_program[] asm("_binary_lora_bin_start");
+extern const uint8_t lora_program_end[] asm("_binary_lora_bin_end");
+
 using namespace hopcell;
 
 #ifndef CONFIG_MM_BCF_FILE
@@ -84,10 +88,17 @@ class Slots : public Programs {
       if (esp_partition_erase_range(next_, s, 4096) != ESP_OK) return false;
     return esp_partition_write(next_, at, data.data(), data.size()) == ESP_OK;
   }
-  Arr<32> hash_written(uint32_t size) override { return hash(next_, size); }
-  bool use_written() override { return esp_ota_set_boot_partition(next_) == ESP_OK; }
+  Bytes read_written(uint32_t at, size_t n) override {
+    Bytes b(n);
+    if (!other() || esp_partition_read(other(), at, b.data(), n) != ESP_OK) b.clear();
+    return b;
+  }
+  Arr<32> hash_written(uint32_t size) override { return hash(other(), size); }
+  bool use_written() override { return esp_ota_set_boot_partition(other()) == ESP_OK; }
 
  private:
+  // Also after a restart, when an update has been waiting here.
+  const esp_partition_t* other() { return next_ ? next_ : next_ = esp_ota_get_next_update_partition(nullptr); }
   static Arr<32> hash(const esp_partition_t* p, uint32_t size) {
     Arr<32> out{};
     if (!p || size > p->size) return out;
@@ -335,6 +346,18 @@ extern "C" void app_main() {
   modem.use(settings->lora);
   settings->on_lora = [&](const LoraSettings& s) { modem.use(s); };
   const bool has_lora = settings->devices.get("lora") != nullptr;
+  // The LoRa board's own program comes inside this one, so one update carries both. Both were agreed
+  // to together: a tower only runs this version once its owner said yes.
+  if (has_lora && lora_program_end - lora_program > 1000) {
+    BoardProgram p;
+    p.version = HOPCELL_LORA_VERSION;
+    p.data = lora_program;
+    p.size = uint32_t(lora_program_end - lora_program);
+    mbedtls_sha256(p.data, p.size, p.hash.data(), 0);
+    modem.keep_updated(p);
+  }
+  modem.on_board = [](const std::string& s) { print(s); };
+  settings->lora_board = [&] { return modem.board(); };
   settings->lora_stats = [&] { return modem.stats(); };
   settings->lora_works = [&] { return has_lora && modem.working(); };
   if (tower && has_lora) tower->on_mesh_out = [&](const Bytes& b) { modem.send(b); };
@@ -400,8 +423,10 @@ extern "C" void app_main() {
     if (bluetooth && !sound_start(settings->devices)) print("The microphone or speaker didn't start. Check its pins.");
   }
 
+  bool battery_low = false;  // too low to write a new program to the LoRa board
   const auto read_battery = [&] {
     const int mv = board_battery_millivolts();
+    battery_low = mv && battery_percent(mv, board_battery_is_iron()) <= 40;
     settings->set_battery(mv);
     if (tower && mv) tower->set_battery(battery_percent(mv, board_battery_is_iron()));
     return mv;
@@ -511,7 +536,10 @@ extern "C" void app_main() {
     node->tick(now);
     if (handset) handset->tick(now);
     if (panel) panel->tick(now);
-    if (has_lora) modem.tick(now);
+    if (has_lora) {
+      modem.hold(battery_low || (tower ? tower->emergency_open() : radio->emergency_open()));
+      modem.tick(now);
+    }
     if (now % 10 == 0) read_battery();
     if (now % 5 == 0) {
       if (const int r = halow_rssi()) settings->saw(Method::halow, "linked", radio ? radio->tower_name() : "the tower this one has joined", r, 127, now);

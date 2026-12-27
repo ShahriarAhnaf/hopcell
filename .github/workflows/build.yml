@@ -28,6 +28,7 @@ jobs:
       - run: pip install platformio==6.1.19
       - run: pio run -d firmware/selftest
   halow:
+    needs: lora  # its program goes inside this one
     runs-on: ubuntu-latest
     container: espressif/idf:v5.4.4
     defaults:
@@ -36,8 +37,13 @@ jobs:
         working-directory: firmware/halow
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: lora-program
+          path: lora
       - name: Build the firmware
         run: |
+          cp "$GITHUB_WORKSPACE/lora/lora.bin" main/
           . "$IDF_PATH/export.sh" > /dev/null
           idf.py build
       # nvs_flash_init() makes the permanent key lock without asking. Nothing in the firmware may call it.
@@ -136,34 +142,45 @@ jobs:
         with:
           name: admin-${{ runner.os }}
           path: out/
-  # MeshCore's own modem firmware for the RAK4631, unchanged except that it talks over the RX1 and
-  # TX1 wires instead of USB, and starts on MeshCore's settings for Canada and the United States
-  # instead of Europe's. MeshCore doesn't publish it ready-made.
+  # MeshCore's own modem firmware for the RAK4631, with three changes: it talks over the RX1 and TX1
+  # wires instead of USB, it starts on MeshCore's settings for Canada and the United States instead of
+  # Europe's, and a tower can give it a new version over the wires (firmware/lora).
+  # After a change, or a newer MeshCore: raise firmware/lora/version.txt, or no tower takes it.
   lora:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: meshcore-dev/MeshCore
           ref: 0ec908371c9e3e6c9244edff323990cfcf794a88
+          path: meshcore
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - run: pip install platformio==6.1.19
+      - run: pip install platformio==6.1.19 unicorn==2.1.4
+      - run: python firmware/lora/prepare.py meshcore
       - run: |
-          sed -i 's/LORA_FREQ=869.618/LORA_FREQ=910.525/; s/LORA_SF=8/LORA_SF=7/' platformio.ini
-          grep -q 'LORA_FREQ=910.525' platformio.ini && grep -q 'LORA_SF=7' platformio.ini
-      - run: pio run -e RAK_4631_kiss_modem
-        env:
-          PLATFORMIO_BUILD_FLAGS: -D KISS_UART_RX=15 -D KISS_UART_TX=16
-      - run: pio run -e RAK_4631_kiss_modem -t create_uf2
-        env:
-          PLATFORMIO_BUILD_FLAGS: -D KISS_UART_RX=15 -D KISS_UART_TX=16
-      - run: |
-          mkdir out
-          cp .pio/build/RAK_4631_kiss_modem/firmware.uf2 out/meshcore-lora-modem-rak4631.uf2
-          cp license.txt out/MeshCore-license.txt
+          export PLATFORMIO_BUILD_FLAGS="-D KISS_UART_RX=15 -D KISS_UART_TX=16 -D SERIAL_BUFFER_SIZE=1024 -D HOPCELL_LORA_VERSION=$(cat firmware/lora/version.txt)"
+          pio run -d meshcore -e RAK_4631_kiss_modem
+      - name: Build the start program, and put both in one file
+        run: |
+          gcc=$(ls ~/.platformio/packages/toolchain-gccarmnoneeabi*/bin/arm-none-eabi-gcc)
+          copy=${gcc%gcc}objcopy
+          mkdir out program && cd firmware/lora
+          $gcc -mcpu=cortex-m4 -mthumb -Os -Wall -Wextra -Werror -ffreestanding -fno-tree-loop-distribute-patterns -nostdlib -Wl,-T,start.ld start.c -o ../../start.elf
+          cd ../..
+          $copy -O binary start.elf start.bin
+          $copy -O binary meshcore/.pio/build/RAK_4631_kiss_modem/firmware.elf program/lora.bin
+          python firmware/lora/pack.py start.bin program/lora.bin out/meshcore-lora-modem-rak4631.uf2
+          cp meshcore/license.txt out/MeshCore-license.txt
+      - name: Cut the power of the start program at every kind of moment
+        run: python firmware/lora/test_start.py start.bin
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: lora
           path: out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: lora-program  # for the halow job; not in the release
+          path: program/

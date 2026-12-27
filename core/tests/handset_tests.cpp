@@ -1,5 +1,6 @@
 // Pins, ready-made messages, MeshCore and the app's side of a radio.
 #include "pretend.h"
+#include "../../firmware/lora/program.h"
 
 #include "hopcell/handset.h"
 
@@ -113,6 +114,177 @@ static void lora_modem() {
   s = {};
   s.power_dbm = 30;
   CHECK(!s.allowed());
+}
+
+// A LoRa board with the real program from firmware/lora, on flash that is only pretend.
+struct LoraBoard {
+  struct Flash {
+    std::vector<uint8_t> all = std::vector<uint8_t>(0x100000, 0xFF);
+    void read(uint32_t at, uint8_t* to, uint32_t n) { std::copy_n(all.begin() + long(at), n, to); }
+    void write(uint32_t at, const uint8_t* from, uint32_t n) {
+      CHECK(at >= NEXT_AT && at + n <= MARK_AT + PAGE);  // never over the program that runs
+      std::copy_n(from, n, all.begin() + long(at));
+    }
+    void flush() {}
+  } flash;
+  struct Hash {
+    Bytes b;
+    void update(const uint8_t* p, size_t n) { b.insert(b.end(), p, p + n); }
+    void done(uint8_t* to) { const auto h = sha256(b); std::copy(h.begin(), h.end(), to); }
+  };
+  uint32_t version = 1;
+  bool knows = true;               // false: MeshCore's own modem
+  uint32_t off_until = 0, now = 0;
+  int restarts = 0, packets = 0;
+  bool new_one_is_broken = false;  // it goes on, but still says the old version
+  std::unique_ptr<ProgramTaker<Flash, Hash>> taker = std::make_unique<ProgramTaker<Flash, Hash>>(flash, version);
+
+  std::vector<Bytes> hear(const Bytes& framed, const LoraSettings& s) {
+    if (now < off_until) return {};
+    Bytes f;
+    for (size_t i = 1; i + 1 < framed.size(); i++) f.push_back(framed[i] != 0xDB ? framed[i] : framed[++i] == 0xDC ? 0xC0 : 0xDB);
+    if (f[0] == 0) { packets++; return {LoraModem::frame(6, {0xF8, 1})}; }
+    if (f[1] == 0x0B) {
+      Bytes b{0x8B};
+      le32(b, s.khz * 1000);
+      le32(b, s.bandwidth_hz);
+      b.push_back(s.spreading);
+      b.push_back(s.coding);
+      return {LoraModem::frame(6, b)};
+    }
+    if (f[1] != 0x60) return {};
+    if (!knows) return {LoraModem::frame(6, {0xF1, 5})};
+    Bytes out(9);
+    out[0] = 0xE0;
+    bool restart = false;
+    if (!taker->take(f.data() + 2, f.size() - 2, out.data() + 1, restart)) return {};
+    if (restart) boot();
+    return {LoraModem::frame(6, out)};
+  }
+  // What start.c does. That is tested by itself, in firmware/lora/test_start.py.
+  void boot() {
+    restarts++;
+    off_until = now + 15;
+    struct mark m;
+    std::memcpy(&m, &flash.all[MARK_AT], sizeof(m));
+    CHECK(m.magic == MARK_MAGIC && m.check == crc_more(0, &flash.all[MARK_AT], 12) && m.crc == crc_more(0, &flash.all[NEXT_AT], m.size));
+    std::copy_n(flash.all.begin() + NEXT_AT, PROGRAM_MAX, flash.all.begin() + PROGRAM_AT);
+    if (!new_one_is_broken) version = 2;
+    taker = std::make_unique<ProgramTaker<Flash, Hash>>(flash, version);
+  }
+};
+
+static void lora_board_update() {
+  const Bytes program = sound_of(40001, 5);
+  BoardProgram p{2, uint32_t(program.size()), program.data(), sha256(program)};
+  struct Wires {
+    LoraBoard board;
+    std::deque<Bytes> to, back;
+    std::vector<std::string> said;
+    LoraSettings s;
+    uint32_t n = 1, now = 0, lose = 0;  // of 100
+    LoraModem m{[this](const Bytes& b) { to.push_back(b); }, [](const Bytes&, int) {}};
+    Wires(const BoardProgram& p) { m.on_board = [this](const std::string& x) { said.push_back(x); }; m.keep_updated(p); }
+    bool lost() { return ((n = n * 1103515245 + 12345) >> 16) % 100 < lose; }
+    void run(uint32_t seconds) {
+      for (uint32_t i = 0; i < seconds; i++) {
+        board.now = ++now;
+        m.tick(now);
+        for (int k = 0; k < 40 && !to.empty(); k++) {
+          Bytes b = to.front();
+          to.pop_front();
+          if (lost() && b.size() > 60) b.erase(b.begin() + 20);  // one byte goes missing on the wire
+          for (const Bytes& a : board.hear(b, s)) if (!lost()) m.read(a.data(), a.size());
+        }
+      }
+    }
+    bool holds(const Bytes& x) { return std::equal(x.begin(), x.end(), board.flash.all.begin() + PROGRAM_AT); }
+  };
+  {
+    Wires w(p);
+    w.run(3);
+    CHECK(w.m.board().find("Getting version 2") == 0);
+    // Packets don't wait for it.
+    w.m.send({1, 2, 3});
+    w.run(2);
+    CHECK(w.board.packets == 1 && !w.board.restarts);
+    // An emergency or a low battery: nothing is written until it is over.
+    w.m.hold(true);
+    w.run(100);
+    CHECK(!w.board.restarts && w.m.working());
+    w.m.hold(false);
+    w.run(60);
+    CHECK(w.board.restarts == 1 && w.holds(program) && w.m.board() == "Version 2" && w.m.working() && w.said.back() == "The LoRa board now has version 2.");
+    w.m.send({1, 2, 3});
+    w.run(5);
+    CHECK(w.board.packets == 2);
+    w.run(1000);
+    CHECK(w.board.restarts == 1 && w.said.size() == 2);
+  }
+  {
+    // Bad wires: it takes longer, and the program is still whole.
+    Wires w(p);
+    w.lose = 10;
+    w.run(1500);
+    CHECK(w.board.restarts == 1 && w.holds(program));
+    w.lose = 0;
+    w.run(60);
+    CHECK(w.m.board() == "Version 2");
+  }
+  {
+    // MeshCore's own modem says that it doesn't know this. It works as before.
+    Wires w(p);
+    w.board.knows = false;
+    w.run(100);
+    CHECK(w.m.board().find("Needs its new file once") == 0 && w.m.working());
+    w.m.send({1});
+    w.run(5);
+    CHECK(w.board.packets == 1);
+  }
+  {
+    // The board loses its power halfway: from the start again, and the old program was never touched.
+    Wires w(p);
+    w.run(4);
+    w.board.taker = std::make_unique<ProgramTaker<LoraBoard::Flash, LoraBoard::Hash>>(w.board.flash, 1);
+    w.run(20);
+    CHECK(!w.board.restarts && w.board.flash.all[PROGRAM_AT] == 0xFF && w.m.board().find("Version 2 didn't go on") == 0);
+    w.run(700);
+    CHECK(w.board.restarts == 1 && w.holds(program));
+  }
+  {
+    // A wrong hash is refused, and a program that doesn't say its new version isn't written for ever.
+    BoardProgram bad = p;
+    bad.hash[0] ^= 1;
+    Wires w(bad);
+    w.run(5000);
+    CHECK(!w.board.restarts && w.board.flash.all[MARK_AT] == 0xFF);
+    Wires x(p);
+    x.board.new_one_is_broken = true;
+    x.run(20000);
+    CHECK(x.board.restarts == 3 && x.m.working());
+  }
+  {
+    // Nothing older, and nothing at all when this firmware holds no program for it.
+    Wires w(p);
+    w.board.version = 3;
+    w.board.taker = std::make_unique<ProgramTaker<LoraBoard::Flash, LoraBoard::Hash>>(w.board.flash, 3);
+    w.run(50);
+    CHECK(w.m.board() == "Version 3" && !w.board.restarts);
+    Wires none(BoardProgram{});
+    none.run(50);
+    CHECK(none.m.board().empty() && none.m.working());
+  }
+  // Rubbish on the wires.
+  LoraBoard b;
+  for (int i = 0; i < 20000; i++) {
+    uint8_t in[60], out[8], n;
+    random_bytes(in, sizeof(in));
+    random_bytes(&n, 1);
+    in[0] = 'H'; in[1] = 'C'; in[2] &= 3;
+    bool restart = false;
+    b.taker->take(in, n % 61, out, restart);
+    CHECK(!restart);
+  }
 }
 
 // MeshCore radios around a repeater, which adds itself to the path like the real one.
@@ -866,7 +1038,7 @@ static void a_tower_and_its_app() {
 int main() {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
-      {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"MeshCore texts", meshcore_texts},
+      {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"updating the LoRa board", lora_board_update}, {"MeshCore texts", meshcore_texts},
       {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"place in adverts", place_in_adverts}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {

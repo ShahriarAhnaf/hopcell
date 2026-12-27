@@ -1,7 +1,9 @@
 // Talks to a LoRa radio running MeshCore's own "KISS modem" firmware, over two wires.
 #pragma once
+#include <array>
 #include <deque>
 #include <functional>
+#include <string>
 #include "hopcell/bytes.h"
 
 namespace hopcell {
@@ -23,6 +25,13 @@ struct LoraStats {
   size_t waiting = 0;
 };
 
+// The LoRa board's own program, which comes inside this one. See firmware/lora/program.h.
+struct BoardProgram {
+  uint32_t version = 0, size = 0;
+  const uint8_t* data = nullptr;
+  std::array<uint8_t, 32> hash{};
+};
+
 class LoraModem {
  public:
   static constexpr size_t max_waiting = 16;
@@ -37,9 +46,24 @@ class LoraModem {
   bool working() const { return answered_; }
   // Asking also keeps the noise measured for a minute.
   LoraStats stats() { wanted_ = true; wanted_at_ = seconds_; stats_.waiting = waiting_.size(); return stats_; }
+  // Gives the board this program if it has an older one. Packets go first, so it takes a few minutes.
+  void keep_updated(const BoardProgram& p) { program_ = p; }
+  void hold(bool h) { held_ = h; }   // an emergency, or a low battery
+  std::string board() const;         // in words; empty: nothing to say
+  std::function<void(const std::string&)> on_board;
   static Bytes frame(uint8_t type, const Bytes& body);
 
  private:
+  enum class Step : uint8_t { ask, sending, finishing, restarting, done, by_usb, failed };
+  void give();
+  void answer(const Bytes& f);
+  void failed();
+  void say(uint8_t what, const Bytes& body);
+  BoardProgram program_;
+  Step step_ = Step::ask;
+  uint32_t board_version_ = 0, given_ = 0, given_at_ = 0, wait_until_ = 0;
+  int tries_ = 0, silent_ = 0;
+  bool giving_ = false, held_ = false;
   void take(const Bytes& f);
   void next();
   Write write_;

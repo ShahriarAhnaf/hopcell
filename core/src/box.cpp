@@ -1,3 +1,5 @@
+// How a box keeps its owner, and how orders come in from a distance. An order goes: ask, code, order,
+// result (BoxStep). The one who sends them is BoxUser, at the end of this file.
 #include "hopcell/box.h"
 
 #include "node_util.h"
@@ -521,6 +523,7 @@ void Box::describe(const PublicKey* who) {
   if (!who) return;
   if (owner) for (const auto& o : owners_) say("owner|" + to_hex(o.key.data(), 32) + "|" + o.name);
   if (owner && tower) say(std::string("recovery|") + (recovery_ ? "1" : "0"));
+  if (owner && more) for (const auto& l : more()) say(l);
   static const char* const uses[] = {"off", "relay", "sensor"};
   static const char* const modes[] = {"switch", "pulse", "timed"};
   for (size_t i = 0; i < max_ports; i++) {

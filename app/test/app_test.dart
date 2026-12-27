@@ -74,7 +74,8 @@ final mesh = MeshRadio.instance;
 
 /// A repeater that is locked to this radio, as core/src/box.cpp answers.
 class PretendBarn {
-  bool kept = false, light = false, gateOpen = false, coded = false;
+  bool kept = false, light = false, gateOpen = false, coded = false, signed = true;
+  String update = '', loraBoard = '';
   int silent = 0, board = 0, asks = 0;
   String name = 'Barn hill', third = 'off';
   final orders = <String>[];
@@ -88,6 +89,7 @@ class PretendBarn {
 
   List<String> get report => [
     'box|$name|tower|8|locked|owner|78|4|93000', 'recovery|${coded ? 1 : 0}', 'owner|${'63' * 32}|Jordan',
+    if (update.isNotEmpty) 'update|9|$update|${signed ? 1 : 0}', if (loraBoard.isNotEmpty) 'lora|$loraBoard',
     'port|1|relay|Yard light|switch|1|high|${light ? 1 : 0}|4|||0|1', 'may|1|${may.join('\nmay|1|')}',
     'port|2|relay|Gate|pulse|2|low|0|5|||0|1', 'port|3|$third|${third == 'off' ? 'Relay 3' : 'Tank'}|switch|1|high|${third == 'sensor' ? 1 : 0}|${third == 'off' ? 0 : 6}|Tank is full|Tank is low|30|0',
     'used|${seconds(ago(200))}|Gate: pressed, by Robin', 'used|${seconds(ago(20))}|Yard light: off, by Jordan',
@@ -3409,6 +3411,36 @@ void main() {
       await wait(t, 8);
     }));
 
+    testWidgets('an update that came by itself waits for its owner', (t) => open(t, BoxScreen(mine()), 'box-update', ready: ready, then: () async {
+      barn.update = 'ab12cd34ab12cd34';
+      barn.loraBoard = 'Version 1';
+      await t.tap(find.byTooltip('Read again'));
+      await wait(t);
+      expect(find.text('Update 9 is here'), findsOneWidget);
+      expect(find.textContaining('Signed by'), findsOneWidget);
+      barn.orders.clear();
+      await t.tap(find.text('Install'));
+      await wait(t);
+      await t.tap(find.text('Cancel'));
+      await wait(t);
+      expect(barn.orders.where((o) => o != 'box'), isEmpty);
+      // One that isn't signed says so, twice.
+      barn.signed = false;
+      await t.tap(find.byTooltip('Read again'));
+      await wait(t);
+      expect(find.textContaining('Not signed'), findsOneWidget);
+      await t.tap(find.text('Install'));
+      await wait(t);
+      expect(find.textContaining('a bad one can take the tower over'), findsOneWidget);
+      await t.tap(find.widgetWithText(FilledButton, 'Install').last);
+      await wait(t);
+      expect(barn.orders, contains('update ab12cd34ab12cd34'));
+      await wait(t, 8);
+      barn.signed = true;
+      await t.tap(find.byTooltip('Read again'));
+      await wait(t);
+    }));
+
     testWidgets('a sensor or relay, its name and its people', (t) => open(t, BoxScreen(mine()), 'box-relay', ready: ready, then: () async {
       await wait(t);
       await t.tap(find.byTooltip('Settings of Yard light'));
@@ -3678,6 +3710,12 @@ void main() {
       addTearDown(() => radio.people.remove(far));
     }
     const map = Scaffold(body: MapTab(ground: SizedBox.expand()));
+    Future<void> look(WidgetTester t, String name) async {
+      await t.enterText(find.byType(TextField).first, name);
+      await wait(t, 1);
+      await t.tap(find.widgetWithText(PanelRow, name));
+      await wait(t);
+    }
     for (final dark in [false, true]) {
       testWidgets('a tower of others on the map, and asking it to join, ${dark ? 'night' : 'day'}', (t) {
         towers();
@@ -3687,10 +3725,10 @@ void main() {
           await tap(t, find.text('Lake tower'));
           expect(find.text('Joined with yours.'), findsOneWidget);
           expect(find.text('Ask to join'), findsNothing);
-          await tap(t, find.text('Far ridge'));
+          await look(t, 'Far ridge');
           expect(find.textContaining('heard over LoRa'), findsOneWidget);
           expect(find.text('Settings'), findsNothing); // no repeater of MeshCore
-          await tap(t, find.text('Mill tower'));
+          await look(t, 'Mill tower');
           expect(find.text('Another network. 3 networks, 3 towers and 5 people.'), findsOneWidget);
           await tap(t, find.text('Ask to join'));
           await tap(t, find.text('Ask'));
