@@ -48,14 +48,17 @@ class Land {
 
   /// Between the four nearest points. NaN: that square is missing.
   double at(LatLng p) {
-    final (x, y) = place(p), px = x * Heights.side - .5, py = y * Heights.side - .5, ix = px.floor(), iy = py.floor(), fx = px - ix, fy = py - iy;
+    final (x, y) = place(p);
+    final px = x * Heights.side - .5, py = y * Heights.side - .5, ix = px.floor(), iy = py.floor(), fx = px - ix, fy = py - iy;
     double one(int a, int b) => _all[_key(a >> 8, b >> 8)]?.metres[(b & 255) * Heights.side + (a & 255)] ?? double.nan;
     return (one(ix, iy) * (1 - fx) + one(ix + 1, iy) * fx) * (1 - fy) + (one(ix, iy + 1) * (1 - fx) + one(ix + 1, iy + 1) * fx) * fy;
   }
 
   /// The squares needed to see from corner to corner.
   static Set<(int, int)> squares(LatLngBounds b) {
-    final (x1, y1) = place(b.northWest), (x2, y2) = place(b.southEast), n = 1 / Heights.side;
+    final (x1, y1) = place(b.northWest);
+    final (x2, y2) = place(b.southEast);
+    const n = 1 / Heights.side;
     return {for (var x = (x1 - n).floor(); x <= (x2 + n).floor(); x++) for (var y = (y1 - n).floor(); y <= (y2 + n).floor(); y++) (x, y)};
   }
 }

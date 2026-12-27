@@ -403,7 +403,8 @@ class _MapTabState extends State<MapTab> {
   Future<void> _look(LatLng p) async {
     final want = await askReach(context);
     if (want == null || !mounted) return;
-    final (high, metres) = want, colour = Look.of(context).ok;
+    final (high, metres) = want;
+    final colour = Look.of(context).ok;
     setState(() {
       _reach = null;
       _reachWords = 'Reading the land...';
