@@ -3,6 +3,7 @@
 #include "../../firmware/lora/program.h"
 
 #include "hopcell/handset.h"
+#include "hopcell/parts.h"
 
 static Bytes hex(const char* s) { return *from_hex(s); }
 static void le32(Bytes& b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back(uint8_t(v >> (8 * i))); }
@@ -952,6 +953,47 @@ static void falls_back_to_lora() {
   CHECK(m.size() == 1 && tail(m[0], 16) == "over LoRa");
 }
 
+// A board says what it lacks before it becomes a tower or a radio.
+static void parts_for_a_job() {
+  int saved = -1;  // 1: tower, 0: radio
+  PartsSeen p;
+  const auto role = [&](const std::string& s) { saved = -1; return change_role(s, false, p, [&](bool t) { saved = t; }); };
+  const auto has = [](const std::vector<std::string>& v, const std::string& start) {
+    return std::count_if(v.begin(), v.end(), [&](const std::string& l) { return l.rfind(start, 0) == 0; });
+  };
+  // Nothing on it: nothing changes, unless its owner insists. Looking never changes anything.
+  auto said = role("tower");
+  CHECK(saved == -1 && has(said, "MISSING: ") == 2 && has(said, "MISSING: HaLow module. ") == 1 && has(said, "MISSING: LoRa board. ") == 1);
+  CHECK(has(said, "OPTIONAL: Battery meter. ") == 1 && has(said, "OPTIONAL: Microphone") == 0 && said.back() == "Nothing changed. Add what is missing, or type: role tower anyway");
+  said = role("tower check");
+  CHECK(saved == -1 && has(said, "MISSING: ") == 2 && has(said, "Nothing changed") == 0);
+  role("tower anyway");
+  CHECK(saved == 1);
+  role("radio anyway");
+  CHECK(saved == 0);
+  // One needed part is not enough, and pins alone don't prove that it works.
+  p.halow = Seen::works;
+  for (const Seen s : {Seen::silent, Seen::not_yet, Seen::not_set_up}) {
+    p.lora = s;
+    said = role("tower");
+    CHECK(saved == -1 && has(said, "OK: HaLow module") == 1 && has(said, "MISSING: LoRa board") == 1);
+  }
+  p.halow = Seen::locked;
+  p.lora = Seen::works;
+  CHECK(has(role("radio"), "MISSING: HaLow module. Not confirmed") == 1 && saved == -1);
+  // What is only good to have doesn't stop it, and is still told.
+  p.halow = Seen::works;
+  said = role("radio");
+  CHECK(saved == 0 && has(said, "MISSING") == 0 && has(said, "OPTIONAL: ") == 6);
+  p.mic = p.speaker = p.emergency = Seen::chosen;
+  p.gps = p.battery = p.memory = Seen::works;
+  said = role("radio");
+  CHECK(saved == 0 && has(said, "OK: ") == 8 && has(said, "OPTIONAL") == 0);
+  for (const char* wrong : {"", "check", "boat", "tower now", "radio check anyway"}) CHECK(role(wrong).size() == 1 && saved == -1);
+  // The app cuts nothing off: a line fits in what it is sent in.
+  for (const bool tower : {true, false}) for (const Part& x : parts_for(tower, PartsSeen{})) CHECK(x.name.size() + x.about.size() < 240);
+}
+
 static void a_tower_and_its_app() {
   Town t({"Ana"});
   std::vector<Bytes> got;
@@ -1040,7 +1082,7 @@ int main() {
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"updating the LoRa board", lora_board_update}, {"MeshCore texts", meshcore_texts},
       {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"place in adverts", place_in_adverts}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
-      {"falls back to LoRa", falls_back_to_lora}, {"a tower and its app", a_tower_and_its_app}};
+      {"falls back to LoRa", falls_back_to_lora}, {"parts for a job", parts_for_a_job}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
     const int before = failures;
     t.run();

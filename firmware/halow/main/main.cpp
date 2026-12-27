@@ -21,6 +21,7 @@
 #include "freertos/queue.h"
 #include "halow_link.h"
 #include "hopcell/handset.h"
+#include "hopcell/parts.h"
 #include "hopcell/advert.h"
 #include "hopcell/scout.h"
 #include "mbedtls/sha256.h"
@@ -287,6 +288,28 @@ extern "C" void app_main() {
     settings = handset.get();
   }
 
+  // What this board has, for "role". A part that can answer has to: its pins alone prove nothing. Just
+  // after a start, one that is silent gets the benefit of the doubt.
+  std::function<bool()> lora_answers = [] { return false; };
+  const auto parts_seen = [&] {
+    const bool early = esp_timer_get_time() < 30ll * 1000000;
+    const auto see = [&](std::initializer_list<const char*> names, bool answers) {
+      for (const char* n : names) if (settings->devices.get(n)) return answers ? Seen::works : early ? Seen::not_yet : Seen::silent;
+      return Seen::not_set_up;
+    };
+    const auto pins = [&](const char* name) { return settings->devices.get(name) ? Seen::chosen : Seen::not_set_up; };
+    PartsSeen p;
+    p.halow = !node->may_transmit() ? Seen::locked : halow_module() > 0 ? Seen::works : halow_module() < 0 ? Seen::silent : Seen::not_yet;
+    p.lora = see({"lora"}, lora_answers());
+    p.battery = see({"battery", "battery-iron"}, board_battery_millivolts() > 0);
+    p.memory = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 ? Seen::works : Seen::not_set_up;
+    p.gps = see({"gps"}, board_gps_answers());
+    p.mic = pins("mic");
+    p.speaker = pins("speaker");
+    p.emergency = pins("emergency");
+    return p;
+  };
+
   settings->box.on_wipe = erase_everything;
   std::string restart_reason;
   settings->on_restart = [&](const std::string& why) { restart_reason = why; };
@@ -294,8 +317,9 @@ extern "C" void app_main() {
   node->firmware_command = [&](const std::string& word, const std::string& rest) {
     const auto save = [&](const char* name, const Bytes& b) { print(flash.put(name, b) ? "Saved. Restart to use it. Type: restart" : "NOT SAVED: the memory is full or damaged."); };
     if (word == "role") {
-      if (rest == "tower" || rest == "radio") save("role", {uint8_t(rest == "tower")});
-      else print(std::string("This is a ") + (is_tower ? "tower" : "radio") + ". Use: role tower, or role radio");
+      bool wanted = false, changes = false;
+      for (const auto& l : change_role(rest, is_tower, parts_seen(), [&](bool t) { wanted = t; changes = true; })) print(l);
+      if (changes) save("role", {uint8_t(wanted)});
     } else if (word == "channel" && is_tower) {
       const int c = atoi(rest.c_str());
       if (canada::allowed_channel(c)) {
@@ -359,6 +383,7 @@ extern "C" void app_main() {
   modem.on_board = [](const std::string& s) { print(s); };
   settings->lora_board = [&] { return modem.board(); };
   settings->lora_stats = [&] { return modem.stats(); };
+  lora_answers = [&] { return modem.working(); };
   settings->lora_works = [&] { return has_lora && modem.working(); };
   if (tower && has_lora) tower->on_mesh_out = [&](const Bytes& b) { modem.send(b); };
   if (handset && has_lora) handset->lora_send = [&](const Bytes& b) { if (!modem.working()) return false; modem.send(b); return true; };

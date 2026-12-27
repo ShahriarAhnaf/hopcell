@@ -30,6 +30,7 @@ bool halow_start(const struct halow_settings* s);
 void halow_shout(const uint8_t* const* parts, const uint8_t* sizes, size_t count);
 void halow_stop(void);
 bool halow_running(void);
+int halow_module(void);  // 1: it answered at its last start, -1: it didn't, 0: not tried yet
 int halow_rssi(void);  // of the tower that this one, or this radio, has joined. 0 if none
 // Looks for other towers. `found` runs on the driver's task. If the driver can't do it while a
 // tower is on the air, the tower goes off the air for a few seconds: call halow_scanning() until it

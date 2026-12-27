@@ -70,6 +70,8 @@ static bool join(const uint8_t* bssid) {
 }
 
 static uint16_t tower_class;
+static int module_state;
+int halow_module(void) { return module_state; }
 static bool prepare(const struct halow_settings* s) {
   const struct halow_channel* channels = s->channels;
   const size_t count = s->count;
@@ -102,8 +104,9 @@ static bool prepare(const struct halow_settings* s) {
     initialised = true;
   }
   struct mmwlan_boot_args boot = MMWLAN_BOOT_ARGS_INIT;
-  if (!ok(mmwlan_set_channel_list(&list), "Setting the channels") || !ok(mmwlan_boot(&boot), "Starting the HaLow module") ||
-      !ok(mmwlan_set_power_save_mode(MMWLAN_PS_DISABLED), "Power setting") ||
+  if (!ok(mmwlan_set_channel_list(&list), "Setting the channels")) return false;
+  module_state = ok(mmwlan_boot(&boot), "Starting the HaLow module") ? 1 : -1;
+  if (module_state < 0 || !ok(mmwlan_set_power_save_mode(MMWLAN_PS_DISABLED), "Power setting") ||
       !ok(mmwlan_register_rx_pkt_ext_cb(MMWLAN_VIF_UNSPECIFIED, received, NULL), "Receiver"))
     return false;
   return true;

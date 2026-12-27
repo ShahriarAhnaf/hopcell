@@ -279,6 +279,70 @@ class RecordingsScreen extends StatelessWidget {
   }
 }
 
+/// One line of the board's answer to "role ... check", such as "MISSING: LoRa board. It doesn't answer."
+class PartLine {
+  final String state, name, about;
+  const PartLine(this.state, this.name, this.about);
+  bool get ok => state == 'OK';
+  bool get missing => state == 'MISSING';
+  static final _form = RegExp(r'^(OK|MISSING|OPTIONAL): ([^.]+)\. (.+)$');
+  static List<PartLine> all(List<String> lines) => [
+    for (final l in lines)
+      if (_form.firstMatch(l) case final m?) PartLine(m[1]!, m[2]!, m[3]!),
+  ];
+}
+
+/// What the board has and lacks for its new job, before it changes. Gives back true to go on.
+class RoleSheet extends StatelessWidget {
+  final bool tower;
+  final List<PartLine> parts; // none with old firmware
+  const RoleSheet({super.key, required this.tower, required this.parts});
+
+  @override
+  Widget build(BuildContext context) {
+    final missing = parts.where((p) => p.missing).toList(), extra = parts.where((p) => !p.missing && !p.ok).toList(), ok = parts.where((p) => p.ok).toList();
+    final job = tower ? 'tower' : 'radio', colors = Theme.of(context).colorScheme;
+    Widget head(String s) => Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 4), child: Text(s, style: smallTitle(context)));
+    Widget row(PartLine p, IconData i, Color? c) => ListTile(leading: Icon(i, color: c), title: Text(p.name), subtitle: Text(p.about));
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Flexible(
+            child: ListView(shrinkWrap: true, children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                child: Text(
+                  parts.isEmpty
+                      ? 'This firmware can\'t check its parts. Update it first to see what is missing.'
+                      : missing.isEmpty
+                      ? 'This board has what a $job needs.'
+                      : 'This board can\'t work as a $job yet.',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+              if (missing.isNotEmpty) head('Missing'),
+              for (final p in missing) row(p, Icons.cancel_outlined, colors.error),
+              if (extra.isNotEmpty) head('Good to have'),
+              for (final p in extra) row(p, Icons.radio_button_unchecked, null),
+              if (ok.isNotEmpty) head('Ready'),
+              for (final p in ok) row(p, Icons.check_circle, colors.primary),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Row(children: [
+              Expanded(child: OutlinedButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel'))),
+              const SizedBox(width: 12),
+              Expanded(child: FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(missing.isEmpty && parts.isNotEmpty ? 'Switch' : 'Switch anyway'))),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
 class AccessScreen extends StatelessWidget {
   const AccessScreen({super.key});
   @override
@@ -342,14 +406,40 @@ class AccessScreen extends StatelessWidget {
           leading: const Icon(Icons.swap_horiz),
           title: Text(s.isTower ? 'Turn it into a radio' : 'Turn it into a tower'),
           subtitle: const Text('The same program does both'),
-          onTap: () async {
-            await runAndShow(context, s.isTower ? 'role radio' : 'role tower');
-            await _link.command('restart');
-          },
+          onTap: () => unawaited(_changeRole(context, !s.isTower)),
         ),
       ];
     },
   );
+  /// Tower or radio. The board looks at its own parts first (core/src/parts.cpp) and says what is
+  /// missing. Whoever holds it decides.
+  static Future<void> _changeRole(BuildContext context, bool tower) async {
+    final job = tower ? 'tower' : 'radio';
+    List<String> said;
+    try {
+      said = await _link.ask('role $job check');
+    } on BoxProblem catch (e) {
+      said = [e.words];
+    }
+    if (!context.mounted) return;
+    final parts = PartLine.all(said);
+    // Firmware before 8 doesn't know its parts, and answers how to use the command.
+    final old = said.any((l) => l.contains('Use: role tower'));
+    if (parts.isEmpty && !old) return _say(context, said.isEmpty ? 'No answer from the radio.' : said.join('\n'));
+    final yes = await showModalBottomSheet<bool>(context: context, showDragHandle: true, isScrollControlled: true, builder: (_) => RoleSheet(tower: tower, parts: parts));
+    if (yes != true || !context.mounted) return;
+    try {
+      said = await _link.ask(old ? 'role $job' : 'role $job anyway');
+    } on BoxProblem catch (e) {
+      said = [e.words];
+    }
+    if (!context.mounted) return;
+    // Only a saved change needs the restart.
+    if (!said.any((l) => l.startsWith('Saved.'))) return _say(context, said.isEmpty ? 'No answer from the radio. Nothing changed.' : said.last);
+    _say(context, 'It restarts as a $job.');
+    await _link.command('restart');
+  }
+
   Widget _step(BuildContext c, bool done, String t, String sub, VoidCallback tap) =>
       ListTile(leading: Icon(done ? Icons.check_circle : Icons.radio_button_unchecked, color: done ? Theme.of(c).colorScheme.primary : null), title: Text(t), subtitle: Text(sub), onTap: tap);
 }

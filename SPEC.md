@@ -559,6 +559,15 @@ A release names a version, a size and a SHA-256, signed by the network's owner. 
 - A board with MeshCore's own modem, or with the file of HopCell 1.0.8 or older, needs the new file once over USB.
 - There is no way back to the board's old program. A new one that starts badly needs USB.
 
+### 5.13 One firmware for radios and towers
+
+The same firmware does both jobs, and its owner chooses which. Before it changes, the board checks its parts:
+
+- **Needed for both:** the HaLow module and the LoRa board. Each must have answered since the last start, not only have its pins chosen.
+- **Good to have:** a battery meter and extra memory, and for a radio also a GPS, a microphone, a speaker and an emergency button.
+
+It lists what is missing. Without a needed part it changes nothing, unless its owner says to do it anyway.
+
 ## 6. Voice and text
 
 ### 6.1 What you can do from where

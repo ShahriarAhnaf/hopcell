@@ -200,6 +200,18 @@ class PretendRadio extends Pipe {
   bool far = true; // whether a repeater answers
   int noise = -120;
   final asked = <String>[]; // commands sent to a repeater, without their tags
+
+  /// The board's own parts, as core/src/parts.cpp answers.
+  List<String> parts = const [];
+  final roles = <String>[];
+  List<String> role(String line) {
+    if (line == 'restart') roles.add(line);
+    if (!line.startsWith('role ')) return const [];
+    roles.add(line);
+    if (parts.isEmpty) return line.endsWith(' check') ? ['This is a radio. Use: role tower, or role radio'] : ['Saved. Restart to use it. Type: restart'];
+    return [...parts, if (!line.endsWith(' check')) 'Saved. Restart to use it. Type: restart'];
+  }
+
   static const asSet = {
     'get name': '> Ridge', 'get lat': '> 51.08', 'get lon': '> -103.9', 'get advert.loc': '> prefs', 'get owner.info': '> Jo|Call me', 'get radio': '> 910.525,62.5,7,5',
     'get tx': '> 22', 'get radio.rxgain': '> on', 'get dutycycle': '> 50.0%', 'get af': '> 1.0', 'get int.thresh': '> 0', 'get repeat': '> on', 'get flood.max': '> 64', 'get flood.max.unscoped': '> 64',
@@ -270,7 +282,7 @@ class PretendRadio extends Pipe {
             text(0xD1, '1 waiting');
           }
           if (line.startsWith('emergency')) text(0xD1, helps ? 'Calling for help. 2 admins. This does not call 911.' : 'You need a network key first.');
-          for (final l in [...barn.connected(line), ...net.command(line)]) {
+          for (final l in [...barn.connected(line), ...net.command(line), ...role(line)]) {
             text(0xD1, l);
           }
           if (line == 'join') text(0xD1, 'Asking the nearest tower now. Your code is K7QF-2M9X');
@@ -3899,6 +3911,42 @@ void main() {
         await tap(t, find.text('Cancel'));
       });
     });
+
+    const halow = 'OK: HaLow module. It works.', lora = 'LoRa board. It doesn\'t answer. Check its wires, its power and its pins.';
+    const meter = 'OPTIONAL: Battery meter. Not set up. Choose its pins under Pins and sensors, or type: device battery <pin>. Without it, a tower on a battery can\'t save power when it runs low. On wall power you don\'t need it.';
+    for (final dark in [false, true]) {
+      testWidgets('a board says what it lacks before it becomes a tower, ${dark ? 'night' : 'day'}', (t) {
+        radio.roles.clear();
+        radio.parts = ['MISSING: $lora', halow, meter];
+        return open(t, const AccessScreen(), 'role-missing${dark ? '-night' : ''}', ready: ready, dark: dark, then: () async {
+          await t.scrollUntilVisible(find.text('Turn it into a tower'), 200, scrollable: find.byType(Scrollable).first);
+          await tap(t, find.text('Turn it into a tower'));
+          expect(radio.roles, ['role tower check']);
+          expect(find.text('This board can\'t work as a tower yet.'), findsOneWidget);
+          for (final s in ['Missing', 'LoRa board', 'Good to have', 'Battery meter', 'Ready', 'HaLow module']) {
+            expect(find.text(s), findsOneWidget);
+          }
+          await tap(t, find.text('Cancel'));
+          expect(radio.roles, ['role tower check']); // nothing changed, and no restart
+          await tap(t, find.text('Turn it into a tower'));
+          await tap(t, find.text('Switch anyway'));
+          expect(radio.roles.skip(2), ['role tower anyway', 'restart']);
+          await wait(t, 6); // the message at the bottom is gone
+          radio.roles.clear();
+          radio.parts = [halow, 'OK: LoRa board. It works.'];
+          await tap(t, find.text('Turn it into a tower'));
+          expect(find.text('This board has what a tower needs.'), findsOneWidget);
+          await tap(t, find.text('Cancel'));
+          radio.parts = const []; // older firmware
+          await tap(t, find.text('Turn it into a tower'));
+          expect(find.textContaining('can\'t check its parts'), findsOneWidget);
+          await tap(t, find.text('Cancel'));
+          expect(radio.roles, ['role tower check', 'role tower check']);
+          radio.parts = ['MISSING: $lora', halow, meter]; // for the picture
+          await tap(t, find.text('Turn it into a tower'));
+        });
+      });
+    }
 
     testWidgets('a tower comes onto it, and its key stays out of every list', (t) => open(t, const AccessScreen(), 'net-tower', ready: () => radio.say([0xD0, 1, 2 | 8 | 16 | 64, 0xFF, 87, 8, 0, 0, 0, 0xA0, 0x0F, 0, 0, 0]), then: () async {
       await tap(t, find.text('Put it on my network'));

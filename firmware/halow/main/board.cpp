@@ -132,7 +132,7 @@ void board_relay(size_t i, bool on) {
 
 // --- GPS and LoRa ---
 
-static bool has_gps, has_lora;
+static bool has_gps, has_lora, gps_answers;
 static Gps gps;
 static bool serial(uart_port_t port, int rx, int tx, int speed) {
   uart_config_t c = {};
@@ -157,6 +157,7 @@ static adc_channel_t battery_channel;
 static int battery_divider;
 static bool battery_iron;
 
+bool board_gps_answers() { return gps_answers; }
 int board_battery_millivolts() {
   if (!adc || !adc_scale) return 0;
   int sum = 0;
@@ -379,6 +380,10 @@ void board_poll() {
   uint8_t b[256];
   int n;
   if (has_lora && (n = uart_read_bytes(UART_NUM_2, b, sizeof(b), 0)) > 0) on.lora(b, size_t(n));
-  if (has_gps && (n = uart_read_bytes(UART_NUM_1, b, sizeof(b), 0)) > 0)
-    for (int i = 0; i < n; i++) if (gps.read(char(b[i]))) on.gps(gps);
+  if (has_gps && (n = uart_read_bytes(UART_NUM_1, b, sizeof(b), 0)) > 0) {
+    for (int i = 0; i < n; i++) {
+      gps_answers |= b[i] == '$';  // each line of a GPS starts with it. A loose wire gives other bytes
+      if (gps.read(char(b[i]))) on.gps(gps);
+    }
+  }
 }

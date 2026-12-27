@@ -2,7 +2,7 @@
 
 **Not yet run on real hardware.** It builds, and the same program passes its tests in simulation. The step-by-step guide is in the [wiki](https://github.com/bclml/hopcell/wiki/Install-the-firmware).
 
-One program does both jobs. A new board is a radio; `role tower` makes it a tower.
+One program does both jobs. A new board is a radio; `role tower` makes it a tower, after a check of its parts (`core/src/parts.cpp`).
 
 It has text, recorded voice, small files, live voice for admins in an emergency, groups, held messages, linked towers, battery rules, updates over the air, Bluetooth for the app, MeshCore over a LoRa board, a placement test, and parts you can wire to pins you choose.
 

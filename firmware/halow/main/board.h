@@ -22,4 +22,5 @@ void board_relay(size_t i, bool on);
 void board_lora_write(const hopcell::Bytes& b);
 int board_battery_millivolts();         // one cell; 0 if there is nothing to measure
 bool board_battery_is_iron();
+bool board_gps_answers();                // it has sent something since the start
 std::string board_readings();           // from the sensors, one per line
