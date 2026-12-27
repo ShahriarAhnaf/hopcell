@@ -386,7 +386,7 @@ std::optional<Mesh::Sender> Mesh::sender_of(const Bytes& raw) {
   if (!p) return std::nullopt;
   if (p->flood && !p->path.empty()) {
     // Each repeater adds the start of its key: 1, 2 or 3 bytes. The last one is who we heard.
-    return Sender{p->path[p->path.size() - size_t(p->path_len >> 6) - 1], ""};
+    return Sender{p->path[p->path.size() - size_t(p->path_len >> 6) - 1], "", true};
   }
   const Bytes& b = p->body;
   if (p->flood && p->type == T_ADVERT && b.size() >= 102) {
@@ -394,12 +394,12 @@ std::optional<Mesh::Sender> Mesh::sender_of(const Bytes& raw) {
     if (b[100] & 0x10) at += 8;
     if (b[100] & 0x20) at += 2;
     if (b[100] & 0x40) at += 2;
-    Sender s{b[0], ""};
+    Sender s{b[0], "", (b[100] & 0x0F) == 2};
     if (b[100] & 0x80 && at < b.size()) s.name = std::string(b.begin() + long(at), b.begin() + long(std::min(b.size(), at + 31)));
     s.name = s.name.substr(0, s.name.find('\0'));
     return s;
   }
-  if (p->type == T_CONTROL && p->path.empty() && b.size() >= 14 && b[0] >> 4 == 9) return Sender{b[6], ""};
+  if (p->type == T_CONTROL && p->path.empty() && b.size() >= 14 && b[0] >> 4 == 9) return Sender{b[6], "", (b[0] & 0x0F) == 2};
   return std::nullopt;
 }
 Bytes Mesh::who_is_near(uint32_t tag) {

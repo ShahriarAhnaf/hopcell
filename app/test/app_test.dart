@@ -609,6 +609,28 @@ void main() {
       mesh.onMessage = null;
       await leave(t);
     });
+    testWidgets('hops are under every message that came in', (t) async {
+      await connect(t);
+      t.view.physicalSize = const Size(1080, 2400);
+      t.view.devicePixelRatio = 2.6;
+      addTearDown(t.view.reset);
+      final group = radio.groups[3];
+      for (final (i, path) in [0, 1, 0x43, 0xFF].indexed) { // 0x43: 3 hops, with two bytes for each
+        radio.held.add([17, 0, 0, 0, group.number, path, 0, ...le32(seconds(ago(9 - i))), ...utf8.encode('Sam Field: Number $i')]);
+      }
+      radio.say([0x83]);
+      await t.pump(const Duration(seconds: 1));
+      final here = mesh.saved.of(group.id).messages.where((m) => m.text.startsWith('Number')).toList();
+      expect([for (final m in here) m.hops], ['0 hops', '1 hop', '3 hops', 'Hops not known']);
+      expect(Message.load(jsonDecode(jsonEncode(here.last.saved)) as Map<String, dynamic>).hops, 'Hops not known');
+      await t.pumpWidget(app(ConversationScreen(group: group)));
+      await t.pump(const Duration(seconds: 1));
+      for (final x in ['0 hops', '1 hop', '3 hops']) {
+        expect(find.text(x), findsOneWidget);
+      }
+      expect(find.textContaining('Hops not known, '), findsOneWidget); // the last one also has its time
+      await leave(t);
+    });
     testWidgets('a reply names who it is for', (t) async {
       talked();
       await connect(t);
@@ -1896,15 +1918,41 @@ void main() {
     radio.hopcell = false;
     addTearDown(() => radio.hopcell = true);
     await open(t, bar(), 'signal-meshcore', then: () async {
-      expect(mesh.signal.$1, 5); // the last packet from before
+      expect(mesh.signal.$1, 0); // no repeater yet
       expect(find.byType(Bars), findsOneWidget);
       expect(find.text('LoRa'), findsOneWidget);
-      radio.say([0x88, 0xF0, 0xA0, 1, 2, 3]); // a weaker one changes nothing
-      expect(mesh.signal.$1, 5);
+      // Through repeaters 11 and 22: it was 22 that it heard.
+      void via(int tower, int snr) => radio.say([0x88, snr * 4 & 255, 0xA0, 0x15, 2, 0x11, tower, 1, 2, 3]);
+      via(0x22, -6);
+      await t.pump();
+      expect(mesh.signal.$1, 1);
+      radio.say([0x88, 40, 0xC0, 0x15, 0, 1, 2, 3]); // straight from someone's radio
+      expect(mesh.signal.$1, 1);
+      via(0x33, 5);
+      expect(mesh.signal.$1, 4);
+      via(0x22, 1); // still not the nearest
+      expect(mesh.signal.$1, 4);
+      via(0x33, -2); // the same one again, weaker
+      expect(mesh.signal.$1, 3);
+      via(0x33, 9);
+      await t.pump();
+      expect(t.widget<Bars>(find.byType(Bars)).bars, 5);
       await t.tap(find.byType(Bars));
       await t.pump(const Duration(seconds: 1));
       expect(find.textContaining('Signal: 5 of 5'), findsOneWidget);
     });
+  });
+  test('which repeater a packet came from', () {
+    Uint8List advert(int kind) => Uint8List.fromList([0x11, 0, 0x77, ...List.filled(99, 0), kind, 1, 2]);
+    expect(towerHeard(advert(0x82)), 0x77);
+    expect(towerHeard(advert(0x81)), null); // someone's radio
+    expect(towerHeard(Uint8List.fromList([0x15, 0x42, 1, 2, 3, 4, 9])), 3); // two bytes each
+    expect(towerHeard(Uint8List.fromList([0x14, 0, 0, 0, 0, 1, 0x55, 9])), 0x55);
+    expect(towerHeard(Uint8List.fromList([0x16, 1, 0x55, 9])), null); // where it goes, not where it was
+    expect(towerHeard(Uint8List.fromList([0x2E, 0, 0x92, 20, 1, 2, 3, 4, 0x66])), 0x66);
+    for (final bad in [<int>[], [0x15], [0x15, 63, 1], [0x10, 1, 2]]) {
+      expect(towerHeard(Uint8List.fromList(bad)), null);
+    }
   });
   testWidgets('bars without a radio', (t) async {
     await t.pumpWidget(app(bar()));

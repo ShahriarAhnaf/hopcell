@@ -535,6 +535,7 @@ bool RadioNode::on_message(const Envelope& e) {
   i.to = e.to;
   i.where = e.is_public() ? "Public" : g ? g->name : "";
   i.emergency = e.emergency();
+  i.hops = e.hops();
   i.sent = e.created;
   const bool person = !e.is_public() && !e.to_group();
   auto confirm = [&](const MessageId& id) {

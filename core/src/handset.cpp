@@ -110,7 +110,7 @@ int Heard::quality(Method m) const {
   return rssi >= -70 ? 3 : rssi >= -85 ? 2 : rssi >= -95 ? 1 : 0;
 }
 
-void DeviceSettings::saw(Method m, const std::string& id, const std::string& name, int rssi, int snr, uint32_t now) {
+void DeviceSettings::saw(Method m, const std::string& id, const std::string& name, int rssi, int snr, uint32_t now, bool tower) {
   newest_ = now;
   if (heard_.size() >= 40 && !heard_.count({m, id})) {
     const auto oldest = std::min_element(heard_.begin(), heard_.end(), [](const auto& a, const auto& b) { return a.second.at < b.second.at; });
@@ -121,11 +121,13 @@ void DeviceSettings::saw(Method m, const std::string& id, const std::string& nam
   h.rssi = std::max(-127, std::min(0, rssi));
   h.snr_times_4 = std::max(-127, std::min(127, snr));
   h.at = now;
+  h.tower = tower;
+  if (m == Method::lora && tower) tower_heard_ = true;
 }
 
 void DeviceSettings::saw_lora(const Bytes& packet, int rssi, int snr, uint32_t now) {
   const auto s = Mesh::sender_of(packet);
-  if (s) saw(Method::lora, to_hex(&s->id, 1), printable(s->name), rssi, snr, now);
+  if (s) saw(Method::lora, to_hex(&s->id, 1), printable(s->name), rssi, snr, now, s->tower);
 }
 
 DeviceSettings::Meter DeviceSettings::meter(bool linked, uint32_t now) const {
@@ -139,8 +141,12 @@ DeviceSettings::Meter DeviceSettings::meter(bool linked, uint32_t now) const {
     }
     return best;
   }
+  now = std::max(now, newest_);  // it can hear one just before the clock's next tick
+  auto counts = [&](const auto& h) { return h.first.first == Method::lora && h.second.tower && h.second.snr_times_4 != 127 && now - h.second.at <= 1800; };
+  uint32_t last = 1800;  // how long ago it last heard any
+  for (const auto& h : heard_) if (counts(h)) last = std::min(last, now - h.second.at);
   for (const auto& h : heard_) {
-    if (h.first.first != Method::lora || now - h.second.at > 120 || h.second.snr_times_4 == 127) continue;
+    if (!counts(h) || now - h.second.at > last + 120) continue;
     const int snr = h.second.snr_times_4 / 4, bars = snr >= 8 ? 5 : snr >= 4 ? 4 : snr >= 0 ? 3 : snr >= -4 ? 2 : 1;
     if (bars > best.bars) best = {Method::lora, bars, h.second.rssi};
   }
@@ -158,7 +164,8 @@ std::vector<Bytes> DeviceSettings::signals(uint32_t now) {
   listen(now);
   std::vector<Bytes> out;
   for (auto h = heard_.begin(); h != heard_.end();) {
-    if (now - h->second.at > 600) { h = heard_.erase(h); continue; }
+    if (now - h->second.at > 1800) { h = heard_.erase(h); continue; }
+    if (now - h->second.at > 600) { ++h; continue; }
     Bytes b{0xDA, uint8_t(h->first.first), uint8_t(h->second.quality(h->first.first)), uint8_t(int8_t(h->second.rssi)), uint8_t(int8_t(h->second.snr_times_4))};
     le16(b, now - h->second.at);
     add(b, h->first.second);
@@ -320,20 +327,21 @@ void Handset::start() {
     frame(c);
   };
   node_.on_incoming = [this](const Incoming& i) {
+    const Mesh::Heard through{0, i.hops};
     const bool heard = on_sound && (i.kind == Kind::voice || i.kind == Kind::live) && on_sound(i);
     if (on_signal && i.kind != Kind::live) on_signal(i.emergency ? Signal::emergency : Signal::message, 0);
     if (i.kind == Kind::text) {
       const std::string say = (i.emergency ? "*** " : "") + i.text;
-      if (i.where.empty()) text_for_app(i.from.key, i.sent, say, {});
+      if (i.where.empty()) text_for_app(i.from.key, i.sent, say, through);
       else {
         const int slot = i.to == to_everyone ? public_channel : slot_of(i.to);
-        if (slot >= 0) channel_for_app(uint8_t(slot), i.sent, i.from.name + ": " + say, {});
+        if (slot >= 0) channel_for_app(uint8_t(slot), i.sent, i.from.name + ": " + say, through);
       }
     } else if (i.kind == Kind::file) {
       if (files_.size() >= max_held) files_.pop_front();  // its sender is never told that it arrived
-      files_.push_back({i.id, i.from.id(), i.from.key, i.where.empty(), i.to, i.sent, i.text, i.sound});
+      files_.push_back({i.id, i.from.id(), i.from.key, i.where.empty(), i.to, i.sent, i.text, i.sound, i.hops});
       if (hopcell_app_) offer(files_.back());
-      else text_for_app(i.from.key, i.sent, "File: " + i.text + ". Use the HopCell app to get it.", {});
+      else text_for_app(i.from.key, i.sent, "File: " + i.text + ". Use the HopCell app to get it.", through);
     } else if (i.kind == Kind::voice) {
       keep_voice(i, heard);
     } else if (hopcell_app_) {
@@ -348,7 +356,7 @@ void Handset::tick(uint32_t seconds) {
   seconds_ = seconds;
   mesh.tick(seconds);
   while (!expected_.empty() && seconds_ - expected_.front().since > 24 * 3600) expected_.pop_front();
-  if (hopcell_app_ && seconds_ - last_status_ >= 5) status_for_app();
+  if (hopcell_app_ && (tower_heard_ || seconds_ - last_status_ >= 5)) status_for_app();
   next_voice();
   call_again_over_lora();
   announce();
@@ -677,7 +685,7 @@ void Handset::keep_voice(const Incoming& i, bool heard) {
   HeldVoice v{i, i.where.empty(), heard, 0, {}};
   if (heard && v.person) node_.received(i.from.id(), i.id);
   // An ordinary MeshCore app can't play it, but should say that it came.
-  if (!hopcell_app_) v.note = text_for_app(i.from.key, i.sent, "Voice message, " + std::to_string(i.seconds) + " seconds. Use the HopCell app to hear it.", {});
+  if (!hopcell_app_) v.note = text_for_app(i.from.key, i.sent, "Voice message, " + std::to_string(i.seconds) + " seconds. Use the HopCell app to hear it.", {0, i.hops});
   voices_.push_back(std::move(v));
   // When memory is short, the oldest goes first, and private and emergency ones last. The sender of
   // one that goes is never told that it arrived.
@@ -703,6 +711,7 @@ void Handset::next_voice() {
   voice_going_ = v->message.id;
   voice_since_ = seconds_;
   const Incoming& i = v->message;
+  hops_for_app(i.id, i.hops);
   Bytes b{0xD2};
   add(b, i.id);
   add(b, i.from.key);
@@ -723,9 +732,17 @@ void Handset::next_voice() {
 }
 
 // Only the name and size. The app asks for the rest a little at a time.
+void Handset::hops_for_app(const MessageId& id, uint8_t hops) {
+  Bytes b{0xE0};
+  add(b, id);
+  b.push_back(hops);
+  frame(b);
+}
+
 void Handset::offer(const Held& h) {
   const int place = h.person ? 0xFF : slot_of(h.to);
   if (place < 0) return;  // the group was left
+  hops_for_app(h.id, h.hops);
   Bytes b{0xDD};
   add(b, h.id);
   add(b, h.key);
@@ -1019,6 +1036,7 @@ void Handset::from_app(const Bytes& f) {
 
 void Handset::status_for_app() {
   last_status_ = seconds_;
+  tower_heard_ = false;
   Bytes b{0xD0, 1};
   b.push_back(uint8_t((node_.connected() ? 1 : 0) | (node_.may_transmit() ? 2 : 0) | (node_.owner() ? 4 : 0) | (node_.level() != Level::none ? 8 : 0) |
                       (lora_works && lora_works() ? 16 : 0) | (node_.updater().ready() ? 32 : 0) | (node_.updater().automatic() ? 64 : 0) | (node_.updater().available() ? 128 : 0)));

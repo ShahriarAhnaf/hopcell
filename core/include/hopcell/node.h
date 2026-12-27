@@ -281,6 +281,7 @@ struct Incoming {
   std::string where;            // a group's name, "Public", or empty for a private message
   Id to{};
   bool emergency = false;
+  uint8_t hops = 0;             // towers it came through
   Time sent = 0;
   std::string text;             // or the file's name
   Codec codec = Codec::opus;

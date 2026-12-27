@@ -23,7 +23,9 @@ class SmallFile {
   int have;
   int state; // mine: as the radio reports it, or 5 until it does
   bool seen;
+  final int? hops; // towers it came through
   SmallFile({
+    this.hops,
     required this.id,
     required this.idBytes,
     required this.from,

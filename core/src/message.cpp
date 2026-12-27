@@ -85,6 +85,15 @@ Bytes Envelope::signed_part() const {
   return w.out;
 }
 
+uint8_t Envelope::first_relays() const {
+  if (!is_public() || kind != Kind::voice || emergency()) return max_relays;
+  return range() == Range::local ? 1 : range() == Range::area ? 3 : max_relays;
+}
+
+uint8_t Envelope::hops() const {
+  return uint8_t(first_relays() + 1 - std::min(relays_left, first_relays()));
+}
+
 Bytes Envelope::encode() const {
   Bytes b = signed_part();
   b.insert(b.begin() + 3, relays_left);

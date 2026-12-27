@@ -325,12 +325,14 @@ static void the_app_sends_voice() {
   }
   CHECK(a.has(0xD7));
   t.w.air.run(5);
-  Bytes heard, start;
+  Bytes heard, start, hops;
   for (const auto& f : b.got) {
+    if (f[0] == 0xE0 && start.empty()) hops = f;
     if (f[0] == 0xD2) start = f;
     if (f[0] == 0xD3) heard.insert(heard.end(), f.begin() + 13, f.end());
   }
   CHECK(heard == sound && start.size() == 53 && start[41] == 0xFF && start[43] == 5);
+  CHECK(hops.size() == 10 && std::equal(hops.begin() + 1, hops.begin() + 9, start.begin() + 1) && hops[9] == 1);  // one tower
   Bytes played{0xC6};
   played.insert(played.end(), start.begin() + 1, start.begin() + 41);
   b.h->from_app(played);
@@ -612,6 +614,22 @@ static void bars_and_registration() {
   CHECK(meter()[1] == uint8_t(Registration::no_tower) && meter()[2] == 1 && meter()[4] == 0);
   a.h->saw(Method::lora, "77", "", -100, 36, 100);
   CHECK(meter()[3] == 2 && meter()[4] == 5);
+  // The nearest tower, by the last time it was heard. Another person's radio doesn't count.
+  a.h->saw(Method::lora, "77", "", -110, 0, 110);
+  CHECK(meter()[4] == 3);
+  a.h->saw(Method::lora, "88", "", -90, 20, 111);
+  CHECK(meter()[4] == 4);
+  a.h->saw(Method::lora, "99", "Ben", -60, 40, 112, false);
+  CHECK(meter()[4] == 4);
+  a.h->tick(300);
+  a.h->saw(Method::lora, "77", "", -118, -30, 300);  // the other one is out of hearing now
+  a.got.clear();
+  a.h->tick(301);  // told at once, unasked
+  CHECK(std::count_if(a.got.begin(), a.got.end(), [](const Bytes& b) { return b[0] == 0xDB && b[4] == 1; }) == 1);
+  a.h->tick(2000);
+  CHECK(meter()[4] == 1);
+  a.h->tick(2200);
+  CHECK(meter()[4] == 0);
 
   // A new radio is told what is missing, one thing at a time.
   Flash flash;
@@ -753,14 +771,14 @@ static void a_tower_and_its_app() {
   const SigningKey far = SigningKey::generate();
   Mesh other(t.people["Ana"].flash, far, [](const Bytes&) {}, [] { return today; });
   const Bytes direct = other.advert("Hilltop", true);
-  CHECK(Mesh::sender_of(direct) && Mesh::sender_of(direct)->name == "Hilltop" && Mesh::sender_of(direct)->id == far.pub[0]);
+  CHECK(Mesh::sender_of(direct) && Mesh::sender_of(direct)->name == "Hilltop" && Mesh::sender_of(direct)->id == far.pub[0] && !Mesh::sender_of(direct)->tower);
   Bytes repeated = direct;
   repeated[1] = 2;
   repeated.insert(repeated.begin() + 2, {0x11, 0x22});
-  CHECK(Mesh::sender_of(repeated) && Mesh::sender_of(repeated)->id == 0x22 && Mesh::sender_of(repeated)->name.empty());
+  CHECK(Mesh::sender_of(repeated) && Mesh::sender_of(repeated)->id == 0x22 && Mesh::sender_of(repeated)->name.empty() && Mesh::sender_of(repeated)->tower);
   const Bytes near = Mesh::who_is_near(0x04030201);
   CHECK(near == hex("2e00800401020304"));
-  CHECK(!Mesh::sender_of(near) && Mesh::sender_of(hex("2e009214010203047700000000000000"))->id == 0x77);
+  CHECK(!Mesh::sender_of(near) && Mesh::sender_of(hex("2e009214010203047700000000000000"))->id == 0x77 && Mesh::sender_of(hex("2e009214010203047700000000000000"))->tower);
   got.clear();
   p.saw_lora(direct, -80, 30, 100);
   p.saw_lora(repeated, -120, -24, 100);

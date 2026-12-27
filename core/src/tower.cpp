@@ -551,9 +551,7 @@ std::optional<Answer> TowerNode::take(const Credential& from, const Bytes& raw, 
   who.seen = seconds_;
   if (e.emergency() && e.kind == Kind::text) note("EMERGENCY from " + printable(who.credential.pass.name));
   // How many towers may pass it on. Local reaches this tower's neighbours.
-  e.relays_left = Envelope::max_relays;
-  if (e.is_public() && e.kind == Kind::voice && !e.emergency())
-    e.relays_left = e.range() == Range::local ? 1 : e.range() == Range::area ? 3 : Envelope::max_relays;
+  e.relays_left = e.first_relays();
   const Answer spread_answer = spread(e, nullptr);
   if (spread_answer == Answer::slow_down) return spread_answer;
   first_time(seen, Key{e.from, e.id}, e.kind == Kind::live ? 256 : 2048);

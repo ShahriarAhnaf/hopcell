@@ -47,6 +47,8 @@ struct Envelope {
   bool is_public() const { return to == to_everyone; }
   bool to_group() const { return flags & for_group; }
   bool emergency() const { return flags & is_emergency; }
+  uint8_t first_relays() const;  // how many towers may pass it on, at its first one
+  uint8_t hops() const;          // how many towers it came through
   Range range() const { return Range(flags >> range_shift & 3); }
   // Seconds until it expires. 0 if it already has, or if it is dated in the future.
   Time time_left(Time now) const;

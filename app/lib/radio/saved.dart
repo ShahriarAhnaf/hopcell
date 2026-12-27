@@ -7,23 +7,27 @@ import 'package:path_provider/path_provider.dart';
 
 enum Sent { no, waiting, sent, delivered, failed }
 
+/// How far a message came: through how many repeaters or towers.
+String hopsInWords(int n) => n == 1 ? '1 hop' : '$n hops';
+
 class Message {
   final bool mine;
   final String who, text;
   final DateTime at;
   final int stamp; // the time that went over the air, so the same text isn't kept twice
   final bool command; // to or from a repeater's command line
+  final String hops; // empty: mine, or from before the app kept it
   Sent state;
   int ack;
   final Map<String, List<String>> reactions; // an emoji, and who sent it
-  Message({required this.mine, required this.who, required this.text, required this.at, required this.stamp, this.command = false, this.state = Sent.no, this.ack = 0, Map<String, List<String>>? reactions}) : reactions = reactions ?? {};
+  Message({required this.mine, required this.who, required this.text, required this.at, required this.stamp, this.command = false, this.hops = '', this.state = Sent.no, this.ack = 0, Map<String, List<String>>? reactions}) : reactions = reactions ?? {};
 
-  Map<String, Object?> get saved => {'mine': mine, 'who': who, 'text': text, 'at': at.millisecondsSinceEpoch, 'stamp': stamp, if (command) 'command': true, 'state': state.index, if (ack != 0) 'ack': ack, if (reactions.isNotEmpty) 'reactions': reactions};
+  Map<String, Object?> get saved => {'mine': mine, 'who': who, 'text': text, 'at': at.millisecondsSinceEpoch, 'stamp': stamp, if (command) 'command': true, if (hops.isNotEmpty) 'hops': hops, 'state': state.index, if (ack != 0) 'ack': ack, if (reactions.isNotEmpty) 'reactions': reactions};
   static Message load(Map<String, dynamic> j) {
     final state = Sent.values[j['state'] as int];
     return Message(
       mine: j['mine'] as bool, who: j['who'] as String, text: j['text'] as String, at: DateTime.fromMillisecondsSinceEpoch(j['at'] as int), stamp: j['stamp'] as int,
-      command: j['command'] == true, state: state == Sent.waiting ? Sent.failed : state, // the app stopped before the radio took it
+      command: j['command'] == true, hops: j['hops'] as String? ?? '', state: state == Sent.waiting ? Sent.failed : state, // the app stopped before the radio took it
       ack: j['ack'] as int? ?? 0,
       reactions: {for (final e in (j['reactions'] as Map? ?? const {}).entries) e.key as String: (e.value as List).cast<String>().toList()},
     );

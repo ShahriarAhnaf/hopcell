@@ -234,17 +234,18 @@ class AirText {
   final int? channel;
   final Uint8List from; // the first 6 bytes of a key, for a contact
   final int type, stamp;
+  final int? hops; // null: it took a route that was already known, and that isn't counted
   final Uint8List author; // in a room: the first 4 bytes of the writer's key
   final String text;
-  AirText._(this.channel, this.from, this.type, this.stamp, this.author, this.text);
+  AirText._(this.channel, this.from, this.hops, this.type, this.stamp, this.author, this.text);
 
   static AirText read(Uint8List f) {
     final code = f[0], r = FrameReader(f, code == 16 || code == 17 ? 4 : 1);
     final toChannel = code == 8 || code == 17;
     final channel = toChannel ? r.u8() : null, from = toChannel ? Uint8List(0) : r.bytes(6);
-    r.u8(); // how many hops it took
+    final path = r.u8();
     final type = r.u8(), stamp = r.u32();
     final author = type == 2 && !toChannel ? r.bytes(4) : Uint8List(0);
-    return AirText._(channel, from, type, stamp, author, r.rest());
+    return AirText._(channel, from, path == Contact.noRoute ? null : path & 63, type, stamp, author, r.rest());
   }
 }

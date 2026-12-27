@@ -26,6 +26,7 @@ struct Heard {
   int rssi = 0;           // dBm; 0 if unknown
   int snr_times_4 = 127;  // how far above the noise; 127 if unknown
   uint32_t at = 0;
+  bool tower = true;
   // 3 strong, 2 good, 1 weak, 0 may not work
   int quality(Method m) const;
 };
@@ -45,7 +46,7 @@ class DeviceSettings {
   void set_readings(const std::string& text) { readings_ = text; }
   void load_settings();
   std::function<void()> on_listen;                     // look for other radios now
-  void saw(Method m, const std::string& id, const std::string& name, int rssi, int snr_times_4, uint32_t now);
+  void saw(Method m, const std::string& id, const std::string& name, int rssi, int snr_times_4, uint32_t now, bool tower = true);
   void saw_lora(const Bytes& packet, int rssi, int snr_times_4, uint32_t now);
 
  protected:
@@ -54,10 +55,12 @@ class DeviceSettings {
   static std::vector<Bytes> line_frames(const std::string& line);
   void part_of_line(const Bytes& f);
   std::string whole_line(const Bytes& f);
-  // The strongest one heard in the last two minutes, as 1 to 5 bars. 0 bars: nothing.
+  // The nearest tower, as 1 to 5 bars: the one it is connected to, or the strongest repeater of those
+  // it heard lately, by the last time it heard each. 0 bars: none in half an hour.
   struct Meter { Method method = Method::halow; int bars = 0, rssi = 0; };
   Meter meter(bool halow_linked, uint32_t now) const;
   std::vector<Bytes> signals(uint32_t now);  // also asks for a new look
+  bool tower_heard_ = false;  // since the app was last told
   int millivolts_ = 0;
   std::string readings_;
 
@@ -119,7 +122,7 @@ class Handset : public DeviceSettings {
   struct Upload { MessageId token{}; Id to{}; uint8_t codec = 1, seconds = 0, range = 0; bool emergency = false; uint32_t size = 0; Bytes sound; };
 
   // Kept here until the phone has taken it.
-  struct Held { MessageId id{}; Id from{}; PublicKey key{}; bool person = false; Id to{}; Time sent = 0; std::string name; Bytes content; };
+  struct Held { MessageId id{}; Id from{}; PublicKey key{}; bool person = false; Id to{}; Time sent = 0; std::string name; Bytes content; uint8_t hops = 0; };
   static constexpr size_t max_held = 3;
 
   // A voice message waits here until the phone has saved it. Only then is its sender told, unless
@@ -145,6 +148,7 @@ class Handset : public DeviceSettings {
   void save_ready();
   std::optional<Id> app_place(const uint8_t* p);  // 1 byte, then a person's key
   void offer(const Held& h);
+  void hops_for_app(const MessageId& id, uint8_t hops);  // of a recording or a file
   void frame(const Bytes& b) { if (to_app && app_) to_app(b); }
   void ok() { frame({0}); }
   void error(uint8_t code) { frame({1, code}); }

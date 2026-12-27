@@ -243,7 +243,6 @@ class MeshRadio extends ChangeNotifier {
       await readChannels();
       await _drain();
       await _readBattery();
-      if (!(about?.board ?? '').contains('HopCell')) await _firstSignal();
     } catch (e) {
       onEvent?.call('Reading the radio stopped: ${e.runtimeType}');
     } finally {
@@ -398,7 +397,8 @@ class MeshRadio extends ChangeNotifier {
           notifyListeners();
         case 0x88 when f.length > 2: // a packet it heard, and how well
           final r = FrameReader(f);
-          _hear(r.i8() / 4, r.i8());
+          final snr = r.i8() / 4, rssi = r.i8(), tower = towerHeard(f.sublist(3));
+          if (tower != null) _hear(tower, snr, rssi);
         case 0x82:
           _delivered(FrameReader(f).u32());
         case 0x83:
@@ -410,30 +410,23 @@ class MeshRadio extends ChangeNotifier {
     _frames.add(f);
   }
 
-  final List<(DateTime at, double snr, int rssi)> _heardAt = [];
+  /// Each LoRa repeater it heard itself, as it was the last time.
+  final Map<int, (DateTime at, double snr, int rssi)> _heardAt = {};
 
-  void _hear(double snr, int rssi) {
-    final before = signal;
-    _heardAt.add((DateTime.now(), snr, rssi));
-    if (signal.$1 != before.$1) notifyListeners();
+  void _hear(int tower, double snr, int rssi) {
+    _heardAt[tower] = (DateTime.now(), snr, rssi);
+    notifyListeners();
   }
 
-  /// Five bars for the strongest LoRa radio that this one heard in the last half hour, on the same
-  /// scale as HopCell's own. 0: it heard nothing.
+  /// Five bars for the nearest LoRa repeater, on the same scale as HopCell's own: the strongest of
+  /// those it heard within two minutes of the latest one. 0: it heard none in half an hour.
   (int bars, int rssi) get signal {
-    final from = DateTime.now().subtract(const Duration(minutes: 30));
-    _heardAt.removeWhere((x) => x.$1.isBefore(from));
+    final now = DateTime.now();
+    _heardAt.removeWhere((_, x) => now.difference(x.$1) > const Duration(minutes: 30));
     if (_heardAt.isEmpty) return (0, 0);
-    final best = _heardAt.reduce((a, b) => b.$2 > a.$2 ? b : a), snr = best.$2;
+    final last = _heardAt.values.map((x) => x.$1).reduce((a, b) => b.isAfter(a) ? b : a);
+    final best = _heardAt.values.where((x) => last.difference(x.$1) <= const Duration(minutes: 2)).reduce((a, b) => b.$2 > a.$2 ? b : a), snr = best.$2;
     return (snr >= 8 ? 5 : snr >= 4 ? 4 : snr >= 0 ? 3 : snr >= -4 ? 2 : 1, best.$3);
-  }
-
-  /// The last packet from before the app connected, so the bars don't start empty.
-  Future<void> _firstSignal() async {
-    try {
-      final r = FrameReader(await ask([56, 1], {24}), 4), rssi = r.i8();
-      if (rssi != 0) _hear(r.i8() / 4, rssi);
-    } catch (_) {} // older radios don't have it
   }
 
   Future<void> _refresh(Uint8List key) async {
@@ -498,7 +491,10 @@ class MeshRadio extends ChangeNotifier {
     final now = DateTime.now(), sent = DateTime.fromMillisecondsSinceEpoch(t.stamp * 1000);
     // The other radio's clock can be wrong. A held message can really be a day old.
     final right = sent.isBefore(now) && now.difference(sent) < const Duration(hours: 48);
-    final message = Message(mine: false, who: who, text: text, at: right ? sent : now, stamp: t.stamp, command: command);
+    // Along a known route nobody counts the hops, so it is the length of the route to them.
+    final route = t.channel == null ? withKey(t.from)?.hops : null;
+    final hops = t.hops != null ? hopsInWords(t.hops!) : route != null ? 'About ${hopsInWords(route)}' : 'Hops not known';
+    final message = Message(mine: false, who: who, text: text, at: right ? sent : now, stamp: t.stamp, command: command, hops: hops);
     if (_react(id, message)) {
       saved.changed(id);
       return notifyListeners();
@@ -891,4 +887,20 @@ class MeshRadio extends ChangeNotifier {
   /// [far]: repeaters pass it on.
   Future<void> advertise({required bool far}) => order([7, far ? 1 : 0]);
   Future<void> restart() => send([19, ...utf8.encode('reboot')]);
+}
+
+/// Which repeater this packet came straight from: the start of its key. Null: it came from someone's
+/// own radio, or it doesn't say.
+int? towerHeard(Uint8List p) {
+  if (p.isEmpty) return null;
+  final route = p[0] & 3, type = p[0] >> 2 & 15;
+  final at = route == 0 || route == 3 ? 5 : 1;
+  if (p.length <= at) return null;
+  final size = (p[at] >> 6) + 1, hops = p[at] & 63, body = at + 1 + size * hops;
+  if (p.length < body) return null;
+  final flood = route < 2;
+  if (flood && hops > 0) return p[body - size]; // each repeater adds itself at the end
+  if (flood && type == 4 && p.length > body + 100 && p[body + 100] & 15 == 2) return p[body];
+  if (type == 11 && hops == 0 && p.length > body + 6 && p[body] == 0x92) return p[body + 6];
+  return null;
 }

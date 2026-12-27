@@ -91,6 +91,14 @@ class _Item {
 
   bool get isText => voice == null && file == null;
 
+  /// Under every message that came in. Empty on those from before the app kept it.
+  String get hops {
+    if (mine) return '';
+    if (message != null) return message!.hops;
+    final n = voice?.hops ?? file?.hops;
+    return n == null ? '' : hopsInWords(n);
+  }
+
   bool get failed => message?.state == Sent.failed || (voice != null && voice!.mine && voice!.state == 4) || (file != null && file!.mine && file!.state == 4);
 
   String get state {
@@ -630,11 +638,11 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
                 ),
             ]),
           ),
-        if (last)
+        if (last || i.hops.isNotEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
             child: Text(
-              '${i.mine ? '${i.state}, ' : ''}${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(i.at), alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context))}',
+              [if (i.mine) i.state, if (i.hops.isNotEmpty) i.hops, if (last) MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(i.at), alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context))].join(', '),
               style: softText(context, 13.5).copyWith(color: i.failed ? l.red : null, fontWeight: i.failed ? FontWeight.w600 : null),
             ),
           ),

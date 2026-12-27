@@ -91,6 +91,7 @@ class Recording {
   int have;
   int state; // mine: as the radio reports it. Others': 3 once played
   bool seen; // its conversation was open since it came
+  final int? hops; // towers it came through
   Recording({
     required this.id,
     required this.idBytes,
@@ -104,6 +105,7 @@ class Recording {
     this.have = 0,
     this.state = 0,
     this.seen = false,
+    this.hops,
   });
   bool get complete => have == sound.length;
   bool get unseen => complete && !mine && !seen && state != 3;
@@ -312,6 +314,8 @@ class HopCellLink extends ChangeNotifier {
           notifyListeners();
         case 0xDA:
           _hearing.add(Signal(f));
+        case 0xE0 when f.length == 10 && f[9] > 0: // of the recording or file that comes next
+          _hops = (hex(f.sublist(1, 9)), f[9]);
         case 0xDD:
           _fileOffered(f);
         case 0xDE:
@@ -357,6 +361,9 @@ class HopCellLink extends ChangeNotifier {
     return 'Group';
   }
 
+  (String, int)? _hops;
+  int? _hopsOf(String id) => _hops?.$1 == id ? _hops!.$2 : null;
+
   // --- Recordings ---
   void _recordingStart(Uint8List f) {
     final d = ByteData.sublistView(f);
@@ -380,6 +387,7 @@ class HopCellLink extends ChangeNotifier {
         mine: false,
         sent: DateTime.fromMillisecondsSinceEpoch(d.getUint32(45, Endian.little) * 1000),
         sound: Uint8List(size),
+        hops: _hopsOf(id),
       ),
     );
     if (recordings.length > 200) recordings.removeAt(0);
@@ -567,7 +575,7 @@ class HopCellLink extends ChangeNotifier {
       return;
     }
     if (known == null) {
-      files.add(SmallFile(id: id, idBytes: f.sublist(1, 9), from: f.sublist(9, 41), place: f[41], name: cleanFileName(name), mine: false, sent: DateTime.fromMillisecondsSinceEpoch(d.getUint32(42, Endian.little) * 1000), content: Uint8List(size)));
+      files.add(SmallFile(id: id, idBytes: f.sublist(1, 9), from: f.sublist(9, 41), place: f[41], name: cleanFileName(name), mine: false, sent: DateTime.fromMillisecondsSinceEpoch(d.getUint32(42, Endian.little) * 1000), content: Uint8List(size), hops: _hopsOf(id)));
     }
     if (_pulling?.isActive != true) _pull();
   }
@@ -623,7 +631,7 @@ class HopCellLink extends ChangeNotifier {
 
   Future<bool> _saveFile(SmallFile x) async {
     try {
-      final head = utf8.encode(jsonEncode({'id': x.id, 'from': hex(x.from), 'place': x.place, 'name': x.name, 'mine': x.mine, 'sent': x.sent.millisecondsSinceEpoch, 'state': x.state, 'seen': x.seen}));
+      final head = utf8.encode(jsonEncode({'id': x.id, 'from': hex(x.from), 'place': x.place, 'name': x.name, 'mine': x.mine, 'sent': x.sent.millisecondsSinceEpoch, 'state': x.state, 'seen': x.seen, if (x.hops != null) 'hops': x.hops}));
       await File('${(await _folder('files')).path}/${x.id}.file').writeAsBytes([head.length & 255, head.length >> 8, ...head, ...x.content], flush: true);
       return true;
     } catch (e) {
@@ -642,7 +650,7 @@ class HopCellLink extends ChangeNotifier {
           final h = jsonDecode(utf8.decode(b.sublist(2, 2 + n))) as Map<String, dynamic>;
           final id = h['id'] as String, content = b.sublist(2 + n);
           if (files.any((x) => x.id == id)) continue;
-          files.add(SmallFile(id: id, idBytes: unhex(id), from: unhex(h['from'] as String), place: h['place'] as int, name: h['name'] as String, mine: h['mine'] as bool, sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), content: content, have: content.length, state: h['state'] as int, seen: h['seen'] as bool));
+          files.add(SmallFile(id: id, idBytes: unhex(id), from: unhex(h['from'] as String), place: h['place'] as int, name: h['name'] as String, mine: h['mine'] as bool, sent: DateTime.fromMillisecondsSinceEpoch(h['sent'] as int), content: content, have: content.length, state: h['state'] as int, seen: h['seen'] as bool, hops: h['hops'] as int?));
         } catch (e) {
           event('A saved file is damaged');
         }
@@ -664,7 +672,7 @@ class HopCellLink extends ChangeNotifier {
     try {
       final head = utf8.encode(jsonEncode({
         'id': r.id, 'from': hex(r.from), 'place': r.place, 'seconds': r.seconds, 'emergency': r.emergency,
-        'mine': r.mine, 'sent': r.sent.millisecondsSinceEpoch, 'state': r.state, 'seen': r.seen,
+        'mine': r.mine, 'sent': r.sent.millisecondsSinceEpoch, 'state': r.state, 'seen': r.seen, if (r.hops != null) 'hops': r.hops,
       }));
       await File('${(await _folder()).path}/${r.id}.rec').writeAsBytes([head.length & 255, head.length >> 8, ...head, ...r.sound], flush: true);
       return true;
