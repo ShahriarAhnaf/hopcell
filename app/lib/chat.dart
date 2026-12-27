@@ -16,6 +16,7 @@ import 'link.dart';
 import 'look.dart';
 import 'map.dart';
 import 'notices.dart';
+import 'person_tools.dart' show isConfirmed;
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'radio/reactions.dart';
@@ -480,9 +481,9 @@ class _ConversationScreenState extends State<ConversationScreen> with WidgetsBin
   String _about() {
     final p = _person, g = _group;
     if (p != null) {
-      final here = _link.people[p.id];
-      if (here != null) return here.$1 ? 'In range of your tower' : 'Not in range of your tower';
-      return p.lastHeard == null ? p.kind.words : 'Last heard ${shortTime(context, p.lastHeard!)}';
+      final here = _link.people[p.id], known = isConfirmed(p) ? 'Confirmed. ' : '';
+      if (here != null) return here.$1 ? '${known}In range of your tower' : '${known}Not in range of your tower';
+      return p.lastHeard == null ? '$known${p.kind.words}' : '${known}Last heard ${shortTime(context, p.lastHeard!)}';
     }
     return whoReads(g!);
   }

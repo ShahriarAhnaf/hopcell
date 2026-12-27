@@ -10,6 +10,7 @@ import 'chat.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'message_tools.dart';
 import 'notices.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
@@ -166,6 +167,7 @@ Future<void> _addTo(BuildContext context, Channel g) async {
 void channelSheet(BuildContext context, Channel c) => unawaited(showModalBottomSheet<void>(
   context: context,
   showDragHandle: true,
+  isScrollControlled: true,
   builder: (sheet) {
     Widget item(IconData i, String t, void Function() f, {bool on = true}) => ListTile(
       enabled: on,
@@ -177,12 +179,15 @@ void channelSheet(BuildContext context, Channel c) => unawaited(showModalBottomS
       },
     );
     return SafeArea(
-      child: Column(
+      child: SingleChildScrollView(child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(channelName(c), style: smallTitle(sheet)),
           Padding(padding: const EdgeInsets.fromLTRB(24, 4, 24, 8), child: Text(whoReads(c), style: softText(sheet))),
           if (unreadIn(group: c) > 0) item(Icons.done_all, 'Mark as read', () => readIn(group: c)),
+          item(Icons.search, 'Search messages', () => goTo(context, SearchScreen(group: c))),
+          item(Icons.schedule_send_outlined, 'Send a message later', () => goTo(context, LaterScreen(group: c))),
+          item(Icons.save_alt, 'Save the messages as a file', () => unawaited(exportMessages(context, c.id, channelName(c)))),
           item(alertIcon(c), 'Notifications: ${alertWords(c)}', () => alertSheet(context, c)),
           // A HopCell group's key never leaves the radio, so it has no code to show.
           if (!ofHopCell(c)) item(Icons.qr_code_2, 'Share', () => _show(context, c)),
@@ -192,7 +197,7 @@ void channelSheet(BuildContext context, Channel c) => unawaited(showModalBottomS
               if (await sure(context, 'Leave ${channelName(c)}?', 'Its messages are removed from this phone.', 'Leave') && context.mounted) await attempt(context, () => _radio.leaveChannel(c));
             }, on: _radio.isOn),
         ],
-      ),
+      )),
     );
   },
 ));

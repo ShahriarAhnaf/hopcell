@@ -8,6 +8,7 @@ import 'connect.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'message_tools.dart';
 import 'notices.dart';
 import 'old.dart';
 import 'place.dart';
@@ -23,6 +24,7 @@ Future<void> main() async {
   Notices.start();
   PhoneGps.instance.start();
   Air.instance.start();
+  Later.instance.start();
   unawaited(bringOld(_radio));
   _radio.reconnect();
   runApp(const HopCellApp());

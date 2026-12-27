@@ -61,7 +61,10 @@ class Air extends ChangeNotifier {
   StreamSubscription<Uint8List>? _sub;
 
   void start() => _sub ??= _radio.frames.listen((f) {
-    if (paused || f.isEmpty || f[0] != 0x88) return;
+    if (f.length < 4 || f[0] != 0x88) return;
+    final tower = towerHeard(f.sublist(3));
+    if (tower != null) _remember(hex([tower]), FrameReader(f).i8() / 4, DateTime.now());
+    if (paused) return;
     final p = AirPacket.read(f, DateTime.now());
     if (p == null) return;
     packets.insert(0, p);
@@ -77,6 +80,42 @@ class Air extends ChangeNotifier {
   void clear() {
     packets.clear();
     notifyListeners();
+  }
+
+  // --- How well each repeater was heard, for 7 days: the best of every half hour ---
+
+  static const _towers = 60; // the most repeaters kept
+
+  Map<String, dynamic> get _signals => (_radio.saved.app['signals'] as Map?)?.cast<String, dynamic>() ?? {};
+
+  void _remember(String id, double snr, DateTime at) {
+    final minute = at.millisecondsSinceEpoch ~/ 60000, half = minute - minute % 30, all = _signals;
+    final mine = [for (final x in all[id] as List? ?? const []) if (x case [final int t, final num v] when half - t < 7 * 24 * 60 && t <= half) [t, v]];
+    if (mine.isNotEmpty && mine.last[0] == half) {
+      if (mine.last[1] >= snr) return;
+      mine.last[1] = snr;
+    } else {
+      mine.add([half, snr]);
+    }
+    all[id] = mine;
+    if (all.length > _towers) {
+      int last(String k) => ((all[k] as List).last as List).first as int;
+      all.remove(all.keys.reduce((a, b) => last(a) <= last(b) ? a : b));
+    }
+    _radio.saved.app['signals'] = all;
+    _radio.saved.changed('app');
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void remember(String id, double snr, DateTime at) => _remember(id, snr, at);
+
+  List<(DateTime, double)> history(Contact c) {
+    final now = DateTime.now();
+    return [
+      for (final x in _signals[c.id.substring(0, 2)] as List? ?? const [])
+        if (x case [final int t, final num v] when now.millisecondsSinceEpoch ~/ 60000 - t < 7 * 24 * 60) (DateTime.fromMillisecondsSinceEpoch(t * 60000), v.toDouble()),
+    ];
   }
 
   // --- Sending. Everyone shares the channel, so not too often ---
@@ -146,8 +185,42 @@ class Air extends ChangeNotifier {
     }
   }
 
+  /// Whether they can be reached now. A repeater with a known route gets a trace. Anyone else is looked
+  /// for through the whole network. Null: no answer.
+  Future<Ping?> ping(Contact c) async {
+    final clock = Stopwatch()..start(), hops = c.hops, size = (c.routeLength >> 6) + 1;
+    if (c.kind == Kind.repeater && hops != null && hops < 20 && hops * size <= c.route.length) {
+      final way = [for (var i = 0; i < hops; i++) hex([c.route[i * size]]), c.id.substring(0, 2)];
+      final steps = await trace(way);
+      return steps == null ? null : Ping(clock.elapsed, hops, hops, steps[hops].snr);
+    }
+    _spend();
+    final back = Completer<Uint8List>();
+    final sub = _radio.frames.listen((f) {
+      if (f[0] == 0x8D && f.length >= 10 && listEquals(f.sublist(2, 8), c.key.sublist(0, 6)) && !back.isCompleted) back.complete(f);
+    });
+    try {
+      final wait = FrameReader(await _radio.ask([52, 0, ...c.key], {6}), 6).u32();
+      final f = await back.future.timeout(Duration(milliseconds: wait.clamp(1000, 60000) * 3 ~/ 2 + 2000));
+      final there = f[8], at = 9 + (there & 63) * ((there >> 6) + 1);
+      return f.length <= at ? null : Ping(clock.elapsed, there & 63, f[at] & 63, null);
+    } on TimeoutException catch (_) {
+      return null;
+    } finally {
+      unawaited(sub.cancel());
+    }
+  }
+
   /// Background noise in dBm, and the signal of the last packet. Nothing is sent.
   Future<int> noise() async => FrameReader(await _radio.ask([56, 1], {24}), 2).i16();
+}
+
+class Ping {
+  final Duration took;
+  final int there, back; // hops
+  final double? snr; // how well the last step before it was heard
+  Ping(this.took, this.there, this.back, this.snr);
+  String get words => there == 0 && back == 0 ? 'It is in direct range.' : 'There: $there ${there == 1 ? 'hop' : 'hops'}. Back: $back ${back == 1 ? 'hop' : 'hops'}.';
 }
 
 class TooSoon extends RadioRefused {
