@@ -157,7 +157,7 @@ class _FindRadioScreenState extends State<FindRadioScreen> {
     _stop();
     final h = await showModalBottomSheet<FoundHome>(context: context, showDragHandle: true, isScrollControlled: true, builder: (_) => HomeSheet(find: widget.homes));
     if (h == null || !mounted) return;
-    if (h.address.isNotEmpty) return _connect(LastRadio('home', h.address, h.name));
+    if (h.address.isNotEmpty) return _connect(LastRadio('home', h.address, h.name.isEmpty ? noHomeName : h.name));
     final last = _radio.last;
     final v = await askText(context, 'Home radio\'s address', start: last?.way == 'home' ? last!.address : '', hint: '192.168.1.50', button: 'Connect');
     if (v == null || v.isEmpty) return;

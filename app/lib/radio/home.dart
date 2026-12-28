@@ -138,7 +138,7 @@ class HomePipe extends Pipe {
     } on PhoneRefused catch (e) {
       if (e.code == 'homeFull' || e.code == 'homeOff') rethrow;
     } on SocketException catch (_) {}
-    final again = (await findHomes(wait: const Duration(seconds: 3)).toList()).where((h) => h.name == name && h.address != address).firstOrNull;
+    final again = (await findHomes(wait: const Duration(seconds: 3)).toList()).where((h) => (h.name.isEmpty ? noHomeName : h.name) == name && h.address != address).firstOrNull;
     if (again == null) throw PhoneRefused('homeGone');
     return _to(again.address, program);
   }
