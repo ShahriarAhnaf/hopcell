@@ -664,7 +664,7 @@ void main() {
     testWidgets('found on the WiFi, next to the other ways', (t) => open(t, FindRadioScreen(power: Stream.value(true), look: () => const Stream.empty(), homes: () => Stream.fromIterable(const [FoundHome('192.168.1.7:5001', 'Jordan')])), 'home-connect', on: false, then: () async {
       expect(find.text('USB cable'), findsOneWidget);
       expect(find.text('Network'), findsOneWidget);
-      expect(find.text('No radio found yet.'), findsOneWidget); // Bluetooth, as before
+      expect(find.text('Looking for radios nearby...'), findsOneWidget); // over Bluetooth, as before
       await t.tap(find.text('Home Wi-Fi'));
       await t.pump(const Duration(seconds: 1));
       await t.pump(const Duration(seconds: 1));
@@ -712,6 +712,7 @@ void main() {
       Socket? other;
       server.listen((s) {
         other = s;
+        unawaited(s.done.then((_) {}, onError: (Object _) {})); // the phone hangs up
         s.listen(got.addAll, onError: (Object _) {});
       });
       Future<HomePipe> to(_Program p) async => HomePipe(await Socket.connect(InternetAddress.loopbackIPv4, server.port), p);
