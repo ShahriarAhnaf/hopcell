@@ -19,9 +19,8 @@ FetchContent_Declare(sodium
 FetchContent_MakeAvailable(sodium)
 file(GLOB_RECURSE sodium_sources ${sodium_SOURCE_DIR}/src/libsodium/*.c)
 add_library(sodium STATIC ${sodium_sources})
-file(COPY ${sodium_SOURCE_DIR}/builds/msvc/version.h DESTINATION ${CMAKE_CURRENT_BINARY_DIR}/sodium_version/sodium)
-target_include_directories(sodium PUBLIC ${sodium_SOURCE_DIR}/src/libsodium/include ${CMAKE_CURRENT_BINARY_DIR}/sodium_version
-                                  PRIVATE ${sodium_SOURCE_DIR}/src/libsodium/include/sodium ${CMAKE_CURRENT_BINARY_DIR}/sodium_version/sodium)
+file(COPY ${sodium_SOURCE_DIR}/builds/msvc/version.h DESTINATION ${sodium_SOURCE_DIR}/src/libsodium/include/sodium)
+target_include_directories(sodium PUBLIC ${sodium_SOURCE_DIR}/src/libsodium/include PRIVATE ${sodium_SOURCE_DIR}/src/libsodium/include/sodium)
 target_compile_definitions(sodium PUBLIC SODIUM_STATIC PRIVATE CONFIGURED=1 NATIVE_LITTLE_ENDIAN=1 HAVE_PTHREAD=1 HAVE_WEAK_SYMBOLS=1)
 target_compile_options(sodium PRIVATE -fvisibility=hidden -w)
 
@@ -31,4 +30,4 @@ add_library(hopcell SHARED ${core_sources} ${repository}/app/native/home.cpp)
 set_target_properties(hopcell PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_VISIBILITY_PRESET hidden)
 target_include_directories(hopcell PRIVATE ${repository}/core/include)
 target_link_libraries(hopcell PRIVATE sodium)
-target_link_options(hopcell PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL")
+target_link_options(hopcell PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL" "-Wl,--no-undefined")
