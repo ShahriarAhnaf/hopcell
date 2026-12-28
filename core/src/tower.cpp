@@ -113,6 +113,15 @@ bool TowerNode::load_held() {
 
 bool TowerNode::start() {
   if (!Node::start()) return false;
+  // What is for somebody on a home radio goes inside that radio's own connection. Everything else, as before.
+  send_ = [this, air = std::move(send_)](const Peer& to, const Bytes& p) {
+    if (!at_home(to)) return air(to, p);
+    const auto radio = links_.find(to.substr(6));
+    if (radio == links_.end() || p.size() > RadioNode::max_home) return;
+    Bytes b{uint8_t(Inside::home), uint8_t(to[5])};
+    b.insert(b.end(), p.begin(), p.end());
+    send_inside(radio, b);
+  };
   if (!load_network()) {
     if (storage_.get("pass")) { print_("The saved network is damaged. The radio stays off."); return started_ = false; }
     print_("No network yet. Use: setup <owner key> <hardware secret> <tower key>");
@@ -214,6 +223,16 @@ void TowerNode::send_update(const Peer& to, const Bytes& plain) {
   if (l != links_.end()) send_inside(l, plain);
 }
 
+// From a home radio: a packet of one of the people who share it. Only what a person's radio sends is taken, never what
+// comes from a tower, and nothing from a home radio inside another one.
+void TowerNode::on_home(const Peer& radio, Reader& r) {
+  const uint8_t number = r.u8();
+  const Bytes p = r.rest();
+  if (at_home(radio) || number >= max_at_home || p.empty()) return;
+  const Packet type = Packet(p[0]);
+  if (type == Packet::hello || type == Packet::proof || type == Packet::data) receive(home_peer(radio, number), p);
+}
+
 void TowerNode::connect(const Peer& from, const Session& s, bool ours) {
   const Pass& who = s.peer.pass;
   links_.emplace(from, Connected{Link(s), seconds_, ours});
@@ -234,6 +253,11 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
       // The tower's own key is checked too, so a removed or expired tower goes quiet.
       if (!allowed(tower_->credential)) return;
       auto j = std::make_unique<TowerJoin>(*tower_);
+      if (at_home(from)) {  // whoever approves it sees which radio it came through
+        const auto radio = links_.find(from.substr(6));
+        if (radio == links_.end()) return;
+        j->through(pass_of(*radio).name);
+      }
       const auto reply = j->on_hello(body);
       if (!reply) return;
       joining_.erase(from);
@@ -257,7 +281,7 @@ void TowerNode::receive(const Peer& from, const Bytes& p) {
       if (answer.empty()) return;
       if (j->session()) {
         const PublicKey who = j->session()->peer.pass.key;
-        if (who == key_.pub) return;
+        if (who == key_.pub || (at_home(from) && j->session()->peer.pass.role != Role::client)) return;
         // One place per radio: a new join replaces its old one.
         for (auto l = links_.begin(); l != links_.end();)
           l = l->first == from || pass_of(*l).key == who ? links_.erase(l) : std::next(l);
@@ -326,6 +350,8 @@ void TowerNode::tick(uint32_t seconds) {
   if (!held_loaded_) { held_loaded_ = true; if (!load_held()) print_("Some held messages were damaged and are lost."); }
   for (auto i = joining_.begin(); i != joining_.end();) i = seconds - i->second.since > join_timeout ? joining_.erase(i) : std::next(i);
   for (auto i = links_.begin(); i != links_.end();) i = seconds - i->second.heard > silent_timeout ? links_.erase(i) : std::next(i);
+  // Without their home radio, nobody can reach the people who share it.
+  for (auto i = links_.begin(); i != links_.end();) i = at_home(i->first) && !links_.count(i->first.substr(6)) ? links_.erase(i) : std::next(i);
   if (seconds_ >= save_clock_at_) save_clock();
   drop_expired();
   pact_tick();
@@ -899,6 +925,9 @@ void TowerNode::on_inside(const Peer& from, const Bytes& plain) {
       if (!tower) on_board(l, r);
       return;
     case Inside::map: on_map(l, r); return;
+    case Inside::home:
+      if (!tower) on_home(from, r);
+      return;
     case Inside::pact: on_pact(from, r); return;
     case Inside::speed:
       speed_.receive(from, r.rest());

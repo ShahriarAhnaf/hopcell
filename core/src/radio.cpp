@@ -211,6 +211,14 @@ bool RadioNode::send_mesh(const Bytes& packet) {
   return link_ != nullptr;
 }
 
+bool RadioNode::send_home(uint8_t number, const Bytes& packet) {
+  if (!link_ || packet.empty() || packet.size() > max_home) return false;
+  Bytes b{uint8_t(Inside::home), number};
+  b.insert(b.end(), packet.begin(), packet.end());
+  send_inside(b);
+  return link_ != nullptr;
+}
+
 bool RadioNode::send_box(const Id& to, const Bytes& body) {
   if (!link_ || body.empty() || body.size() > max_box) return false;
   Writer w;
@@ -617,6 +625,12 @@ void RadioNode::on_inside(const Bytes& plain) {
       return;
     }
     case Inside::pact: on_pact(r); return;
+    case Inside::home: {
+      const uint8_t number = r.u8();
+      const Bytes packet = r.rest();
+      if (!packet.empty() && on_home) on_home(number, packet);
+      return;
+    }
     case Inside::speed: speed_.receive(tower_, r.rest()); return;
     default: return;
   }

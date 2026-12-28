@@ -59,6 +59,7 @@ class Updater {
   void start(Storage& storage, Programs& programs, uint32_t version, SendTo send, std::function<void(const std::string&)> print);
   bool running() const { return programs_ != nullptr; }
   uint32_t version() const { return version_; }
+  void is_version(uint32_t v) { version_ = v; }  // of a program that isn't updated this way: the one in the phone app
   void greet(const Peer& p);                     // call when connected to someone
   void receive(const PublicKey& owner, const Peer& from, Step step, const Bytes& body);
   void tick(uint32_t seconds);

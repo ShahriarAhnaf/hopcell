@@ -103,7 +103,7 @@ bool Node::start() {
     owner_ = exactly<32>(o);
     if (!owner_) { print_("The saved owner key is damaged. The radio stays off."); return false; }
   }
-  if (auto l = storage_.get("label")) label_ok_ = canada::label_matches(radio_, std::string(l->begin(), l->end()));
+  if (auto l = storage_.get("label"); l && !no_radio_) label_ok_ = canada::label_matches(radio_, std::string(l->begin(), l->end()));
   started_ = true;
   return true;
 }
@@ -122,7 +122,9 @@ void Node::command(const std::string& line) {
   if (word.empty()) return;
   if (!started_) { print_("Not running: the saved data could not be read."); return; }
   if (firmware_command && firmware_command(word, rest)) return;
-  if (word == "label") {
+  if (word == "label" && no_radio_) {
+    print_("There is no label to confirm here. The home radio has its own.");
+  } else if (word == "label") {
     if (!canada::label_matches(radio_, rest)) {
       print_(std::string("That is not the certified radio. This firmware is only for ") + radio_.model + ", IC: " +
              radio_.certification + ". The radio stays off.");
@@ -157,7 +159,8 @@ void Node::command(const std::string& line) {
     print_("hardware ID  " + to_hex(hardware_.data(), hardware_.size()));
     print_("request code " + request_code(key_.pub));
   } else if (word == "status") {
-    print_(std::string("radio        ") + radio_.model + ", IC: " + radio_.certification + (label_ok_ ? "" : " (label not confirmed, radio off)"));
+    if (no_radio_) print_("radio        the home radio");
+    else print_(std::string("radio        ") + radio_.model + ", IC: " + radio_.certification + (label_ok_ ? "" : " (label not confirmed, radio off)"));
     print_(std::string("time         ") + (!now() ? "not set" : std::to_string(now()) + (sure_ ? "" : " (estimated after a restart)")));
     if (updater_.running())
       print_("firmware     " + version_name(updater_.version()) + (updater_.ready() ? ", update waiting for a restart" : updater_.percent() ? ", getting an update: " + std::to_string(updater_.percent()) + "%" : ""));

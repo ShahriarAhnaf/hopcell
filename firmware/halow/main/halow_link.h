@@ -1,4 +1,4 @@
-// Sends and receives plain HaLow frames. No internet addresses are used anywhere, so there is
+// Sends and receives plain HaLow frames. No internet addresses are used over HaLow, so there is
 // nothing here that could be connected to the internet by mistake.
 #pragma once
 #include <stdbool.h>

@@ -52,6 +52,7 @@ enum class Inside : uint8_t {
   speed = 19,    // a test of this link, see speed.h
   pact = 21,     // joined networks and votes, see pact.h
   map = 22,      // the signal map, see signal_map.h and MapStep
+  home = 23,     // a packet from or for somebody who shares a home radio, see home.h
 };
 // The first byte of an Inside::map. A radio only sends give and ask. Towers use all but taken.
 enum class MapStep : uint8_t {
@@ -98,6 +99,9 @@ class Node {
 
   // True only after a person has confirmed the certification number on the radio's label.
   bool may_transmit() const { return label_ok_; }
+  // For a phone on a home radio (home.h): it has no HaLow radio of its own, so there is no label to read.
+  // The home radio's own label was confirmed, or it would not be on a tower.
+  void has_no_radio() { no_radio_ = label_ok_ = true; }
   Time now() const { return clock_ ? clock_ + (seconds_ - clock_at_) : 0; }
   const PublicKey& key() const { return key_.pub; }
   const SigningKey& signing_key() const { return key_; }
@@ -175,7 +179,7 @@ class Node {
 
  private:
   const canada::CertifiedRadio& radio_;
-  bool label_ok_ = false;
+  bool label_ok_ = false, no_radio_ = false;
   std::deque<std::string> events_;
   Time clock_ = 0;
   uint32_t clock_at_ = 0;
@@ -280,6 +284,13 @@ class TowerNode : public Node {
   std::function<void(const Bytes&)> on_mesh_out;
   void mesh_in(const Bytes& packet);
 
+  // People who share one home radio (home.h) each have their own connection here, with their own key. Their
+  // packets come inside the home radio's connection, so a ban on the home radio stops them too.
+  // Such a person's address is made of the radio's address and a number.
+  static constexpr uint8_t max_at_home = 8;    // for each home radio
+  static Peer home_peer(const Peer& radio, uint8_t number) { return "home:" + std::string(1, char(number)) + radio; }
+  static bool at_home(const Peer& p) { return p.size() > 6 && p.compare(0, 5, "home:") == 0; }  // a radio's own address is 6 bytes, or 7 with a U in front
+
  protected:
   void send_update(const Peer& to, const Bytes& plain) override;
   bool idle() const override { return !emergency_open() && seconds_ > 60; }
@@ -352,6 +363,7 @@ class TowerNode : public Node {
   Links::iterator next_hop(const Person& p, const Id& id);
   bool lives_here(const Id& id) { return link_of(id) != links_.end() || people_.at(id).hops == 0; }
   void send_inside(Links::iterator to, const Bytes& plain);
+  void on_home(const Peer& radio, Reader& r);
   void connect(const Peer& from, const Session& s, bool ours);
   void remember(const Credential& c);
   void send_person(Links::iterator to, const Id& person);
@@ -486,6 +498,7 @@ class RadioNode : public Node {
   Registration registration() const;
   bool has_key() const { return radio_.credential.has_value(); }
   void ask_now() { if (!link_) stop(0); }  // for a key, or to join, without waiting for the next try
+  void look_again() { stop(0); }           // the way to the tower changed: join again
   bool emergency_open() const { return emergency_until_ > now(); }
   std::string tower_name() const { return link_ ? link_->session().peer.pass.name : ""; }
   PublicKey tower_key() const { return link_ ? link_->session().peer.pass.key : PublicKey{}; }  // zeros: no tower
@@ -522,6 +535,10 @@ class RadioNode : public Node {
   std::function<void(const Bytes&)> on_mesh;
   std::function<void(const Bytes&)> on_app_update;  // update steps for the app, whose address is "app"
   bool send_mesh(const Bytes& packet);  // false if there is no tower to pass it to
+  // For the people who share this radio at home (home.h): one of their packets to the tower, and one back.
+  static constexpr size_t max_home = 1370;  // with what goes around it, it still fits in one HaLow packet
+  bool send_home(uint8_t number, const Bytes& packet);
+  std::function<void(uint8_t number, const Bytes&)> on_home;
   bool send_box(const Id& to, const Bytes& body) override;
   // The tower's bulletin board. False if there is no tower. An older tower never answers.
   bool read_board();

@@ -73,6 +73,7 @@ class TowerJoin {
   TowerJoin& operator=(const TowerJoin&) = delete;
 
   std::optional<Bytes> on_hello(const Bytes& hello);
+  void through(const std::string& radio) { through_ = radio; }  // the home radio it comes through, for whoever approves it
   // `answer` is what to send back; empty if the radio proved nothing and should be ignored.
   Result on_proof(const Bytes& proof, Time now, Bytes& answer);
   const std::optional<Session>& session() const { return session_; }
@@ -84,6 +85,7 @@ class TowerJoin {
  private:
   Result handle(const Bytes& plain, const Arr<32>& signed_hash, Time now, bool& proven, Bytes& new_key);
   Tower& tower_;
+  std::string through_;
   int step_ = 0;
   bool home_ = true;  // it says it belongs to this network
   Arr<32> transcript_{}, base_{};

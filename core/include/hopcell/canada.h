@@ -16,7 +16,7 @@ inline constexpr CertifiedRadio halow_radios[] = {
     {"Quectel FGH100M-H", "10224A-026FGH100MH", "bcf_fgh100mhaamd.bin"},
 };
 
-// The processor's own radio is used for Bluetooth to the phone app, so it must be certified too.
+// The processor's own radio is used for Bluetooth to the phone app, and for the home's WiFi if that is turned on, so it must be certified too.
 // A program can't tell these apart from other ESP32-S3 boards: check the label.
 inline constexpr CertifiedRadio processors[] = {
     {"Espressif ESP32-S3-WROOM-1", "21098-ESPS3WROOM1", ""},

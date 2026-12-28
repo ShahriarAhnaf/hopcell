@@ -176,6 +176,8 @@ Result TowerJoin::handle(const Bytes& plain, const Arr<32>& before, Time now, bo
     q.note = r.text(AccessRequest::max_note);
     q.hardware = tag;
     if (!r.done()) return Result::malformed;
+    // The tower says this itself: it can't be left out or made up.
+    if (!through_.empty()) q.note = ("Through the home radio of " + through_ + (q.note.empty() ? "" : ". " + q.note)).substr(0, AccessRequest::max_note);
     if (!verify(q.key, radio_domain, signed_part, sig)) return Result::bad_signature;
     proven = true;
     if (tower_.pact && tower_.pact->tag_barred(tag)) return Result::banned;

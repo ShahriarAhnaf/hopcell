@@ -20,6 +20,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "halow_link.h"
+#include "home_wifi.h"
 #include "hopcell/handset.h"
 #include "hopcell/parts.h"
 #include "hopcell/advert.h"
@@ -292,6 +293,16 @@ extern "C" void app_main() {
     settings = handset.get();
   }
 
+  // One radio for a whole household, if its owner turns that on.
+  std::unique_ptr<Household> house;
+  if (radio) {
+    house = std::make_unique<Household>(flash, *radio, *handset, print);
+    house->load();
+    house->rssi = halow_rssi;
+    house->on_wifi = [&] { home_wifi_apply(print); };
+    home_wifi_use(*house);
+  }
+
   // What this board has, for "role". A part that can answer has to: its pins alone prove nothing. Just
   // after a start, one that is silent gets the benefit of the doubt.
   std::function<bool()> lora_answers = [] { return false; };
@@ -344,6 +355,7 @@ extern "C" void app_main() {
       if (rest == "off") save("uplink", {});
       else if (mac && mac->size() == 6) save("uplink", *mac);
       else print((has_uplink ? "Joins the tower at " + to_hex(*uplink) : std::string("Doesn't join another tower")) + ". Use: uplink <the other tower's address>, or uplink off");
+    } else if (house && house->command(word, rest)) {
     } else if (word == "restart") {
       restart_reason = "Asked for.";
     } else {
@@ -368,7 +380,7 @@ extern "C" void app_main() {
   LoraModem modem([](const Bytes& b) { board_lora_write(b); },
                   [&](const Bytes& packet, int snr) {
                     settings->saw_lora(packet, modem.rssi(), snr, uint32_t(esp_timer_get_time() / 1000000));
-                    if (handset) handset->heard_lora(packet, snr, modem.rssi());
+                    if (handset) { handset->heard_lora(packet, snr, modem.rssi()); house->heard_lora(packet, snr, modem.rssi()); }
                     else tower->mesh_in(packet);
                   });
   modem.use(settings->lora);
@@ -390,7 +402,11 @@ extern "C" void app_main() {
   lora_answers = [&] { return modem.working(); };
   settings->lora_works = [&] { return has_lora && modem.working(); };
   if (tower && has_lora) tower->on_mesh_out = [&](const Bytes& b) { modem.send(b); };
-  if (handset && has_lora) handset->lora_send = [&](const Bytes& b) { if (!modem.working()) return false; modem.send(b); return true; };
+  if (handset && has_lora) {
+    house->lora_send = [&](const Bytes& b) { if (!modem.working()) return false; modem.send(b); return true; };
+    // The radio can't hear itself, so the household's phones get its own packets from here.
+    handset->lora_send = [&](const Bytes& b) { if (!house->lora_send(b)) return false; house->heard_lora(b, 0, 0); return true; };
+  }
 
   // Recordings made with the radio's own microphone.
   bool emergency_recording = false, live = false;
@@ -505,7 +521,7 @@ extern "C" void app_main() {
 
   std::string line;
   Bytes shouted;
-  bool too_long = false, checked = false;
+  bool too_long = false, checked = false, wifi_begun = false;
   uint32_t last = UINT32_MAX, next_try = 0;
   for (;;) {
     Event* e = nullptr;
@@ -538,6 +554,7 @@ extern "C" void app_main() {
     }
     while (!to_phone.empty() && bluetooth_send(to_phone.front().data(), to_phone.front().size())) to_phone.pop_front();
     board_poll();
+    home_wifi_poll();
     if (const uint32_t c = bluetooth_new_code()) settings->guessed(c);
     const uint32_t ms = uint32_t(esp_timer_get_time() / 1000);
     settings->box.poll(ms);
@@ -566,6 +583,12 @@ extern "C" void app_main() {
     node->tick(now);
     if (handset) handset->tick(now);
     if (panel) panel->tick(now);
+    if (house) {
+      home_wifi_tick(now);
+      house->tick(now);
+      // After HaLow, which matters more, has taken the memory it needs.
+      if (now >= 10 && !wifi_begun) { wifi_begun = true; home_wifi_apply(print); }
+    }
     if (has_lora) {
       modem.hold(battery_low || (tower ? tower->emergency_open() : radio->emergency_open()));
       modem.tick(now);
