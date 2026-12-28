@@ -549,6 +549,7 @@ void RadioNode::on_inside(const Bytes& plain) {
       const auto c = Credential::decode(r.blob(Credential::max_size));
       // The tower can't invent people: each key is signed by the owner or an admin.
       if (!r.done() || !c || c->pass.role != Role::client || c->pass.key == key_.pub || !trusted(*c)) return;
+      if (on_key) on_key(*c);
       const Id id = c->pass.id();
       const bool known = people_.count(id);
       if (people_.size() >= max_people && !known) {

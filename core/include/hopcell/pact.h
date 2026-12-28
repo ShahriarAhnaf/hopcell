@@ -179,6 +179,8 @@ class Pact {
   // Whether this key is good here: signed by a joined network, in date, and not voted out. `own` is
   // this network's list of bans, on a tower.
   Result check(const Credential& c, Time now, const NoticeStore* own = nullptr) const;
+  // The same for a key that was checked before and is kept without its signatures. Dates are up to the caller.
+  bool still_good(const Id& network, const PublicKey& key) const;
   bool home(const Pass& p) const { return owner_ && p.network == own_; }
   bool joined() const { return networks_.size() > 1; }
   bool knows(const Id& network) const { return networks_.count(network) != 0; }

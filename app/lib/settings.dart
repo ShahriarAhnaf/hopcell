@@ -19,6 +19,7 @@ import 'place.dart';
 import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart';
+import 'signal_map.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;
@@ -87,7 +88,7 @@ class SettingsTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: everything(),
+    listenable: Listenable.merge([everything(), SignalMap.instance]),
     builder: (context, _) {
       final l = Look.of(context);
       final s = _link.status;
@@ -176,6 +177,16 @@ class SettingsTab extends StatelessWidget {
               const SizedBox(height: 14),
             ],
             Panel(children: [
+              // The only switch for it. What it recorded, and how, is in Tools.
+              SwitchListTile(
+                secondary: Icon(Icons.edit_location_outlined, color: l.ink),
+                title: const Text('Signal map'),
+                subtitle: Text(SignalMap.instance.wanted ? SignalMap.instance.state : 'Always records how well LoRa and HaLow work where you go'),
+                value: SignalMap.instance.wanted,
+                onChanged: (v) async {
+                  if (!await SignalMap.instance.turn(on: v) && context.mounted) say(context, 'Android did not allow it to use your location.');
+                },
+              ),
               row(Icons.notifications_outlined, 'Notifications', noticesInWords(), const NoticesScreen()),
               row(Icons.system_update_alt, 'Updates', hop && (s.updateWaiting || s.updateReady) ? 'A newer version is waiting' : 'App and firmware', const UpdatesScreen()),
               row(Icons.save_outlined, 'Backup', 'Your settings, contacts and channels in a file', const BackupScreen()),

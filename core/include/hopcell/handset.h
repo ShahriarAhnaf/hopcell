@@ -165,13 +165,22 @@ class Handset : public DeviceSettings {
   void next_voice();
   std::optional<uint8_t> place_of(const HeldVoice& v);
 
-  // A call for help over LoRa, to one admin.
-  struct Call { MeshContact admin; std::string text; uint32_t stamp = 0, since = 0, next = 0; uint8_t tries = 0; std::vector<uint32_t> acks; };
+  // An admin this radio can call over LoRa with no tower in reach. There is no limit on how many. This is only what
+  // a call needs, about 90 bytes each when saved. A whole key is more than twice that, and there can be hundreds.
+  struct Admin { PublicKey key{}; std::string name; Id network{}; Time issued = 0, expires = 0; };
+  // A call for help over LoRa, to one admin. The words are the same for everyone: help_ below.
+  struct Call { PublicKey key{}; std::string name; uint32_t stamp = 0, next = 0; uint8_t tries = 0; std::vector<uint32_t> acks; };
   static constexpr uint8_t call_tries = 5;
   static constexpr uint32_t call_again = 30;
-  static constexpr size_t max_admins = 8;
+  // Seconds between two calls. After the first ones there is more room, or a network with many admins would fill
+  // the channel for minutes: every repeater passes each call on, and nobody else could get through, answers included.
+  static constexpr uint32_t call_gap = 2, call_gap_many = 5;
+  static constexpr size_t first_calls = 8;
+  static constexpr uint32_t save_admins_after = 30;    // many can come at once: one write for all of them
   bool lora_ready() const { return lora_send && (!lora_works || lora_works()); }
   void remember_admin(const Credential& c);
+  void load_admins();
+  void save_admins();
   void call_over_lora(const std::string& place);
   void call_again_over_lora();
 
@@ -214,8 +223,14 @@ class Handset : public DeviceSettings {
   size_t voice_memory_ = 1 << 20;
   std::optional<MessageId> voice_going_;               // one at a time: Bluetooth is slow
   uint32_t voice_since_ = 0;
-  std::vector<Credential> admins_;                     // kept, so an emergency works with no tower
+  std::vector<Admin> admins_;                          // kept, so an emergency works with no tower
+  uint32_t save_admins_at_ = 0;                        // 0: nothing to save
+  std::optional<uint32_t> admins_saved_;
   std::vector<Call> calls_;
+  std::string help_;                                   // what the calls say
+  uint32_t help_stamp_ = 0, help_since_ = 0;           // the last stamp that was used, and when the calls started
+  size_t calls_made_ = 0;
+  uint8_t hello_ = 0xFF;                               // the round in which this radio last said who it is
   void announce();
   uint32_t announce_at_ = 0;  // 0: not chosen yet
   uint32_t last_call_ = 0;

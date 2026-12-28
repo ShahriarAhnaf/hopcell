@@ -347,7 +347,7 @@ class CanadaMap extends ChangeNotifier {
   CanadaMap._();
   static final CanadaMap instance = CanadaMap._();
 
-  static const closest = 15, most = 2000; // the last zoom it has, and squares in one download
+  static const closest = 15, farthest = 11, most = 4000; // the last zoom it has, the least detail worth saving, and squares in one download
   static const thanks = 'Contains information licensed under the Open Government Licence – Canada';
   static const _from = 'https://maps-cartes.services.geo.ca/server2_serveur2/rest/services/BaseMaps';
   http.Client client = http.Client();
@@ -375,13 +375,34 @@ class CanadaMap extends ChangeNotifier {
   }
 
   /// How many squares, without making the list: a whole country would be millions.
-  static double count(LatLngBounds b) {
+  static double count(LatLngBounds b, {int to = closest}) {
     double y(double lat) {
       final r = lat.clamp(-85.0, 85.0) * pi / 180;
       return (1 - log(tan(r) + 1 / cos(r)) / pi) / 2;
     }
 
-    return (b.east - b.west) / 360 * (1 << closest) * (y(b.south) - y(b.north)) * (1 << closest) * 4 / 3;
+    return (b.east - b.west) / 360 * (1 << to) * (y(b.south) - y(b.north)) * (1 << to) * 4 / 3;
+  }
+
+  /// How close an area can be saved. One zoom closer is four times as many squares: a whole region in full detail
+  /// would be a gigabyte, so a larger area gets less detail. Null: too big even for that.
+  static int? detail(LatLngBounds b) => [for (var z = closest; z >= farthest; z--) z].where((z) => count(b, to: z) <= most).firstOrNull;
+
+  /// A saved square from further away, cut out and made bigger, for a place that isn't saved as close as this.
+  Future<Uint8List?> coarser(TileCoordinates c, {required bool words}) async {
+    for (var up = 1; up <= closest - 5 && c.z - up >= 5; up++) {
+      final n = 1 << up, f = await file(TileCoordinates(c.x ~/ n, c.y ~/ n, c.z - up), words: words);
+      if (!await f.exists()) continue;
+      final from = (await (await ui.instantiateImageCodec(await f.readAsBytes())).getNextFrame()).image;
+      final wide = from.width / n, high = from.height / n, drawing = ui.PictureRecorder();
+      ui.Canvas(drawing).drawImageRect(from, ui.Rect.fromLTWH(c.x % n * wide, c.y % n * high, wide, high), const ui.Rect.fromLTWH(0, 0, 256, 256), ui.Paint()..filterQuality = ui.FilterQuality.medium);
+      final to = await drawing.endRecording().toImage(256, 256);
+      final png = await to.toByteData(format: ui.ImageByteFormat.png);
+      from.dispose();
+      to.dispose();
+      return png?.buffer.asUint8List();
+    }
+    return null;
   }
 
   Future<Uint8List> load(TileCoordinates c, {required bool words, bool keep = false}) async {
@@ -400,7 +421,7 @@ class CanadaMap extends ChangeNotifier {
 
   Future<void> save(LatLngBounds b) async {
     if (busy) return;
-    final todo = squares(b);
+    final todo = squares(b, to: detail(b) ?? farthest);
     done = failed = 0;
     wanted = todo.length;
     _stop = false;
@@ -461,6 +482,7 @@ class _Square extends ImageProvider<_Square> {
       return await decode(await ui.ImmutableBuffer.fromUint8List(await CanadaMap.instance.load(c, words: words)));
     } catch (_) {
       scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this)); // tried again later
+      if (await CanadaMap.instance.coarser(c, words: words) case final png?) return decode(await ui.ImmutableBuffer.fromUint8List(png));
       rethrow;
     }
   }

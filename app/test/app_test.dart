@@ -2090,7 +2090,12 @@ void main() {
       final all = CanadaMap.squares(b);
       expect(all.where((c) => c.z == 5).length, 1);
       expect(CanadaMap.count(b), closeTo(all.length, all.length * .8));
-      expect(CanadaMap.count(LatLngBounds(const LatLng(45, -110), const LatLng(55, -100))), greaterThan(CanadaMap.most));
+      // A large area gets less detail, and half a continent is too much.
+      expect(CanadaMap.detail(b), CanadaMap.closest);
+      final region = LatLngBounds(const LatLng(50.2, -105.2), const LatLng(51.4, -103.8)), close = CanadaMap.detail(region)!;
+      expect(close, inInclusiveRange(CanadaMap.farthest, CanadaMap.closest - 1));
+      expect(CanadaMap.squares(region, to: close).length, lessThan(CanadaMap.most * 1.2));
+      expect(CanadaMap.detail(LatLngBounds(const LatLng(45, -110), const LatLng(55, -100))), isNull);
       map.client = MockClient((r) async {
         asked.add(r.url);
         return http.Response.bytes([1, 2, 3], r.url.path.contains('/9/') ? 404 : 200, headers: {'content-type': 'image/png'});
@@ -2105,6 +2110,18 @@ void main() {
       expect(await map.load(one, words: true), [1, 2, 3]);
       await expectLater(map.load(const TileCoordinates(0, 0, 9), words: false), throwsA(anything));
       expect(await map.size(), (all.length - map.failed) * 6);
+      // Closer than what is saved: a part of the square further away, made bigger. This one is red on its right half.
+      final half = img.Image(width: 256, height: 256);
+      for (final p in half) {
+        p.setRgb(p.x < 128 ? 0 : 255, 0, 0);
+      }
+      const far = TileCoordinates(1000, 1000, 12);
+      await (await CanadaMap.file(far, words: false)).writeAsBytes(img.encodePng(half));
+      for (final (x, red) in [(4000, 0), (4003, 255)]) {
+        final p = img.decodePng((await map.coarser(TileCoordinates(x, 4001, 14), words: false))!)!;
+        expect((p.width, p.getPixel(128, 128).r), (256, red));
+      }
+      expect(await map.coarser(const TileCoordinates(9, 9, 14), words: false), isNull);
       await map.remove();
       expect(await map.size(), 0);
     });
@@ -2194,7 +2211,8 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(place, (c) async => c.method == 'allow' || c.method == 'watch' ? true : null);
     });
     tearDown(() {
-      SignalMap.instance.stop();
+      SignalMap.instance.end();
+      mesh.saved.app.remove('mapOn');
       RangeTest.instance.stop();
       PhoneGps.instance.end();
       radio
@@ -2342,6 +2360,106 @@ void main() {
       expect(m.mine.length, 2);
       m.clear();
       expect(m.mine, isEmpty);
+      await leave(t);
+    });
+    testWidgets('the signal map is one switch, and stays on', (t) async {
+      final m = SignalMap.instance;
+      PhoneGps.instance.start();
+      m.begin();
+      await connect(t);
+      radio.status(tower: false);
+      await t.pumpWidget(app(shell(4)));
+      await t.pump(const Duration(seconds: 1));
+      expect((m.wanted, m.isOn), (false, false)); // never without being asked
+      final tile = find.widgetWithText(SwitchListTile, 'Signal map');
+      await t.ensureVisible(tile);
+      await tap(t, tile);
+      await t.pump(const Duration(seconds: 1));
+      expect((m.wanted, m.isOn, m.state), (true, true, 'On. It waits for your location'));
+      await gps(t, 51.02);
+      expect(m.state, 'On. It records LoRa and HaLow');
+      // One recording for both.
+      radio.say([0xDB, 0, 1, 1, 3, -71 & 255, 7, 7, 7]);
+      radio.say([0x88, 28, -96 & 255, 0x15, 2, 0x11, 4, 1, 2, 3]);
+      expect({for (final s in m.mine) s.halow}, {true, false});
+      // The app is closed and opened: nobody has to start it.
+      m.stop();
+      expect(m.isOn, isFalse);
+      radio.status(tower: false);
+      await t.pump(const Duration(seconds: 1));
+      expect(m.isOn, isTrue);
+      // In one place the GPS is asked less often, and at once more often after moving.
+      final now = DateTime.now();
+      await gps(t, 51.03);
+      m.rest(now);
+      m.rest(now.add(const Duration(minutes: 6)));
+      expect(m.pace, 30);
+      await gps(t, 51.04);
+      m.rest(now.add(const Duration(minutes: 7)));
+      expect(m.pace, 5);
+      // Without a radio it waits, and goes on when the radio is back.
+      await mesh.disconnect();
+      await t.pump(const Duration(seconds: 1));
+      m.rest(now.add(const Duration(minutes: 8)));
+      expect(m.isOn, isTrue);
+      m.rest(now.add(const Duration(minutes: 19)));
+      expect((m.wanted, m.isOn, m.state), (true, false, 'On. It waits for your radio'));
+      await connect(t);
+      expect(m.isOn, isTrue);
+      await t.ensureVisible(tile);
+      await tap(t, tile);
+      await t.pump(const Duration(seconds: 1));
+      radio.status(tower: false);
+      await t.pump(const Duration(seconds: 1));
+      expect((m.wanted, m.isOn), (false, false));
+      m.clear();
+      m.end();
+      await leave(t);
+    });
+    testWidgets('the signal map with LoRa only: no tower, and it stays on the phone', (t) async {
+      radio.hopcell = false;
+      addTearDown(() => radio.hopcell = true);
+      final m = SignalMap.instance;
+      PhoneGps.instance.start();
+      m.begin();
+      await connect(t);
+      expect(await m.turn(on: true), isTrue);
+      m.way = MapWay.listen;
+      await gps(t, 51.02);
+      expect(m.state, 'On. It records LoRa');
+      radio.say([0x88, 28, -96 & 255, 0x15, 2, 0x11, 4, 1, 2, 3]);
+      expect((m.mine.single.main, m.mine.single.halow), (Found.heard, false));
+      expect(m.at(const LatLng(51.02, -104.03)), isNotNull); // on the map, without any tower
+      expect(m.whyNot, startsWith('No tower is needed'));
+      expect(radio.sent.where((f) => f[0] == 0xE7), isEmpty);
+      await m.turn(on: false);
+      m.clear();
+      m.end();
+      await leave(t);
+    });
+    testWidgets('phones get the map of the towers by themselves', (t) async {
+      final m = SignalMap.instance;
+      m.begin();
+      await connect(t);
+      radio.version = 8;
+      for (var i = 0; i < 20; i++) {
+        final s = Square(56100 + i, -80000, Found.twoWay.bit, 30, const [9], dayOf(DateTime.now()));
+        radio.towerMap[s.key] = s;
+      }
+      radio.status(tower: false, connected: false);
+      await t.pump(const Duration(seconds: 2));
+      expect(m.towers, isEmpty); // no tower in range
+      radio.status(tower: false);
+      for (var i = 0; i < 12; i++) {
+        await t.pump(const Duration(milliseconds: 100));
+      }
+      expect((m.wanted, m.isOn, m.towers.length), (false, false, 20)); // it records nothing, and has the map
+      // Not again with every word from the radio.
+      radio.sent.clear();
+      radio.status(tower: false);
+      await t.pump(const Duration(seconds: 1));
+      expect(radio.sent.where((f) => f[0] == 0xE7), isEmpty);
+      m.end();
       await leave(t);
     });
     testWidgets('the signal map records HaLow beside LoRa', (t) async {
@@ -2684,16 +2802,24 @@ void main() {
           ..add(p, near ? Found.twoWay : Found.dropped, near ? -60.0 - (i - 62).abs() : null, [7, 7, 7], DateTime.now(), halow: true);
       }
     }, then: () async {
-      await tap(t, find.byTooltip('Layers'));
-      await t.pump(const Duration(seconds: 1));
-      final choice = find.descendant(of: find.byType(SegmentedButton<bool>), matching: find.text('HaLow')); // the signal pill says it too
-      await t.ensureVisible(choice);
-      await tap(t, choice);
-      expect(SignalMap.instance.showsHalow, isTrue);
+      // The layers are buttons on the map itself. The signal pill has the same words.
+      final things = MapThings.instance, lora = find.widgetWithText(FilterChip, 'LoRa'), halow = find.widgetWithText(FilterChip, 'HaLow'), own = find.widgetWithText(FilterChip, 'Only mine');
+      expect(find.byType(SignalLayer), findsOneWidget);
+      await tap(t, lora); // it was on
+      expect(find.byType(SignalLayer), findsNothing);
+      expect(own, findsNothing);
+      await tap(t, halow);
+      expect((SignalMap.instance.showsHalow, things.shows('signal')), (true, true));
+      expect(find.byType(SignalLayer), findsOneWidget);
+      await tap(t, own);
+      expect((things.shows('signal'), things.shows('coverage')), (false, true));
+      await tap(t, lora);
+      expect((SignalMap.instance.showsHalow, things.shows('coverage')), (false, true)); // still only mine
+      await tap(t, halow);
+      await tap(t, own);
+      expect((SignalMap.instance.showsHalow, things.shows('signal'), things.shows('coverage')), (true, true, false));
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/reach-halow-layers.png'));
       final c = t.element(find.byType(MapTab)), m = SignalMap.instance, both = m.mine.where((s) => s.halow && s.signal != null).first;
-      t.state<NavigatorState>(find.byType(Navigator).first).pop();
-      await t.pump(const Duration(seconds: 1));
       squareSheet(c, [m.mine.firstWhere((s) => !s.halow && s.y == both.y && s.x == both.x), both]);
       await t.pump(const Duration(seconds: 1));
       await t.pump(const Duration(seconds: 1));

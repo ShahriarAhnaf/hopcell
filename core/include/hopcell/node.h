@@ -518,6 +518,7 @@ class RadioNode : public Node {
   std::function<void(const Incoming&)> on_incoming;
   std::function<void(const MessageId&, Progress)> on_progress;
   std::function<void(const Id&)> on_person;
+  std::function<void(const Credential&)> on_key;        // every good key a tower tells about, also when people_ is full
   std::function<void(const Bytes&)> on_mesh;
   std::function<void(const Bytes&)> on_app_update;  // update steps for the app, whose address is "app"
   bool send_mesh(const Bytes& packet);  // false if there is no tower to pass it to

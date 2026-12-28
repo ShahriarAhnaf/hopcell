@@ -403,11 +403,7 @@ void Handset::start() {
     p.name = r.text(32);
     if (r.done() && p.type >= Place::everyone && p.type <= Place::group) talk_ = p;
   }
-  if (const auto a = storage_.get("admins")) {
-    Reader r(*a);
-    while (r.ok() && !r.done() && admins_.size() < max_admins)
-      if (const auto c = Credential::decode(r.blob(Credential::max_size)); r.ok() && c) admins_.push_back(*c);
-  }
+  load_admins();
   node_.hold_voice(true);
   mesh.on_contact = [this](const MeshContact& c, bool is_new) {
     if (is_new) contact_frame(0x8A, c);
@@ -425,10 +421,21 @@ void Handset::start() {
     if (on_signal) on_signal(Signal::message, 0);
     channel_for_app(uint8_t(i), stamp, text, h);
   };
+  mesh.others = [this](uint8_t first) {
+    std::vector<MeshContact> all;
+    for (const Admin& a : admins_) {
+      if (a.key[0] != first || !node_.pact().still_good(a.network, a.key)) continue;
+      MeshContact c;
+      c.key = a.key;
+      c.name = a.name;
+      all.push_back(c);
+    }
+    return all;
+  };
   mesh.on_ack = [this](uint32_t ack) {
     const auto call = std::find_if(calls_.begin(), calls_.end(), [&](const Call& c) { return std::count(c.acks.begin(), c.acks.end(), ack) > 0; });
     if (call != calls_.end()) {
-      print_("Your call for help reached " + printable(call->admin.name) + " over LoRa.");
+      print_("Your call for help reached " + printable(call->name) + " over LoRa.");
       calls_.erase(call);
       if (on_signal) on_signal(Signal::sent, 0);
       return;
@@ -451,11 +458,11 @@ void Handset::start() {
     f.insert(f.end(), b.begin(), b.end());
     frame(f);
   };
+  node_.on_key = [this](const Credential& c) { remember_admin(c); };
   node_.on_person = [this](const Id& id) {
     if (!met_.count(id)) met_[id] = node_.now();
     const auto p = node_.people().find(id);
     if (p == node_.people().end()) return;
-    remember_admin(p->second);
     Bytes b{0x80};
     add(b, p->second.pass.key);
     frame(b);
@@ -508,6 +515,7 @@ void Handset::tick(uint32_t seconds) {
   while (!expected_.empty() && seconds_ - expected_.front().since > 24 * 3600) expected_.pop_front();
   if (hopcell_app_ && (tower_heard_ || seconds_ - last_status_ >= 5)) status_for_app();
   next_voice();
+  if (save_admins_at_ && seconds_ >= save_admins_at_) save_admins();
   call_again_over_lora();
   announce();
   box.tick(seconds);
@@ -650,71 +658,137 @@ void Handset::emergency_held() {
 //
 // The network's own message needs a tower. This one also goes over LoRa, as an ordinary private
 // MeshCore message to each admin, so it can get through where there is none.
+//
+// It goes to every admin of the network and of those joined with it, however many. What that asks for:
+// - MeshCore has no message to a group of keys. A channel would do, but anyone with its secret could read where
+//   somebody in trouble is. So it is one message each, in rounds: everyone gets a first one before anyone
+//   gets a second. The admins of the person's own network come first in each round.
+// - The radio must know their keys. Towers tell about everyone they have met, and the radio saves the admins.
+//   The signed list of admins (Pact) can't be used for that: it has only a part of each key.
 
 void Handset::remember_admin(const Credential& c) {
-  const auto old = std::find_if(admins_.begin(), admins_.end(), [&](const Credential& x) { return x.pass.key == c.pass.key; });
+  const auto old = std::find_if(admins_.begin(), admins_.end(), [&](const Admin& x) { return x.key == c.pass.key; });
   const bool admin = c.pass.level == Level::admin;
-  if (old == admins_.end() ? !admin : admin && old->encode() == c.encode()) return;
-  if (old != admins_.end()) admins_.erase(old);
+  if (old == admins_.end() ? !admin : c.pass.issued < old->issued) return;  // nothing to do with it, or older news
   if (admin) {
-    if (admins_.size() >= max_admins) {
-      // Only somebody who is no longer on the list of people makes room. If each new admin did, a network with
-      // more of them would write to the flash all day and wear it out.
-      const auto gone = std::find_if(admins_.begin(), admins_.end(), [&](const Credential& x) { return !node_.people().count(x.pass.id()); });
-      if (gone == admins_.end()) return;
-      admins_.erase(gone);
-    }
-    admins_.push_back(c);
+    const Admin a{c.pass.key, c.pass.name, c.pass.network, c.pass.issued, c.pass.expires};
+    if (old == admins_.end()) admins_.push_back(a);
+    else if (old->issued == a.issued && old->expires == a.expires && old->name == a.name && old->network == a.network) return;
+    else *old = a;
+  } else {
+    admins_.erase(old);
   }
+  // The first one is saved at once, as the radio may be switched off any moment. Those that come right after it are
+  // written together: the flash wears out if it's written for each of hundreds.
+  if (save_admins_at_) return;
+  if (!admins_saved_ || seconds_ - *admins_saved_ >= save_admins_after) save_admins();
+  else save_admins_at_ = seconds_ + save_admins_after;
+}
+
+// Starts with 0xFFFF. Up to 2026.12.27-1 there were at most 8 whole keys instead, each with its length in front,
+// which is never that long. They are still read.
+void Handset::load_admins() {
+  const auto b = storage_.get("admins");
+  if (!b) return;
+  Reader r(*b);
+  if (b->size() >= 2 && (*b)[0] == 0xFF && (*b)[1] == 0xFF) {
+    r.u16();
+    while (r.ok() && !r.done()) {
+      Admin a;
+      a.key = r.arr<32>();
+      a.name = r.text(Pass::max_name);
+      a.network = r.arr<16>();
+      a.issued = r.u32();
+      a.expires = r.u32();
+      if (r.ok()) admins_.push_back(a);
+    }
+  } else {
+    while (r.ok() && !r.done())
+      if (const auto c = Credential::decode(r.blob(Credential::max_size)); r.ok() && c) remember_admin(*c);
+  }
+}
+
+void Handset::save_admins() {
+  save_admins_at_ = 0;
+  admins_saved_ = seconds_;
+  // Those whose key ran out long ago only take up room.
+  const Time now = node_.now();
+  if (now) admins_.erase(std::remove_if(admins_.begin(), admins_.end(), [&](const Admin& a) { return a.expires < now && now - a.expires > 30 * 86400; }), admins_.end());
   Writer w;
-  for (const Credential& a : admins_) w.blob(a.encode());
-  storage_.put("admins", w.out);
+  w.u16(0xFFFF);
+  for (const Admin& a : admins_) {
+    w.arr(a.key);
+    w.text(a.name);
+    w.arr(a.network);
+    w.u32(a.issued);
+    w.u32(a.expires);
+  }
+  if (!storage_.put("admins", w.out)) print_("NOT SAVED: whom to call for help over LoRa. The memory may be full or damaged.");
 }
 
 void Handset::call_over_lora(const std::string& place) {
   if (!node_.owner()) return;
+  // Pressed again before everyone was called: those who weren't yet come first, or they never would be.
+  std::set<PublicKey> left;
+  for (const Call& c : calls_) if (!c.tries) left.insert(c.key);
   calls_.clear();
-  for (const Credential& a : admins_) {
-    if (a.pass.key == node_.key() || node_.pact().check(a, std::max(node_.now(), a.pass.issued)) != Result::ok) continue;
+  for (const Admin& a : admins_) {
+    // Without a clock, its own dates are the best guess, as everywhere on the radio.
+    if (a.key == node_.key() || std::max(node_.now(), a.issued) >= a.expires || !node_.pact().still_good(a.network, a.key)) continue;
     Call c;
-    const MeshContact* known = mesh.find(a.pass.key.data(), 32);
-    if (known) c.admin = *known;
-    c.admin.key = a.pass.key;
-    c.admin.name = a.pass.name;
-    if (!known && !mesh.put(c.admin)) continue;
-    c.text = RadioNode::help_text(node_.name(), place);
-    c.stamp = node_.now() ? node_.now() : seconds_ + 1;
-    c.since = seconds_;
+    c.key = a.key;
+    c.name = a.name;
     calls_.push_back(c);
   }
+  const Id home = network_id(*node_.owner());
+  std::set<PublicKey> own;
+  for (const Admin& a : admins_) if (a.network == home) own.insert(a.key);
+  std::stable_sort(calls_.begin(), calls_.end(), [&](const Call& a, const Call& b) {
+    return std::make_pair(left.count(a.key), own.count(a.key)) > std::make_pair(left.count(b.key), own.count(b.key));
+  });
+  help_ = RadioNode::help_text(node_.name(), place);
+  // Each gets its own stamp. A MeshCore receipt is worked out from the words, the stamp and the sender, not from who
+  // got it: with the same stamp, the first answer would count for somebody else, who then isn't called any more.
+  help_stamp_ = std::max(help_stamp_, node_.now() ? node_.now() : seconds_ + 1);
+  for (Call& c : calls_) c.stamp = help_stamp_++;
+  help_since_ = seconds_;
+  calls_made_ = 0;
+  hello_ = 0xFF;
   if (lora_ready() && !calls_.empty()) print_("Calling for help over LoRa too: " + std::to_string(calls_.size()) + (calls_.size() == 1 ? " admin." : " admins."));
 }
 
 void Handset::call_again_over_lora() {
-  if (calls_.empty() || (last_call_ && seconds_ - last_call_ < 2)) return;
+  if (calls_.empty() || (last_call_ && seconds_ - last_call_ < (calls_made_ < first_calls ? call_gap : call_gap_many))) return;
   if (!lora_ready() && !node_.connected()) {  // nothing to send it with. The tries are kept for later
-    calls_.erase(std::remove_if(calls_.begin(), calls_.end(), [&](const Call& c) { return seconds_ - c.since > 24 * 3600; }), calls_.end());
+    if (seconds_ - help_since_ > 24 * 3600) calls_.clear();
     return;
   }
-  const auto c = std::find_if(calls_.begin(), calls_.end(), [&](const Call& x) { return seconds_ >= x.next; });
+  // The one with the fewest tries, of those whose turn it is.
+  auto c = calls_.end();
+  for (auto x = calls_.begin(); x != calls_.end(); ++x)
+    if (seconds_ >= x->next && (c == calls_.end() || x->tries < c->tries)) c = x;
   if (c == calls_.end()) return;
   last_call_ = seconds_;
   if (c->tries >= call_tries) {
-    print_("No answer over LoRa from " + printable(c->admin.name) + ".");
+    print_("No answer over LoRa from " + printable(c->name) + ".");
     calls_.erase(c);
     return;
   }
   // Their radio can only read it if it knows who we are. The place isn't in this: anyone can read it.
-  const bool first = c == calls_.begin();
-  if (first && (c->tries == 0 || c->tries == 2)) {
+  if ((c->tries == 0 || c->tries == 2) && c->tries != hello_) {
+    hello_ = c->tries;
     mesh.advert_now(node_.name());
     announce_at_ = seconds_ + announce_every;
   }
+  MeshContact to;
+  MeshContact* known = mesh.find(c->key.data(), 32);
   // The way there may have changed: from the third try on, it goes every way.
-  if (c->tries >= 2)
-    if (MeshContact* m = mesh.find(c->admin.key.data(), 32)) { m->path_len = MeshContact::no_path; m->path.clear(); }
-  if (const auto s = mesh.send_text(c->admin.key, c->text, c->stamp, c->tries)) c->acks.push_back(s->ack);
+  if (known && c->tries >= 2) { known->path_len = MeshContact::no_path; known->path.clear(); }
+  if (known) to = *known;
+  to.key = c->key;
+  if (const auto s = mesh.send_text(to, help_, c->stamp, c->tries)) c->acks.push_back(s->ack);
   c->tries++;
+  calls_made_++;
   c->next = seconds_ + call_again;
 }
 

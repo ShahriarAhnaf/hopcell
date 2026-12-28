@@ -267,8 +267,12 @@ void Mesh::route(const MeshContact& c, uint8_t type, const Bytes& body) {
 
 std::optional<Mesh::Sent> Mesh::send_text(const PublicKey& to, const std::string& text, uint32_t stamp, uint8_t attempt) {
   const MeshContact* c = find(to.data(), to.size());
-  if (!c || text.empty() || text.size() > max_text - (attempt > 3 ? 2 : 0)) return std::nullopt;
-  const auto secret = secret_with(to);
+  return c ? send_text(*c, text, stamp, attempt) : std::nullopt;
+}
+
+std::optional<Mesh::Sent> Mesh::send_text(const MeshContact& c, const std::string& text, uint32_t stamp, uint8_t attempt) {
+  if (text.empty() || text.size() > max_text - (attempt > 3 ? 2 : 0)) return std::nullopt;
+  const auto secret = secret_with(c.key);
   if (!secret) return std::nullopt;
   Bytes plain;
   le32(plain, stamp);
@@ -277,11 +281,11 @@ std::optional<Mesh::Sent> Mesh::send_text(const PublicKey& to, const std::string
   Bytes proof = plain;
   proof.insert(proof.end(), key_.pub.begin(), key_.pub.end());
   if (attempt > 3) { plain.push_back(0); plain.push_back(attempt); }
-  Bytes body{to[0], key_.pub[0]};
+  Bytes body{c.key[0], key_.pub[0]};
   const Bytes locked = lock(*secret, plain);
   body.insert(body.end(), locked.begin(), locked.end());
-  route(*c, T_TEXT, body);
-  return Sent{le32(sha256(proof).data()), c->path_len == MeshContact::no_path};
+  route(c, T_TEXT, body);
+  return Sent{le32(sha256(proof).data()), c.path_len == MeshContact::no_path};
 }
 
 bool Mesh::send_channel(size_t i, const std::string& name, const std::string& text, uint32_t stamp) {
@@ -538,7 +542,21 @@ void Mesh::receive(const Bytes& raw, int snr) {
       if (p->type != T_TEXT && stranger_ && stranger_->key[0] == b[1]) {
         const auto secret = secret_with(stranger_->key);
         const auto plain = secret ? unlock(*secret, b.data() + 2, b.size() - 2) : std::nullopt;
-        if (plain) on_private(*p, *stranger_, *plain, *secret, heard);
+        if (plain) { on_private(*p, *stranger_, *plain, *secret, heard); return; }
+      }
+      if (!others) return;
+      for (MeshContact& c : others(b[1])) {
+        if (find(c.key.data(), 32)) continue;  // tried above
+        const auto secret = secret_with(c.key);
+        const auto plain = secret ? unlock(*secret, b.data() + 2, b.size() - 2) : std::nullopt;
+        if (!plain) continue;
+        MeshContact* from = &c;
+        if (p->type == T_TEXT && !((*plain)[4] >> 2) && put(c)) {
+          from = find(c.key.data(), 32);
+          if (on_contact) on_contact(*from, true);
+        }
+        on_private(*p, *from, *plain, *secret, heard);
+        return;
       }
       return;
     }

@@ -18,6 +18,7 @@ import 'old.dart';
 import 'place.dart';
 import 'range.dart';
 import 'safety.dart';
+import 'signal_map.dart';
 
 final _link = HopCellLink.instance;
 final _radio = _link.radio;
@@ -38,6 +39,7 @@ Future<void> main() async {
   Links.instance.start();
   LoraScan.instance.start();
   SosFollow.instance.start();
+  SignalMap.instance.begin();
   unawaited(bringOld(_radio));
   _radio.reconnect();
   runApp(const HopCellApp());

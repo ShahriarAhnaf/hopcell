@@ -17,7 +17,6 @@ import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart' show askText;
 import 'settings.dart';
-import 'signal_map.dart';
 import 'terrain.dart';
 
 final _radio = MeshRadio.instance;
@@ -197,7 +196,7 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
   showDragHandle: true,
   isScrollControlled: true,
   builder: (sheet) => ListenableBuilder(
-    listenable: Listenable.merge([_things, Trails.instance, SignalMap.instance]),
+    listenable: Listenable.merge([_things, Trails.instance]),
     builder: (sheet, _) => SafeArea(
       child: SingleChildScrollView(
         child: Column(
@@ -213,25 +212,8 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
               ]),
             ),
             const Divider(height: 1),
-            for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert'), ('signal', 'Signal map'), ('coverage', 'Only what I recorded'), ('links', 'Who hears whom')]) ...[
-              SwitchListTile(title: Text(words), value: _things.shows(layer), onChanged: (v) {
-                _things.show(layer, yes: v);
-                // Two views of the same squares: one at a time.
-                if (v && layer == 'signal') _things.show('coverage', yes: false);
-                if (v && layer == 'coverage') _things.show('signal', yes: false);
-                if (v && layer == 'signal') unawaited(SignalMap.instance.sync().catchError((Object _) {}));
-              }),
-              // One at a time: on top of each other, nobody could tell the colours apart.
-              if (layer == 'coverage' && (_things.shows('signal') || _things.shows('coverage')))
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                  child: SegmentedButton<bool>(
-                    segments: const [ButtonSegment(value: false, label: Text('LoRa')), ButtonSegment(value: true, label: Text('HaLow'))],
-                    selected: {SignalMap.instance.showsHalow},
-                    onSelectionChanged: (v) => SignalMap.instance.showsHalow = v.first,
-                  ),
-                ),
-            ],
+            for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert'), ('links', 'Who hears whom')])
+              SwitchListTile(title: Text(words), value: _things.shows(layer), onChanged: (v) => _things.show(layer, yes: v)),
             const Divider(height: 1),
             _sheetItem(sheet, Icons.route_outlined, 'Trace a path', onTrace),
             _sheetItem(sheet, Icons.draw_outlined, 'Draw a line', onDraw),
@@ -254,9 +236,11 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
 Future<void> saveArea(BuildContext context, LatLngBounds b) async {
   final m = CanadaMap.instance;
   if (m.busy) return say(context, 'It is still saving the last one.');
-  if (CanadaMap.count(b) > CanadaMap.most) return say(context, 'That area is too big. Zoom in first.');
-  final n = CanadaMap.squares(b).length;
-  if (!await sure(context, 'Save this area?', 'It downloads about ${inMegabytes(n * 28000)} with your phone\'s internet. Only Canada is on this map.', 'Save')) return;
+  final close = CanadaMap.detail(b);
+  if (close == null) return say(context, 'That area is too big. Zoom in first.');
+  final n = CanadaMap.squares(b, to: close).length;
+  final less = close < CanadaMap.closest ? ' This area is large, so the smallest streets are left out. For those, zoom in and save that part too.' : '';
+  if (!await sure(context, 'Save this area?', 'It downloads about ${inMegabytes(n * 28000)} with your phone\'s internet. Only Canada is on this map.$less', 'Save')) return;
   _things.canada = true;
   await m.save(b);
   if (context.mounted) say(context, m.failed == 0 ? 'Saved. This area works without internet now.' : '${m.failed} of $n squares did not come in. Save it again to get the rest.');

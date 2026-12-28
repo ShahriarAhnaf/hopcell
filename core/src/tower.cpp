@@ -443,10 +443,12 @@ void TowerNode::remember(const Credential& c) {
   auto i = people_.find(id);
   if (i == people_.end()) {
     if (people_.size() >= max_people) {
-      // Forget whoever has been gone the longest. More are remembered than can be connected.
+      // Forget whoever has been gone the longest. More are remembered than can be connected. Admins go last: radios
+      // learn from this list whom to call for help over LoRa.
       auto oldest = people_.end();
+      const auto rank = [](const Person& x) { return std::make_pair(x.credential.pass.level == Level::admin, x.seen); };
       for (auto p = people_.begin(); p != people_.end(); ++p)
-        if (link_of(p->first) == links_.end() && (oldest == people_.end() || p->second.seen < oldest->second.seen)) oldest = p;
+        if (link_of(p->first) == links_.end() && (oldest == people_.end() || rank(p->second) < rank(oldest->second))) oldest = p;
       if (oldest != people_.end()) forget(Id(oldest->first));
     }
     i = people_.emplace(id, Person{}).first;

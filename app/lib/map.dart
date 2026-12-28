@@ -283,14 +283,19 @@ class _MapTabState extends State<MapTab> {
                     )
                   else ...[
                     const SizedBox(height: 10),
-                    if (middle != null) _tool(l, Icons.my_location, me != null ? 'Go to me' : 'Go to the middle', () => _map.move(middle, 13)),
-                    _tool(l, Icons.layers_outlined, 'Layers', () => layersSheet(
-                      context,
-                      onTrace: () => _begin(way: []),
-                      onDraw: () => _begin(drawing: []),
-                      onSave: () => unawaited(saveArea(context, _map.camera.visibleBounds)),
-                    )),
-                    if (LiveShare.instance.isOn) _tool(l, Icons.location_off_outlined, 'Stop sharing where I am', () => unawaited(LiveShare.instance.stop())),
+                    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Expanded(child: _signalLayers(l)),
+                      Column(children: [
+                        if (middle != null) _tool(l, Icons.my_location, me != null ? 'Go to me' : 'Go to the middle', () => _map.move(middle, 13)),
+                        _tool(l, Icons.layers_outlined, 'Layers', () => layersSheet(
+                          context,
+                          onTrace: () => _begin(way: []),
+                          onDraw: () => _begin(drawing: []),
+                          onSave: () => unawaited(saveArea(context, _map.camera.visibleBounds)),
+                        )),
+                        if (LiveShare.instance.isOn) _tool(l, Icons.location_off_outlined, 'Stop sharing where I am', () => unawaited(LiveShare.instance.stop())),
+                      ]),
+                    ]),
                   ],
                 ],
               ),
@@ -462,6 +467,26 @@ class _MapTabState extends State<MapTab> {
     if (await sure(context, 'Put your radio here?', '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}', 'Put it here') && mounted) {
       await attempt(context, () => _radio.setPlace(p.latitude, p.longitude, share: me.sharePlace != 0), done: 'Saved in the radio.');
     }
+  }
+
+  /// The signal map's layers, right on the map. LoRa or HaLow, not both: on top of each other, nobody could tell the
+  /// colours apart. Pressing the one that is on turns it off. 'signal' is everyone's squares, 'coverage' only yours.
+  Widget _signalLayers(Look l) {
+    final map = SignalMap.instance, mine = !_things.shows('signal');
+    void show({required bool everyone, required bool own}) => _things
+      ..show('signal', yes: everyone)
+      ..show('coverage', yes: own);
+    Widget chip(String words, bool on, VoidCallback f) => FilterChip(label: Text(words), selected: on, showCheckmark: false, backgroundColor: l.card, selectedColor: l.pine, labelStyle: TextStyle(color: on ? l.onPine : l.ink, fontWeight: FontWeight.w600), onSelected: (_) => f());
+    return Wrap(spacing: 8, children: [
+      for (final (words, halow) in const [('LoRa', false), ('HaLow', true)])
+        chip(words, _squares && map.showsHalow == halow, () {
+          if (_squares && map.showsHalow == halow) return show(everyone: false, own: false);
+          if (!_squares) show(everyone: true, own: false);
+          map.showsHalow = halow;
+          unawaited(map.sync().catchError((Object _) {}));
+        }),
+      if (_squares) chip('Only mine', mine, () => show(everyone: mine, own: !mine)),
+    ]);
   }
 
   Widget _tool(Look l, IconData i, String tip, VoidCallback f) => Padding(

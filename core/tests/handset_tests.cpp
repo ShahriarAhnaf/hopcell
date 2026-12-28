@@ -1,4 +1,5 @@
 // Pins, ready-made messages, MeshCore and the app's side of a radio.
+#include <cstring>
 #include "pretend.h"
 #include "../../firmware/lora/program.h"
 
@@ -751,16 +752,99 @@ static void help_over_lora() {
 }
 
 // Adverts say where a radio is only if its owner wants that.
-// More admins than the radio keeps for a call over LoRa must not make it write to its flash all day.
-static void many_admins_and_the_flash() {
+// An SOS over LoRa reaches every admin, however many, and doesn't fill the flash or the contacts.
+static void help_reaches_every_admin() {
+  constexpr int many = 40;
   Town t({"Ana"});
-  for (int i = 0; i < 12; i++) t.add("Admin " + std::to_string(i), Level::admin);
+  auto before = std::make_unique<App>(t, "Ana");
+  auto wait = [&](App& a, int n) { for (int i = 0; i < n; i++) { t.w.air.run(1); a.h->tick(t.w.air.seconds); } };
+  before->h->lora_send = [](const Bytes&) { return true; };
+  // In two groups, as a tower has at most 32 radios connected at once.
+  for (int i = 0; i < many; i++) {
+    if (i == many / 2) for (int j = 0; j < i; j++) { wait(*before, 1); t.away("Admin " + std::to_string(j)); }
+    if (i == many / 2) wait(*before, 60);
+    t.add("Admin " + std::to_string(i), Level::admin);
+    before->h->tick(t.w.air.seconds);
+  }
+  wait(*before, 100);
+  const int writes = t.people["Ana"].flash.writes["admins"];
+  CHECK(writes >= 2 && writes <= 12);  // not one for each
+  wait(*before, 3000);
+  CHECK(t.people["Ana"].flash.writes["admins"] == writes);
+  // Restarted out of reach of every tower, it still knows all of them.
+  t.away("tower");
+  before.reset();
+  t.boot("Ana");
   App a(t, "Ana");
-  t.w.air.run(700);
-  const int before = t.people["Ana"].flash.writes["admins"];
-  CHECK(before >= 8 && before <= 12);
-  t.w.air.run(3000);
-  CHECK(t.people["Ana"].flash.writes["admins"] == before);
+  std::vector<Bytes> air;
+  std::vector<uint32_t> at;
+  a.h->lora_send = [&](const Bytes& p) { if (Mesh::text_for(p)) { air.push_back(p); at.push_back(t.w.air.seconds); } return true; };
+  const size_t contacts = a.h->mesh.contacts().size();
+  wait(a, 1);
+  a.lines.clear();
+  a.h->command("emergency 49.10000, -123.20000");
+  CHECK(std::count(a.lines.begin(), a.lines.end(), "Calling for help over LoRa too: 40 admins.") == 1);
+  // The first round reaches each of them once, before anybody gets a second one.
+  while (air.size() < size_t(many)) wait(a, 1);
+  std::multiset<uint8_t> called, all;
+  for (const auto& p : air) called.insert(*Mesh::text_for(p));
+  for (int i = 0; i < many; i++) all.insert(t["Admin " + std::to_string(i)].key()[0]);
+  CHECK(called == all);
+  CHECK(at[7] - at[0] == 14 && at[39] - at[7] == 160);  // the first ones quickly, then with room for others
+  CHECK(a.h->mesh.contacts().size() == contacts);       // nobody was pushed out of the person's own list
+  // The last one hears it and answers, though it is no contact. It isn't called again, the others are.
+  App b(t, "Admin 39");
+  std::vector<Bytes> back;
+  b.h->lora_send = [&](const Bytes& p) { back.push_back(p); return true; };
+  b.h->mesh.receive(a.h->mesh.advert("Ana", true));
+  for (const auto& p : air) b.h->mesh.receive(p);
+  CHECK(b.messages().size() == 1);
+  a.lines.clear();
+  for (const auto& p : back) a.h->mesh.receive(p);
+  CHECK(std::count(a.lines.begin(), a.lines.end(), "Your call for help reached Admin 39 over LoRa.") == 1);
+  CHECK(a.h->mesh.contacts().size() == contacts);
+  // What they write back arrives, and makes them a contact.
+  back.clear();
+  a.messages();
+  CHECK(b.h->mesh.send_text(*b.h->mesh.find(t["Ana"].key().data(), 32), "On my way", today).has_value());
+  for (const auto& p : back) a.h->mesh.receive(p);
+  const auto got = a.messages();
+  CHECK(got.size() == 1 && tail(got[0], 16) == "On my way");
+  CHECK(a.h->mesh.contacts().size() == contacts + 1);
+  // Pressed again halfway through a round: those who weren't called yet come first.
+  a.h->command("emergency");
+  air.clear();
+  while (air.size() < 10) wait(a, 1);
+  std::multiset<uint8_t> early;
+  for (const auto& p : air) early.insert(*Mesh::text_for(p));
+  a.h->command("emergency");
+  air.clear();
+  while (air.size() < size_t(many - 10)) wait(a, 1);
+  for (const auto& p : air) early.insert(*Mesh::text_for(p));
+  CHECK(early == all);
+  // Nobody answers: 5 times each, and then it's quiet.
+  a.h->command("emergency");
+  air.clear();
+  wait(a, 2000);
+  CHECK(air.size() == size_t(many) * 5);
+}
+
+// The list as firmware 2026.12.27-1 saved it, with whole keys, is still read.
+static void the_old_list_of_admins() {
+  Town t({"Ana"});
+  t.add("Ben", Level::admin);
+  { App a(t, "Ana"); t.w.air.run(700); }
+  Writer w;
+  for (const auto& p : t["Ana"].people()) if (p.second.pass.level == Level::admin) w.blob(p.second.encode());
+  CHECK(!w.out.empty());
+  t.people["Ana"].flash.put("admins", w.out);
+  t.away("tower");
+  t.boot("Ana");
+  App a(t, "Ana");
+  a.h->lora_send = [](const Bytes&) { return true; };
+  a.lines.clear();
+  a.h->command("emergency");
+  CHECK(std::count(a.lines.begin(), a.lines.end(), "Calling for help over LoRa too: 1 admin.") == 1);
 }
 
 static void a_guessed_code() {
@@ -1102,13 +1186,15 @@ static void a_tower_and_its_app() {
   }
 }
 
-int main() {
+// With a word: only the tests that have it in their name.
+int main(int argc, char** argv) {
   if (!crypto_init()) return 1;
   struct { const char* name; void (*run)(); } tests[] = {
       {"AES known values", aes_known_values}, {"pins", pins}, {"GPS and battery", gps_and_battery}, {"LoRa modem", lora_modem}, {"updating the LoRa board", lora_board_update}, {"MeshCore texts", meshcore_texts},
-      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"many admins and the flash", many_admins_and_the_flash}, {"a guessed code", a_guessed_code}, {"place in adverts", place_in_adverts}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
+      {"the app talks", the_app_talks}, {"the app sends voice", the_app_sends_voice}, {"the app sends files", the_app_sends_files}, {"voice waits for the phone", voice_waits_for_the_phone}, {"help over LoRa", help_over_lora}, {"help reaches every admin", help_reaches_every_admin}, {"the old list of admins", the_old_list_of_admins}, {"a guessed code", a_guessed_code}, {"place in adverts", place_in_adverts}, {"packets for a hub, and names", packets_and_names}, {"group names", group_names}, {"signal bars and registration", bars_and_registration}, {"ready-made messages", ready_messages},
       {"falls back to LoRa", falls_back_to_lora}, {"parts for a job", parts_for_a_job}, {"a tower and its app", a_tower_and_its_app}};
   for (auto& t : tests) {
+    if (argc > 1 && !std::strstr(t.name, argv[1])) continue;
     const int before = failures;
     t.run();
     std::printf("%s  %s\n", failures == before ? "ok  " : "FAIL", t.name);

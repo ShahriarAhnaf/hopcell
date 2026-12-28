@@ -724,6 +724,11 @@ Result Pact::check(const Credential& c, Time now, const NoticeStore* own) const 
   return Result::ok;
 }
 
+bool Pact::still_good(const Id& network, const PublicKey& key) const {
+  if (!owner_ || barred(key)) return false;
+  return network == own_ || (knows(network) && !alone_ && !barred(mine_));
+}
+
 void Pact::met(const PublicKey& key, const Id& tag) {
   if (!barred(key) || met_.count(key) || met_.size() >= 64) return;
   met_[key] = tag;

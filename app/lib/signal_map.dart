@@ -13,6 +13,10 @@
 //   knows LoRa only, so leave the HaLow squares out of whatever goes there.
 // - HaLow needs no tests that send something. The radio is connected to a tower or it isn't, and it tells the
 //   phone every 5 seconds, with the strength.
+// - Recording is one switch, in the Settings tab (`wanted`). On means always on: it starts by itself when the app
+//   and the radio are there, and nobody has to press anything before a drive. `isOn` says if it runs right now.
+// - It needs no tower. With LoRa only, or with a MeshCore radio, everything stays on the phone. Whenever the radio is
+//   connected to a tower, the phone takes what the towers have, also if it records nothing itself (`_look`).
 // - A square never says who was there or at what time, only the day. Keep it so: towers show it to everyone.
 import 'dart:async';
 import 'dart:convert';
@@ -284,9 +288,82 @@ class SignalMap extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> start() async {
+  /// What the switch says. It stays that way until somebody changes it, also after a restart.
+  bool get wanted => _radio.choice('mapOn', usually: false);
+
+  /// The switch. False: Android doesn't allow the app to use the location.
+  Future<bool> turn({required bool on}) async {
+    if (on && !await start()) return false;
+    _radio.choose('mapOn', on);
+    if (!on) stop();
+    notifyListeners();
+    return true;
+  }
+
+  /// When the app starts: from now on it follows the switch, the radio and the tower.
+  void begin() {
+    _radio.addListener(_look);
+    _link.addListener(_look);
+    _look();
+  }
+
+  @visibleForTesting
+  void end() {
+    _radio.removeListener(_look);
+    _link.removeListener(_look);
+    _asked = DateTime(1970);
+    stop();
+  }
+
+  static const _refresh = Duration(minutes: 10); // between two looks at what the towers have
+  DateTime _asked = DateTime(1970);
+
+  /// Called whenever something changes, and every 5 seconds with a HopCell radio.
+  void _look() {
+    if (!_radio.isOn) return;
+    _noRadioSince = null;
+    // Not asking Android's permission here: a question may not pop up by itself.
+    if (wanted && !isOn) unawaited(start(ask: false));
+    final now = DateTime.now();
+    if (_syncing == null && whyNot == null && now.difference(_asked) >= _refresh) {
+      _asked = now;
+      unawaited(sync().catchError((Object _) {}));
+    }
+  }
+
+  // Always on must not empty the phone. Without a radio there is nothing to record, so the GPS rests after a while.
+  // Not at once: with the app closed, Android may refuse to start it again. And it looks less often while you stay
+  // in one place.
+  static const _patience = Duration(minutes: 10), _still = Duration(minutes: 5);
+  static const _often = 5, _seldom = 30; // seconds
+  DateTime? _noRadioSince;
+  DateTime _movedAt = DateTime(1970);
+  LatLng? _movedTo;
+  int _pace = _often;
+  @visibleForTesting
+  int get pace => _pace;
+
+  @visibleForTesting
+  void rest(DateTime now) {
+    if (!_radio.isOn && now.difference(_noRadioSince ??= now) >= _patience) return stop();
+    final p = PhoneGps.instance.last;
+    if (p == null) return;
+    final here = LatLng(p.lat, p.lon), from = _movedTo;
+    if (from == null || const Distance(roundResult: false).as(LengthUnit.Meter, from, here) > max(50, p.metres)) {
+      _movedTo = here;
+      _movedAt = now;
+    }
+    final pace = now.difference(_movedAt) >= _still ? _seldom : _often;
+    if (pace == _pace) return;
+    _pace = pace;
+    unawaited(PhoneGps.instance.follow('coverage', pace, ask: false));
+  }
+
+  Future<bool> start({bool ask = true}) async {
     if (isOn) return true;
-    if (!await PhoneGps.instance.follow('coverage', 5)) return false;
+    if (!await PhoneGps.instance.follow('coverage', _often, ask: ask)) return false;
+    _pace = _often;
+    _movedTo = null;
     _last = DateTime(1970);
     _lastAt = null;
     _messageNext = true;
@@ -294,7 +371,10 @@ class SignalMap extends ChangeNotifier {
     _noTowerSince = null;
     _sub ??= _radio.frames.listen(_hear);
     _clock?.cancel();
-    _clock = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(look(DateTime.now())));
+    _clock = Timer.periodic(const Duration(seconds: 5), (_) {
+      rest(DateTime.now());
+      if (isOn) unawaited(look(DateTime.now()));
+    });
     notifyListeners();
     return true;
   }
@@ -352,6 +432,21 @@ class SignalMap extends ChangeNotifier {
     // After losing one, or just started, it needs time to find the next.
     if (now.difference(_noTowerSince ??= now) >= givesUp) add(place, Found.dropped, null, const [], now, halow: true);
   }
+
+  /// What it is doing, in words.
+  String get state => !wanted
+      ? 'Off'
+      : !_radio.isOn
+      ? 'On. It waits for your radio'
+      : PhoneGps.instance.last == null
+      ? 'On. It waits for your location'
+      : said.isNotEmpty
+      ? 'On. $said'
+      : _link.isHopCell && _link.status?.lora == false
+      ? 'On. It records HaLow'
+      : _link.isHopCell
+      ? 'On. It records LoRa and HaLow'
+      : 'On. It records LoRa';
 
   Channel? get _channel => _radio.channels.where((c) => c.name == channel).firstOrNull;
 
@@ -438,11 +533,11 @@ class SignalMap extends ChangeNotifier {
 
   /// Null: it can be done now.
   String? get whyNot => !_radio.isOn || !_link.isHopCell || _link.status?.isTower != false
-      ? 'Connect to your own HopCell radio to share the map.'
+      ? 'No tower is needed: your map stays on this phone. With a HopCell radio, you also get and share the towers\' map.'
       : (_link.status?.version ?? 0) < firmware
       ? 'Update your radio\'s firmware to share the map.'
       : _link.status?.connected != true
-      ? 'No tower in range over HaLow. It waits on your phone.'
+      ? 'No tower in range over HaLow. No tower is needed to record: your map stays on this phone until there is one.'
       : null;
 
   Future<void>? _syncing;
@@ -633,26 +728,14 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Drive or walk while it records how well LoRa and HaLow work in each square of 100 metres. HaLow needs a HopCell radio. See it on the map: press Layers, then "Signal map".', style: softText(context, 15.5)),
+                child: Text('It records how well LoRa and HaLow work in each square of 100 metres, wherever you go. LoRa works with any radio, HaLow needs a HopCell radio. Turn it on or off in Settings, and see it on the map with the LoRa and HaLow buttons there.', style: softText(context, 15.5)),
               ),
               const SizedBox(height: 16),
               Panel(children: [
                 PanelRow(title: 'How it tests LoRa', about: _map.way == MapWay.trace ? 'One repeater: ${_map.target?.name ?? 'none chosen'}' : _map.way.words, trailing: const Icon(Icons.chevron_right), onTap: () => unawaited(_pickWay())),
-                PanelRow(title: 'You recorded ${both(_map.mine)}', about: _map.isOn ? (_map.said.isEmpty ? 'Recording. It tests every 30 seconds while you move' : _map.said) : null),
+                PanelRow(title: 'You recorded ${both(_map.mine)}', about: _map.state),
               ]),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: FilledButton(
-                  onPressed: _map.isOn
-                      ? _map.stop
-                      : !_radio.isOn
-                      ? null
-                      : () async {
-                          if (!await _map.start() && context.mounted) say(context, 'Android did not allow it to use your location.');
-                        },
-                  child: Text(_map.isOn ? 'Stop' : 'Start recording'),
-                ),
-              ),
+              const SizedBox(height: 16),
               Panel(children: [
                 SwitchListTile(
                   title: const Text('Share mine with the towers'),
@@ -662,7 +745,7 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
                 ),
                 PanelRow(
                   explains: true,
-                  title: 'From the towers: ${both(_map.towers)}',
+                  title: _map.towers.isEmpty ? 'From the towers: nothing yet' : 'From the towers: ${both(_map.towers)}',
                   about: [
                     if (why.isNotEmpty) why else if (got != null) 'Updated ${shortTime(context, got)}',
                     if (_map.waiting > 0) '${squares(_map.waiting)} of yours not sent yet',

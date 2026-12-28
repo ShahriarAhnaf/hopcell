@@ -576,6 +576,11 @@ It lists what is missing. Without a needed part it changes nothing, unless its o
 
 The app records how well LoRa and HaLow work while its user moves, and the towers keep that map together. It follows MeshMapper's published squares, result kinds and colours, so that the two could be connected later. MeshMapper knows LoRa only, so HaLow squares would stay here. It doesn't use MeshMapper's code or servers.
 
+- **One switch in the app's settings** turns recording on or off, for LoRa and HaLow together. It stays that way after a restart. Nothing has to be started before a drive. It is off until someone turns it on.
+- **It needs no tower.** With LoRa only, or with an ordinary MeshCore radio, the map is recorded and shown on the phone.
+- **Every phone gets the towers' map by itself,** also one that records nothing: when its radio connects to a tower, and every 10 minutes after that. Only the parts that changed are sent.
+- **On the map,** buttons show the LoRa layer, the HaLow layer, or only one's own squares.
+- **To save the phone's battery,** it looks for the place every 5 seconds while moving, every 30 seconds after 5 minutes in one place, and not at all after 10 minutes without a radio.
 - **Squares** are 0.0009 by 0.00128 degrees, about 100 m. Three by three of them make one of MeshMapper's 300 m squares. A place has one square for LoRa and one for HaLow, and they are never mixed.
 - **A square holds** what happened there (two ways, answered, sent, heard, no route, nothing), the best signal, the first bytes of that repeater's key, and the day. It never says who recorded it or at what time.
 - **HaLow is not tested, only written down.** The radio tells the phone every 5 seconds whether it is connected to a tower, and how strong. Connected: the square works, with the strength in dBm. Without a tower for 30 seconds, while it has a key and may send: nothing there.
@@ -749,9 +754,10 @@ LoRa-only companions have no Winternet key. They can still text for help over Me
 - **Admins choose the emergency channels** for the network, such as a dedicated Emergency channel, Public, or a rescue group. A private group receives it only if the sender is a member. Users can add their own groups.
 - On these channels an emergency voice message ignores the normal Public range limits and reaches the whole cluster. On Public or a shared Emergency channel it is not private.
 - Ordinary MeshCore users on a matching MeshCore channel see the text.
-- **Emergency text:** the client sends its name, and location if available, as a private message to each chosen responder **and to the network's admins**, because only an admin can open live voice. The client gets the admins' contacts from its tower, and keeps them. It repeats until someone confirms, up to 5 times. It goes by every radio the client has. With LoRa it works without a tower; **a HaLow-only client needs a HaLow tower**. Either way, **MeshCore gives it no priority and delivery isn't guaranteed**.
+- **Emergency text:** the client sends its name, and location if available, as a private message to each chosen responder **and to the network's admins**, because only an admin can open live voice. The client gets the admins' keys from its towers, and keeps them. **There is no limit on how many admins it calls:** every admin of the network and of those joined with it. It is one message for each, as MeshCore has none for a group of keys. Everyone gets a first one before anyone gets a second, its own network's admins first. The first 8 go out 2 seconds apart, the others 5 seconds apart, so that answers still get through: 100 admins take about 8 minutes a round. Each is repeated until that admin confirms, up to 5 times. It goes by every radio the client has. With LoRa it works without a tower; **a HaLow-only client needs a HaLow tower**. Either way, **MeshCore gives it no priority and delivery isn't guaranteed**.
 - **If voice can't be sent**, the text still goes, and the app says that no voice was sent. A LoRa-only companion can send only the text, from the HopCell app.
 - **Without the phone,** the pocket radio still sends the emergency text and its GPS location, and shows by light and buzzer when someone confirms. Voice needs the phone, because it has the microphone.
+- **A client can only call an admin whose key a tower has told it.** Towers remember up to 128 people and forget admins last, but an admin who hasn't been on the network since the tower last started is not known to a new client.
 - A client needs at least one responder or admin saved as a MeshCore contact. It warns the user if there is none.
 
 **Admin alert**

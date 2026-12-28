@@ -76,9 +76,10 @@ class PhoneGps extends ChangeNotifier {
   final Map<String, int> _others = {};
   int _every = 0; // what the phone was asked for
 
-  /// Asks Android the first time. False: the phone's owner didn't allow it.
-  Future<bool> follow(String who, int seconds) async {
-    if (await _call<bool>('allow') != true) return false;
+  /// Asks Android the first time. False: the phone's owner didn't allow it. Without [ask], no question pops up, and
+  /// if it isn't allowed, no places come.
+  Future<bool> follow(String who, int seconds, {bool ask = true}) async {
+    if (ask && await _call<bool>('allow') != true) return false;
     _others[who] = seconds;
     look();
     return true;
