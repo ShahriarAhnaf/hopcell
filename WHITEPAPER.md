@@ -33,7 +33,6 @@ The further a message travels, the slower the link and the fewer the options.
 | Emergency voice message | Yes | Yes | No | No |
 | Live voice for admins in an emergency | Yes | Yes, best within 3 tower links | No | No |
 | Messages held while you are offline | Yes | Yes | If your tower hears them | No |
-| Voice message, up to 10 s, one-to-one | Yes | Yes | After version 1, between HopCell towers | No |
 
 **There are two kinds of tower.** A **HaLow tower** has HaLow and LoRa, and carries text, voice and data. A **LoRa tower** is an ordinary MeshCore repeater, and carries text only. With no tower of either kind in range, two LoRa radios can still text each other directly if they are close enough.
 
@@ -134,14 +133,14 @@ Live voice stays inside one cluster, so each cluster needs at least one admin.
 
 ## Technology options at each level
 
-Each level has a chosen technology and at least one alternative.
+Each level has a chosen technology, and most have an alternative.
 
 | Level | Chosen | Why | Alternative | Status of the alternative |
 | --- | --- | --- | --- | --- |
 | Phone to companion | Bluetooth | Every phone has it, and ordinary MeshCore apps can connect too | Standalone handheld with its own screen | After version 1 |
 | Companion to HaLow tower | HaLow | Fast enough for voice messages and data; WiFi already handles joining and roaming | [LR2021 chip](https://www.semtech.com/products/wireless-rf/lora-plus/lr2021), one radio for text and voice | Range test planned; needs its own voice network |
 | Tower to tower | HaLow | One radio type for the whole cluster | [OpenMANET](https://github.com/OpenMANET/firmware), an existing HaLow mesh with push-to-talk | Test tool and fallback; needs at least twice the solar kit |
-| Across the region | LoRa with [MeshCore](https://github.com/meshcore-dev/MeshCore) | Already covers the region and reaches much further than HaLow | HopCell’s own LoRa channels for 10-second voice messages | After version 1; needs a second LoRa radio |
+| Across the region | LoRa with [MeshCore](https://github.com/meshcore-dev/MeshCore) | Already covers the region and reaches much further than HaLow | None | |
 
 **Considered and set aside**
 

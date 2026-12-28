@@ -33,7 +33,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 | Ready-made messages | 16, each with its own destination, chosen with a rotary switch or knob |
 | Signal | Bars that also show whether the radio is registered, and a placement test for new towers |
 | Bug reports | The app prepares the log, and the user sends it to GitHub |
-| Not included yet | iPhone, operators and tower probation, long-range voice, repeater and room server log-in, notices over MeshCore, plugging in other networks |
+| Not included yet | iPhone, tower probation, repeater and room server log-in, notices over MeshCore, plugging in other networks |
 
 **Status of the numbers:** range, capacity and delay are estimates until the radio tests (M1) and simulator (M2) confirm them.
 
@@ -52,8 +52,8 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 11. The owner and admins control keys and permission levels. **A banned radio can't rejoin, even after it is wiped** (5.5). **Winternet can't control who uses MeshCore over LoRa.**
 12. A new tower either joins an existing network with approval or creates its own. Networks join when both owners agree, or by a vote of all admins once three or more are joined (5.11).
 13. Every device has a unique identity.
-14. A new tower joins on probation, and its installer can be made an **Operator**, a step below Admin. Promotion is never automatic. This is added after version 1.
-15. **Long-range voice messages** of up to 10 seconds, one-to-one, are added after version 1 on HopCell's own LoRa channels (section 10).
+14. A new tower joins on probation, and is never made a full tower automatically. This is added after version 1.
+15. **Voice stays on HaLow.** It never goes over LoRa.
 16. **The app matches the MeshCore app's features** (6.6), under HopCell's own name, icon and artwork. Android comes first, then iPhone.
 17. **The pocket radio also works with ordinary MeshCore apps**, for text only.
 18. **Emergency text never depends on the phone.** The pocket radio has its own emergency button and GPS. **One press also sends a voice message to every emergency channel** when the phone and a HaLow tower are there. Admins are alerted every time, and can revoke voice and channels for abuse, but never the private text for help (section 7).
@@ -188,7 +188,6 @@ The MeshCore channel belongs to everyone using it. HopCell clients and towers:
 |---|---|---|
 | **Voice messages** in a cluster | Opus, about 8 kbps, up to 30 s | About 30 kB; roughly 1.5 s per hop on a weak HaLow link |
 | **Emergency live voice** | Codec2 at 1600 bps | One 68-byte packet every 240 ms |
-| **Long-range voice messages** (after version 1) | Codec2 at 1200 bps, up to 10 s | 21 packets of 92 bytes (section 10) |
 
 - **Voice messages** are cut into numbered pieces. Missing pieces are resent, so they arrive complete.
 - **Live packet:** header 8 bytes (type 1, source 2, call number 2, counter 3), voice 48, end-to-end tag 8, hop tag 4. What is missing in live voice is faded over.
@@ -204,7 +203,7 @@ The MeshCore channel belongs to everyone using it. HopCell clients and towers:
 - Each tower measures how busy the HaLow channel is. Voice messages may use up to half of the channel's time and wait their turn beyond that. **Emergency live voice goes first**, and voice messages pause while it runs.
 - **Growth:** more towers in one area share the same airtime, so they don't add capacity by themselves. When a 1 MHz channel stays busy, the towers' owners agree to move to 8 MHz if their links allow. If it is still too busy, split it across channels, which needs a second HaLow module in the towers that join them.
 - If two clusters come into HaLow range, they move to one channel when no emergency is active.
-- **Clusters are joined for text only**, through MeshCore. Voice between them comes after version 1 (section 10).
+- **Clusters are joined for text only**, through MeshCore. Voice stays inside a cluster.
 
 ### 4.2 Routing and upkeep
 
@@ -309,7 +308,7 @@ A ham can already join Winternet like anyone else, with a normal companion. Thes
 | User | send | listen | listen | listen | no |
 | Announcer | send | send | listen | listen | no |
 | Broadcaster | send | send | send | listen | no |
-| Operator | send | send | listen | listen | own tower only (5.7) |
+| Operator | send | send | listen | listen | no |
 | Admin and owner | send | send | send | **talk** | yes |
 
 "Send" means recorded voice messages. Every level with a key can also send private and group voice messages.
@@ -364,39 +363,18 @@ Limits: one open request per device, and at most 5 new requests per tower per ho
 - Removing a tower works like removing a client.
 - **An admin only decides who is allowed on the network,** towers included. An admin can't change another person's tower: that is up to its owner (5.10).
 
-### 5.7 Operators and tower probation
+### 5.7 Tower probation
 
-Added after version 1. Until then, an approved tower is a full tower and only the owner and admins manage devices.
+Added after version 1. Until then, an approved tower is a full tower.
 
-The **person** and the **tower** have separate statuses.
+A tower on probation:
 
-**Operator (the person who runs a tower)**
+- serves clients and relays messages normally, so it can be judged on real use.
+- is used for a route only when no similar full tower exists.
+- can't be the referee for live voice unless no full tower is available, and doesn't store pending access requests for others.
+- shows admins its uptime, packet loss, link quality, clock accuracy and any complaints.
 
-| Can | Can't |
-|---|---|
-| Change their own tower's name, location, power (within limits) and radio settings | Change any other tower |
-| Restart or update it, and see its health and traffic counts | Hear or read private messages |
-| See access requests made through their tower and recommend approve or decline | Approve requests, or change anyone's level |
-| Block a disruptive client on their own tower for up to 24 hours; admins are notified | Remove a device from the network |
-| | Approve towers or appoint operators or admins |
-
-An operator's block never stops emergency messages. Only the owner or an admin can revoke those (section 7). An admin can grant an operator Cluster range separately.
-
-**Tower on probation**
-
-- It serves clients and relays messages normally, so it can be judged on real use.
-- Routes prefer full towers when a similar one exists.
-- It can't be the referee for live voice unless no full tower is available, and doesn't store pending access requests for others.
-- Admins see its uptime, packet loss, link quality, clock accuracy and any complaints.
-
-**Promotion**
-
-| Step | Decided by |
-|---|---|
-| Tower: probation to full | Owner or an admin, after a review (suggested after 30 days) |
-| Person: Operator to Admin | Owner only |
-
-Either can happen without the other. If nobody reviews it, the tower stays on probation. The owner or an admin can end an operator's status or remove the tower at any time; only the owner can demote an admin.
+The owner or an admin makes it a full tower after a review, suggested after 30 days. If nobody reviews it, the tower stays on probation. The owner or an admin can remove it at any time.
 
 ### 5.8 Hop keys
 
@@ -768,7 +746,7 @@ LoRa-only companions have no Winternet key. They can still text for help over Me
 
 **Revoking it for abuse**
 
-- The owner or an admin can **revoke a person's emergency voice and channel messages**, for a set time or until restored. Operators can't.
+- The owner or an admin can **revoke a person's emergency voice and channel messages**, for a set time or until restored.
 - The admin gives a reason. The person is told in the app, and can ask for it back. Every revoke and restore is logged with the admin's name.
 - **Private emergency texts to admins and chosen responders always stay on**, so a revoked person can still ask for help. They are MeshCore messages, which HopCell couldn't fully block anyway. An admin can silence the alarm for one person, but still sees the text.
 - Towers enforce it, so modified firmware can't get around it. It spreads to other clusters as a signed notice (5.9), so a distant cluster may hear late.
@@ -893,62 +871,7 @@ Ten-second messages per minute, for all towers that can hear each other on one c
 | Tower power | about 0.7 W average, 50 W panel, 150 Wh battery (estimate, 2.1) |
 | Boards | 100 towers, each with HaLow and LoRa, and up to 100 pocket radios with HaLow and, for most, LoRa |
 
-## 10. After version 1: long-range voice messages
-
-One-to-one voice messages of up to 10 seconds, sent between clusters. It needs HopCell towers with a second LoRa radio, on HopCell's own channels, never on the MeshCore channel. **Ordinary MeshCore repeaters can't carry these messages, and they don't work with no tower in range.** The design is kept here so the hardware can allow for it.
-
-- **Channels:** 11 LoRa channels, 500 kHz wide, 902.4 to 908.4 MHz, 600 kHz apart: 1 calling channel (902.4) and 10 tower home channels.
-- **Unsolved: too close to MeshCore.** The top channel ends only about 0.3 MHz below the local MeshCore channel at 909 MHz. A 29 dBm transmitter that close can deafen MeshCore radios on the same mast, and a filter can't realistically separate them. Before this is built, the upper channels must be tested or dropped, and the tower's own LoRa radios must take turns.
-- **Power:** the extra radio and amplifier must fit the solar budget (2.1).
-- **Towers:** SX1262 with an amplifier, 29 dBm and a 6 dBi antenna. That is about 6.8 dBm per 3 kHz against the limit of 8, so it must be measured.
-- **Clients:** within HaLow range they send recordings through the tower. A client using its own LoRa radio must leave the MeshCore channel for a few seconds and may miss texts.
-- **Format:** Codec2 at 1200 bps, 92-byte packets covering 480 ms each, 21 packets for 10 seconds.
-
-### 10.1 LoRa modes
-
-| Mode | LoRa setting | Speed | One packet | 10 s voice message, per hop | Estimated sensitivity |
-|---|---|---|---|---|---|
-| **L5** | SF5 / 500 kHz | 62.5 kbps | 13.8 ms | 0.3 s | about -113 dBm |
-| **L6** | SF6 / 500 kHz | 37.5 kbps | 23.8 ms | 0.5 s | about -116 dBm |
-| **L7** | SF7 / 500 kHz | 21.9 kbps | 39.7 ms | 0.8 s | about -118 dBm |
-| **L8** | SF8 / 500 kHz | 12.5 kbps | 71.8 ms | 1.5 s | about -121 dBm |
-| **L9** | SF9 / 500 kHz | 7.0 kbps | 128.3 ms | 2.7 s | about -123 dBm |
-| **L10** | SF10 / 500 kHz | 3.9 kbps | 236 ms | not allowed | about -126 dBm |
-
-L10 is the **base mode**. Every device listens in L10 when idle, and beacons and requests use it. Faster modes are agreed for each transfer.
-
-### 10.2 Sharing the LoRa channel
-
-LoRa needs no time slots, so towers don't need GPS timing.
-
-1. An idle tower listens on its home channel in L10. Its clients listen there too.
-2. To send, a device checks that the receiver's home channel is quiet, then sends a short L10 request: who, how much, what priority.
-3. The receiver answers with the fastest mode the signal allows, with 10 dB to spare where possible, or "wait".
-4. The sender sends its packets in that mode, for **at most 1 second**, then stops and listens. Longer transfers continue in further turns, so other messages can get in between.
-5. The receiver lists the missing packets, and only those are sent again.
-6. With no answer, the sender waits a random time that grows with each try, and tries again. After 5 failed tries it picks another route.
-
-Each tower sends an L10 beacon on the calling channel about every 30 seconds, at a slightly random time. It holds network, tower, home channel, HaLow channel, load, flags and a tag. New clients listen for beacons on the calling channel. Towers also listen there when they start up and briefly at random times, to find new neighbours.
-
-### 10.3 Sending a voice message
-
-1. The user holds the button and talks for **up to 10 seconds**. The client beeps at 8 seconds and stops at 10.
-2. On release, the client sends the recording to its tower, over HaLow if in range, otherwise over LoRa.
-3. Towers pass it along, using HaLow links where they exist and LoRa for the gaps. Missing pieces are resent, so it arrives complete.
-4. The other client plays it once enough has arrived to play without gaps, and confirms. The sender sees "Delivered".
-
-**Limits**
-
-- **One message at a time per person.** The next can be sent once the last is delivered or has failed, and at least 10 seconds after it was sent.
-- Voice messages may use at most **30% of a LoRa channel's time**, measured over 5 minutes. Above that, the client shows "Long range busy" and offers to send text.
-- A message not delivered within 2 minutes to someone who is online is marked "Failed".
-- If the person is offline, their last tower holds the messages as in 6.7.
-
-Expected delivery is about 4-8 seconds after release on a typical 4-tower route using LoRa throughout, and less when part of the route is HaLow. It takes longer when the channel is busy.
-
-Emergency voice may use these messages to reach all admins and responders, ahead of everything else.
-
-## 11. Build plan
+## 10. Build plan
 
 | Step | Work | Done when |
 |---|---|---|
@@ -969,7 +892,7 @@ Emergency voice may use these messages to reach all admins and responders, ahead
 | **M7** | Private groups and emergencies, including live voice from an admin | All of sections 6 and 7 pass, including an emergency text with the phone switched off; one press sends the text and a voice message to every emergency channel in the cluster, and alerts every admin; a revoked person loses voice and channels but can still text admins; a normal user can't talk live, even with modified firmware |
 | **A2** | **App, stage 2:** everything on the "Add" list | Each feature is checked side by side with the current MeshCore app |
 | **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use on solar power with logs reviewed; ordinary MeshCore users can text Winternet users normally; no complaints from the MeshCore network |
-| **M9** | After version 1: iPhone app, standalone handheld, long-range voice messages (section 10), Operators, tower probation and promotion | Voice messages arrive within 15 s on 95% of 4-tower routes; Operator can't act outside their tower |
+| **M9** | After version 1: iPhone app, standalone handheld, tower probation | A tower on probation serves people normally, and becomes a full tower only when the owner or an admin says so |
 
 M0, M0b, M1e and A1 can run in parallel. The rest of M1 follows M0b. **A1 needs no new hardware**, only an ordinary MeshCore radio. **Don't order parts for more than a test set until M1a to M1f are finished.**
 
@@ -985,7 +908,7 @@ M0, M0b, M1e and A1 can run in parallel. The rest of M1 follows M0b. **A1 needs 
 
 Node positions for M2 come from the mcIRC node database. Keep them out of anything published, since they include people's home locations.
 
-## 12. Open questions
+## 11. Open questions
 
 1. **Can one HaLow module serve clients and link to other towers at once?** Not confirmed, but Morse Micro's ESP32 software now has examples for running as an access point, and for doing that while connected to another one. No client limit was found. Its 802.11s mesh is still beta on Linux, and its relay feature for small boards is alpha. M1a decides.
 2. **Can an ESP32-S3 run a whole tower?** It is the plan because of solar power, but Morse Micro's ESP32 software is a pre-release, and it must serve clients, link towers, hold messages and run MeshCore. If it can't, the fallback is a Raspberry Pi Zero 2 W running **OpenMANET**, with about twice the panel and battery. OpenMANET lists that board as not fully tested, its GPL 3.0 licence means changes must be shared if the firmware is distributed, and it has no MeshCore link. M1a and M1f decide.
@@ -1003,7 +926,7 @@ Node positions for M2 come from the mcIRC node database. Keep them out of anythi
 14. **Is 8 MHz worth it?** It could carry about 5 times more voice messages where towers are close, but shares one channel with every neighbour. M0b and M1a decide.
 15. **What may a ham gateway do?** Ask ISED about automatic gateways, messages written by people without a certificate, and signed but readable texts. Also ask whether FRS and GMRS radios may be linked at all.
 
-## 13. Sources
+## 12. Sources
 
 - Ham radio in Canada: [Radiocommunication Regulations, section 47](https://laws-lois.justice.gc.ca/eng/regulations/SOR-96-484/section-47.html), with sections 46 and 49, read as search excerpts and not in full; [RBR-4 Issue 3, July 2022](https://www.ece.unb.ca/petersen/amateur-radio-files/RBR04e-Operating-Standards-2022-Jul.pdf), read in full.
 - Other networks: [Reticulum](https://github.com/markqvist/Reticulum), [AREDN bands](https://arednmesh.readthedocs.io/en/latest/arednNetworkDesign/frequency_bands.html), [Lacuna satellites](https://www.eoportal.org/satellite-missions/lacuna-constellation), [ISED RSS-210](https://ised-isde.canada.ca/site/spectrum-management-telecommunications/sites/default/files/attachments/2022/RSS-210-Issue10A1.pdf) for FRS and GMRS (search excerpts only; a newer issue exists).
