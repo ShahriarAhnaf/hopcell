@@ -15,7 +15,11 @@ using namespace hopcell;
 static int failures = 0, checks = 0;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; std::printf("  line %d: %s\n", __LINE__, #x); } } while (0)
 
+#ifdef PRETEND_TODAY  // to work together with something that has the real time
+static const Time today = PRETEND_TODAY;
+#else
 static constexpr Time today = 1800000000;
+#endif
 static const std::string label = "IC: 10224A-026FGH100MH";
 
 // Any bytes: a recording, or a program.

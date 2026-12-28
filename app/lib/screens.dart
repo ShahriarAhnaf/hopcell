@@ -352,7 +352,7 @@ class AccessScreen extends StatelessWidget {
       final s = _link.status;
       if (s == null) return [_note(context, 'Connect to a radio first.')];
       return [
-        _step(context, s.transmits, 'Confirm the HaLow module', 'Read the "IC:" number on the module and type it. The radio stays off until then.', () async {
+        if (!_radio.atHome) _step(context, s.transmits, 'Confirm the HaLow module', 'Read the "IC:" number on the module and type it. The radio stays off until then.', () async {
           final v = await askText(context, 'IC number on the label', hint: '10224A-...');
           if (v != null && v.isNotEmpty && context.mounted) await runAndShow(context, 'label $v');
         }),
@@ -1056,7 +1056,8 @@ class _UpdatesScreenState extends State<UpdatesScreen> {
         _note(context, 'Android asks before it installs. Your messages stay. This uses your phone\'s own internet. The radio network never does.'),
         _head(context, 'Connected $what'),
         if (s == null) _note(context, 'Connect to a HopCell radio or tower to see its firmware.'),
-        if (s != null) ...[
+        if (_radio.atHome) _note(context, 'You use a home radio. Its owner updates it. Your part of it comes with this app.'),
+        if (s != null && !_radio.atHome) ...[
           ListTile(leading: const Icon(Icons.memory), title: Text('Firmware ${firmwareName(s.version)}'), subtitle: Text(s.updateReady ? 'A new version is installed. It starts at the next restart.' : s.percent > 0 ? 'Getting a new version: ${s.percent}%' : 'Running')),
           SwitchListTile(
             secondary: const Icon(Icons.autorenew),

@@ -17,6 +17,7 @@ import 'radio/frames.dart';
 import 'radio/radio.dart';
 import 'screens.dart' show askText;
 import 'settings.dart';
+import 'signal_map.dart';
 import 'terrain.dart';
 
 final _radio = MeshRadio.instance;
@@ -214,6 +215,20 @@ void layersSheet(BuildContext context, {required VoidCallback onTrace, required 
             const Divider(height: 1),
             for (final (layer, words) in const [('pins', 'Pins'), ('lines', 'Lines'), ('areas', 'Areas with an alert'), ('links', 'Who hears whom')])
               SwitchListTile(title: Text(words), value: _things.shows(layer), onChanged: (v) => _things.show(layer, yes: v)),
+            const Divider(height: 1),
+            // See-through, so the map stays readable under them.
+            for (final (layer, words, about) in const [('lora', 'LoRa signal', 'How well LoRa works in each place'), ('halow', 'HaLow signal', 'How well HaLow works in each place')])
+              SwitchListTile(
+                title: Text(words),
+                subtitle: Text(_things.shows('lora') && _things.shows('halow') ? (layer == 'lora' ? 'The left half of each square' : 'The right half of each square') : about),
+                value: _things.shows(layer),
+                onChanged: (v) {
+                  _things.show(layer, yes: v);
+                  if (v) unawaited(SignalMap.instance.sync().catchError((Object _) {}));
+                },
+              ),
+            if (_things.shows('lora') || _things.shows('halow'))
+              SwitchListTile(title: const Text('Only what I recorded'), value: _things.shows('only mine'), onChanged: (v) => _things.show('only mine', yes: v)),
             const Divider(height: 1),
             _sheetItem(sheet, Icons.route_outlined, 'Trace a path', onTrace),
             _sheetItem(sheet, Icons.draw_outlined, 'Draw a line', onDraw),

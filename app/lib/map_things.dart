@@ -147,7 +147,7 @@ class MapThings extends ChangeNotifier {
 
   // --- What the map shows ---
 
-  static const _offAtFirst = {'signal', 'coverage', 'links'};
+  static const _offAtFirst = {'lora', 'halow', 'only mine', 'links'};
   bool shows(String layer) => _all('hidden').contains(layer) == _offAtFirst.contains(layer);
   void show(String layer, {required bool yes}) => _keep('hidden', [for (final x in _all('hidden')) if (x != layer) x, if (yes == _offAtFirst.contains(layer)) layer]);
   bool get canada => _radio.saved.app['canadaMap'] == true;

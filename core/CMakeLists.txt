@@ -63,6 +63,10 @@ add_test(NAME hopcell_pact_tests COMMAND hopcell_pact_tests)
 add_executable(hopcell_home_tests tests/home_tests.cpp ../app/native/home.cpp)
 target_link_libraries(hopcell_home_tests PRIVATE hopcell_core)
 add_test(NAME hopcell_home_tests COMMAND hopcell_home_tests)
+if(UNIX)  # a pretend home, to try the app itself against
+  add_executable(hopcell_home_server tests/home_server.cpp)
+  target_link_libraries(hopcell_home_server PRIVATE hopcell_core)
+endif()
 
 # The network owner's tool: makes the network, keys and notices.
 add_executable(hopcell_admin tools/admin.cpp)

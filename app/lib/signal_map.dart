@@ -210,13 +210,6 @@ class SignalMap extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Which of the two the map shows.
-  bool get showsHalow => _radio.choice('mapHalow', usually: false);
-  set showsHalow(bool yes) {
-    _radio.choose('mapHalow', yes);
-    notifyListeners();
-  }
-
   void add(Place? p, Found what, double? signal, List<int> who, DateTime now, {bool halow = false}) {
     if (p == null || p.metres > 50 || p.minutes > 1) return;
     final s = Square.at(p.lat, p.lon, what, signal, who, now, halow: halow), all = _all(_own), had = all[s.key], next = had?.merge(s) ?? s;
@@ -240,11 +233,12 @@ class SignalMap extends ChangeNotifier {
 
   // --- For the map ---
 
-  final Map<(int, bool, bool), (int, List<Polygon>)> _drawn = {};
+  final Map<(int, bool, bool, bool), (int, List<Polygon>)> _drawn = {};
 
   /// Squares of [by] by [by], so that they can still be seen from far away, and there are not too many.
-  List<Polygon> shapes(int by, {required bool halow, required bool onlyMine}) {
-    final own = _all(_own), others = onlyMine ? const <(int, int, bool), Square>{} : _all(_towers), which = (by, halow, onlyMine);
+  /// [half]: LoRa and HaLow are both shown. On top of each other their colours would mix, so each gets half a square.
+  List<Polygon> shapes(int by, {required bool halow, required bool onlyMine, bool half = false}) {
+    final own = _all(_own), others = onlyMine ? const <(int, int, bool), Square>{} : _all(_towers), which = (by, halow, onlyMine, half);
     if (_drawn[which] case (final v, final list) when v == _version) return list;
     final kinds = <(int, int), int>{};
     for (final s in own.values.followedBy(others.values)) {
@@ -255,8 +249,8 @@ class SignalMap extends ChangeNotifier {
       for (final e in kinds.entries)
         () {
           final (y, x) = e.key;
-          final s = y * by * Square.high, n = (y + 1) * by * Square.high, w = x * by * Square.wide, o = (x + 1) * by * Square.wide;
-          return Polygon(points: [LatLng(s, w), LatLng(n, w), LatLng(n, o), LatLng(s, o)], color: Found.values.firstWhere((k) => e.value & k.bit != 0, orElse: () => Found.dropped).color.withValues(alpha: .6));
+          final s = y * by * Square.high, n = (y + 1) * by * Square.high, w = (x + (half && halow ? .5 : 0)) * by * Square.wide, o = (x + (half && !halow ? .5 : 1)) * by * Square.wide;
+          return Polygon(points: [LatLng(s, w), LatLng(n, w), LatLng(n, o), LatLng(s, o)], color: Found.values.firstWhere((k) => e.value & k.bit != 0, orElse: () => Found.dropped).color.withValues(alpha: .4));
         }(),
     ];
     _drawn[which] = (_version, list);
@@ -624,12 +618,12 @@ class _Problem implements Exception {
 // --- On the map ---
 
 class SignalLayer extends StatelessWidget {
-  final bool halow, onlyMine;
-  const SignalLayer({super.key, required this.halow, required this.onlyMine});
+  final bool halow, onlyMine, half;
+  const SignalLayer({super.key, required this.halow, required this.onlyMine, this.half = false});
   @override
   Widget build(BuildContext context) {
     final z = MapCamera.of(context).zoom;
-    return PolygonLayer(polygons: SignalMap.instance.shapes(z >= 13 ? 1 : z >= 11 ? 3 : z >= 9 ? 9 : 27, halow: halow, onlyMine: onlyMine));
+    return PolygonLayer(polygons: SignalMap.instance.shapes(z >= 13 ? 1 : z >= 11 ? 3 : z >= 9 ? 9 : 27, halow: halow, onlyMine: onlyMine, half: half));
   }
 }
 
@@ -728,7 +722,7 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text('It records how well LoRa and HaLow work in each square of 100 metres, wherever you go. LoRa works with any radio, HaLow needs a HopCell radio. Turn it on or off in Settings, and see it on the map with the LoRa and HaLow buttons there.', style: softText(context, 15.5)),
+                child: Text('It records how well LoRa and HaLow work in each square of 100 metres, wherever you go. LoRa works with any radio, HaLow needs a HopCell radio. Turn it on or off in Settings, and see it on the map with LoRa signal and HaLow signal in the map\'s Layers menu.', style: softText(context, 15.5)),
               ),
               const SizedBox(height: 16),
               Panel(children: [

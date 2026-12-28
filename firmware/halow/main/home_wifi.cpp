@@ -128,7 +128,7 @@ void home_wifi_use(Household& house) {
 void home_wifi_apply(const Print& print) {
   const auto& w = home->wifi();
   if (running) {
-    wanted = connected = running = false;
+    wanted = false, connected = false, running = false;
     close_all();
     esp_wifi_stop();
     mark = 0;

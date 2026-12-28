@@ -10,6 +10,7 @@ import 'boxes.dart';
 import 'connect.dart';
 import 'device.dart';
 import 'home.dart';
+import 'home_radio.dart';
 import 'knob_screens.dart';
 import 'link.dart';
 import 'look.dart';
@@ -93,7 +94,7 @@ class SettingsTab extends StatelessWidget {
       final l = Look.of(context);
       final s = _link.status;
       final on = _radio.isOn, hop = on && _link.isHopCell && s != null;
-      final tower = hop && s.isTower;
+      final tower = hop && s.isTower, home = _radio.atHome;
       final name = tower ? s.tower : (_radio.myName.isEmpty ? _radio.last?.name ?? '' : _radio.myName);
       final battery = hop && s.millivolts > 0 ? 'Battery ${(s.millivolts / 1000).toStringAsFixed(2)} V' : (_radio.millivolts ?? 0) == 0 ? '' : 'Battery ${(_radio.millivolts! / 1000).toStringAsFixed(2)} V';
       Widget act(IconData i, String t, String about, VoidCallback f) => PanelRow(leading: Icon(i, color: l.ink), title: t, about: about, trailing: Icon(Icons.chevron_right, color: l.soft), onTap: f);
@@ -136,6 +137,7 @@ class SettingsTab extends StatelessWidget {
                                   Flexible(child: Text(_link.hasKey ? 'Registered' : 'Not registered', style: smallTitle(context).copyWith(fontSize: 22, color: _link.hasKey ? l.ok : l.red))),
                                 ]),
                                 Text(s.connected ? 'Connected to ${s.tower}' : 'No tower in range', style: TextStyle(fontSize: 16, color: l.ink)),
+                                if (home) Text('Through the home radio of ${_radio.last!.name}', style: softText(context, 15)),
                               ] else
                                 Text(tower ? 'HopCell tower' : 'MeshCore radio', style: smallTitle(context)),
                               if (battery.isNotEmpty) Text(battery, style: softText(context, 15)),
@@ -159,20 +161,21 @@ class SettingsTab extends StatelessWidget {
                 if (!tower) row(Icons.lock_outline, 'My repeaters', s.version < boxFirmware ? 'Needs firmware ${firmwareName(boxFirmware)}. See Updates' : 'Relays, sensors, owners and alerts', const BoxesScreen()),
                 if (!tower) row(Icons.hub_outlined, 'Networks', s.version < netFirmware ? 'Needs firmware ${firmwareName(netFirmware)}. See Updates' : 'Yours, the ones it is joined with, and votes', const NetworksScreen()),
                 row(Icons.cell_tower, 'Test a tower spot', 'HaLow, LoRa and Bluetooth strength', const PlacementScreen()),
-                if (!tower) row(Icons.format_list_numbered, 'Ready-made messages', _link.written.isEmpty ? 'For the rotary switch and send button' : '${_link.written.length} on the rotary switch', const ReadyScreen()),
-                row(Icons.cable, 'Pins and sensors', set.isEmpty ? 'Lights, beeper, buttons, sensors' : set.join(', '), const DevicesScreen()),
+                if (!tower && !home) row(Icons.wifi, 'Home Wi-Fi', s.version < homeFirmware ? 'Needs firmware ${firmwareName(homeFirmware)}. See Updates' : 'One radio for everyone in the house', const HomeRadioScreen()),
+                if (!tower && !home) row(Icons.format_list_numbered, 'Ready-made messages', _link.written.isEmpty ? 'For the rotary switch and send button' : '${_link.written.length} on the rotary switch', const ReadyScreen()),
+                if (!home) row(Icons.cable, 'Pins and sensors', set.isEmpty ? 'Lights, beeper, buttons, sensors' : set.join(', '), const DevicesScreen()),
                 row(Icons.vpn_key_outlined, 'Network access', tower ? 'Owner, requests and bans' : 'Your key, name and level', const AccessScreen()),
-                row(Icons.tune, tower ? 'All tower settings' : 'All radio settings', 'Everything else it can be set to', const DeviceScreen()),
+                if (!home) row(Icons.tune, tower ? 'All tower settings' : 'All radio settings', 'Everything else it can be set to', const DeviceScreen()),
               ]),
             if (hop) const SizedBox(height: 14),
             if (on && !tower && me != null) ...[
               Panel(children: [
                 act(Icons.badge_outlined, 'Name', me.name, () => unawaited(_name(context))),
-                act(Icons.cell_tower, 'LoRa', '${loraWords(me)}, ${me.power} dBm', () => goTo(context, const LoraScreen())),
+                if (!home) act(Icons.cell_tower, 'LoRa', '${loraWords(me)}, ${me.power} dBm', () => goTo(context, const LoraScreen())),
                 act(Icons.place_outlined, 'Location', _radio.hasPlace ? '${me.lat.toStringAsFixed(5)}, ${me.lon.toStringAsFixed(5)}' : 'Not set', () => goTo(context, const PlaceScreen())),
                 if (!hop) act(Icons.tune, 'All radio settings', 'Everything this radio can be set to', () => goTo(context, const RadioSettingsScreen())),
                 act(Icons.campaign_outlined, 'Tell others you are here', me.sharePlace != 0 && _radio.hasPlace ? 'Sends your name and location over LoRa' : 'Sends your name over LoRa', () => unawaited(sayHello(context))),
-                act(Icons.restart_alt, 'Restart the radio', _radio.about?.board ?? '', () => unawaited(_restart(context))),
+                if (!home) act(Icons.restart_alt, 'Restart the radio', _radio.about?.board ?? '', () => unawaited(_restart(context))),
               ]),
               const SizedBox(height: 14),
             ],

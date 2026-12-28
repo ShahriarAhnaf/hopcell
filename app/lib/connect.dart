@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'home.dart';
 import 'link.dart';
 import 'look.dart';
+import 'radio/home.dart';
 import 'radio/pipe.dart';
 import 'radio/radio.dart';
 import 'screens.dart';
@@ -20,7 +21,8 @@ class FindRadioScreen extends StatefulWidget {
   /// Tests give their own.
   final Stream<bool>? power;
   final Stream<FoundRadio> Function()? look;
-  const FindRadioScreen({super.key, this.power, this.look});
+  final Stream<FoundHome> Function()? homes;
+  const FindRadioScreen({super.key, this.power, this.look, this.homes});
   @override
   State<FindRadioScreen> createState() => _FindRadioScreenState();
 }
@@ -94,6 +96,10 @@ class _FindRadioScreenState extends State<FindRadioScreen> {
       _say(switch (e.code) {
         'pairing' => 'The code was not right, or the radio forgot this phone. In the phone\'s Bluetooth settings, forget the radio, then try again.',
         'permission' => 'Allow it, so HopCell can use your radio.',
+        'homeGone' => 'The home radio didn\'t answer. Check that this phone is on the same Wi-Fi, and that the radio is on.',
+        'homeFull' => 'The home radio already has 8 people on it.',
+        'homeOff' => 'The owner of that radio turned Home Wi-Fi off.',
+        'homeSaved' => 'What this phone saved for the home radio can\'t be read.',
         'notARadio' => 'That device is not a radio HopCell can use.',
         _ => 'It did not connect. Move closer and try again.',
       });
@@ -144,6 +150,21 @@ class _FindRadioScreenState extends State<FindRadioScreen> {
     final port = int.tryParse(address.substring(address.lastIndexOf(':') + 1));
     if (port == null || port < 1 || port > 65535) return _say('That is not an address.');
     await _connect(LastRadio('network', address, address));
+  }
+
+  /// One radio that everyone in the house shares.
+  Future<void> _home() async {
+    _stop();
+    final h = await showModalBottomSheet<FoundHome>(context: context, showDragHandle: true, isScrollControlled: true, builder: (_) => HomeSheet(find: widget.homes));
+    if (h == null || !mounted) return;
+    if (h.address.isNotEmpty) return _connect(LastRadio('home', h.address, h.name));
+    final last = _radio.last;
+    final v = await askText(context, 'Home radio\'s address', start: last?.way == 'home' ? last!.address : '', hint: '192.168.1.50', button: 'Connect');
+    if (v == null || v.isEmpty) return;
+    final address = v.contains(':') ? v : '$v:$homePort';
+    final port = int.tryParse(address.substring(address.lastIndexOf(':') + 1));
+    if (port == null || port < 1 || port > 65535) return _say('That is not an address.');
+    await _connect(LastRadio('home', address, 'Home radio'));
   }
 
   @override
@@ -201,8 +222,11 @@ class _FindRadioScreenState extends State<FindRadioScreen> {
                     OutlinedButton.icon(onPressed: busy ? null : () => unawaited(_usb()), icon: const Icon(Icons.usb), label: const Text('USB cable')),
                     OutlinedButton.icon(onPressed: busy ? null : () => unawaited(_network()), icon: const Icon(Icons.lan_outlined), label: const Text('Network')),
                   ];
-                  if (bigLetters(context)) return Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: buttons);
-                  return Row(spacing: 12, children: [for (final b in buttons) Expanded(child: b)]);
+                  final home = OutlinedButton.icon(onPressed: busy ? null : () => unawaited(_home()), icon: const Icon(Icons.home_outlined), label: const Text('Home Wi-Fi'));
+                  return Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, mainAxisSize: MainAxisSize.min, children: [
+                    home,
+                    if (bigLetters(context)) ...buttons else Row(spacing: 12, children: [for (final b in buttons) Expanded(child: b)]),
+                  ]);
                 },
               ),
             ),
@@ -211,6 +235,59 @@ class _FindRadioScreenState extends State<FindRadioScreen> {
       ),
     );
   }
+}
+
+/// The home radios on this Wi-Fi. An empty address: the person wants to type it.
+class HomeSheet extends StatefulWidget {
+  final Stream<FoundHome> Function()? find;
+  const HomeSheet({super.key, this.find});
+  @override
+  State<HomeSheet> createState() => _HomeSheetState();
+}
+
+class _HomeSheetState extends State<HomeSheet> {
+  final _found = <FoundHome>[];
+  StreamSubscription<FoundHome>? _sub;
+  bool _looking = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _look();
+  }
+
+  void _look() {
+    unawaited(_sub?.cancel());
+    _found.clear();
+    _looking = true;
+    _sub = (widget.find ?? findHomes)().listen((h) => setState(() => _found.add(h)), onDone: () => setState(() => _looking = false));
+  }
+
+  @override
+  void dispose() {
+    unawaited(_sub?.cancel());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: Text('Home Wi-Fi', style: smallTitle(context))),
+          Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), child: Text('One radio for everyone in the house, each with their own name. Its owner turns this on in Settings > Home Wi-Fi.', style: softText(context, 15.5))),
+          for (final h in _found) ListTile(leading: const Icon(Icons.home_outlined), title: Text(h.name.isEmpty ? 'Home radio' : h.name), subtitle: Text(h.address.split(':').first), onTap: () => Navigator.pop(context, h)),
+          if (_looking)
+            const ListTile(leading: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2.5)), title: Text('Looking on this Wi-Fi...'))
+          else
+            ListTile(leading: const Icon(Icons.refresh), title: Text(_found.isEmpty ? 'None found. Look again' : 'Look again'), subtitle: _found.isEmpty ? const Text('This phone has to be on the same Wi-Fi as the radio') : null, onTap: () => setState(_look)),
+          ListTile(leading: const Icon(Icons.keyboard_outlined), title: const Text('Type its address'), onTap: () => Navigator.pop(context, const FoundHome('', ''))),
+        ],
+      ),
+    ),
+  );
 }
 
 class RadioRow extends StatelessWidget {

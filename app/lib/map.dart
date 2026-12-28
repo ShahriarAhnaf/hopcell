@@ -154,7 +154,8 @@ class _MapTabState extends State<MapTab> {
     _map.move(s.at!, 14);
   }
 
-  bool get _squares => _things.shows('signal') || _things.shows('coverage');
+  /// Whether the map shows the signal map's LoRa squares, HaLow squares, or both.
+  List<bool> get _squares => [for (final halow in const [false, true]) if (_things.shows(halow ? 'halow' : 'lora')) halow];
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -190,10 +191,10 @@ class _MapTabState extends State<MapTab> {
               interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
               onTap: (_, p) {
                 FocusManager.instance.primaryFocus?.unfocus();
-                final all = [if (_picked == null && _squares) for (final halow in [false, true]) ?SignalMap.instance.at(p, halow: halow, onlyMine: !_things.shows('signal'))];
+                final all = [if (_picked == null && _squares.isNotEmpty) for (final halow in const [false, true]) ?SignalMap.instance.at(p, halow: halow, onlyMine: _things.shows('only mine'))];
                 setState(() => _picked = null);
                 // The other one is told as well, but only a square that can be seen is pressed.
-                if (all.any((s) => s.halow == SignalMap.instance.showsHalow)) squareSheet(context, all);
+                if (all.any((s) => _squares.contains(s.halow))) squareSheet(context, all);
               },
               onLongPress: (_, p) => holdSheet(context, p, onReach: () => unawaited(_look(p)), putRadio: _canPutMe ? () => unawaited(_putMe(p)) : null),
             ),
@@ -207,7 +208,7 @@ class _MapTabState extends State<MapTab> {
               if (_things.shows('areas'))
                 CircleLayer(circles: [for (final a in _things.areas) CircleMarker(point: a.at, radius: a.metres.toDouble(), useRadiusInMeter: true, color: l.pine.withValues(alpha: .12), borderColor: l.pine, borderStrokeWidth: 1.5)]),
               if (_reach case final r?) OverlayImageLayer(overlayImages: [OverlayImage(bounds: r.bounds, imageProvider: MemoryImage(r.png))]),
-              if (_squares) SignalLayer(halow: SignalMap.instance.showsHalow, onlyMine: !_things.shows('signal')),
+              for (final halow in _squares) SignalLayer(halow: halow, half: _squares.length == 2, onlyMine: _things.shows('only mine')),
               PolylineLayer(polylines: [
                 if (_things.shows('links')) for (final (a, b) in Links.instance.known) if (a.hasPlace && b.hasPlace) Polyline(points: [_at(a), _at(b)], strokeWidth: 2, color: l.pine),
                 if (_things.shows('lines')) for (final x in _things.lines) if (x.points.length > 1) Polyline(points: x.points, strokeWidth: 4, color: l.pine),
@@ -283,9 +284,7 @@ class _MapTabState extends State<MapTab> {
                     )
                   else ...[
                     const SizedBox(height: 10),
-                    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Expanded(child: _signalLayers(l)),
-                      Column(children: [
+                    Column(children: [
                         if (middle != null) _tool(l, Icons.my_location, me != null ? 'Go to me' : 'Go to the middle', () => _map.move(middle, 13)),
                         _tool(l, Icons.layers_outlined, 'Layers', () => layersSheet(
                           context,
@@ -294,7 +293,6 @@ class _MapTabState extends State<MapTab> {
                           onSave: () => unawaited(saveArea(context, _map.camera.visibleBounds)),
                         )),
                         if (LiveShare.instance.isOn) _tool(l, Icons.location_off_outlined, 'Stop sharing where I am', () => unawaited(LiveShare.instance.stop())),
-                      ]),
                     ]),
                   ],
                 ],
@@ -467,26 +465,6 @@ class _MapTabState extends State<MapTab> {
     if (await sure(context, 'Put your radio here?', '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}', 'Put it here') && mounted) {
       await attempt(context, () => _radio.setPlace(p.latitude, p.longitude, share: me.sharePlace != 0), done: 'Saved in the radio.');
     }
-  }
-
-  /// The signal map's layers, right on the map. LoRa or HaLow, not both: on top of each other, nobody could tell the
-  /// colours apart. Pressing the one that is on turns it off. 'signal' is everyone's squares, 'coverage' only yours.
-  Widget _signalLayers(Look l) {
-    final map = SignalMap.instance, mine = !_things.shows('signal');
-    void show({required bool everyone, required bool own}) => _things
-      ..show('signal', yes: everyone)
-      ..show('coverage', yes: own);
-    Widget chip(String words, bool on, VoidCallback f) => FilterChip(label: Text(words), selected: on, showCheckmark: false, backgroundColor: l.card, selectedColor: l.pine, labelStyle: TextStyle(color: on ? l.onPine : l.ink, fontWeight: FontWeight.w600), onSelected: (_) => f());
-    return Wrap(spacing: 8, children: [
-      for (final (words, halow) in const [('LoRa', false), ('HaLow', true)])
-        chip(words, _squares && map.showsHalow == halow, () {
-          if (_squares && map.showsHalow == halow) return show(everyone: false, own: false);
-          if (!_squares) show(everyone: true, own: false);
-          map.showsHalow = halow;
-          unawaited(map.sync().catchError((Object _) {}));
-        }),
-      if (_squares) chip('Only mine', mine, () => show(everyone: mine, own: !mine)),
-    ]);
   }
 
   Widget _tool(Look l, IconData i, String tip, VoidCallback f) => Padding(

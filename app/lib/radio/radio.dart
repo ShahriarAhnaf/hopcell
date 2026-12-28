@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../places.dart';
 import 'frames.dart';
+import 'home.dart';
 import 'pipe.dart';
 import 'reactions.dart';
 import 'saved.dart';
@@ -31,7 +32,7 @@ enum Alerts { all, mentions, muted }
 
 /// Which radio to go back to.
 class LastRadio {
-  final String way, address, name; // way: bluetooth, usb or network
+  final String way, address, name; // way: bluetooth, usb, network or home
   const LastRadio(this.way, this.address, this.name);
 }
 
@@ -47,6 +48,9 @@ class MeshRadio extends ChangeNotifier {
   LinkState state = LinkState.off;
   bool get isOn => state == LinkState.on;
   LastRadio? last;
+
+  /// Through a home radio (home.dart): then the radio here is this phone itself, with no pins, battery or label.
+  bool get atHome => isOn && last?.way == 'home';
   SelfInfo? self;
   AboutRadio? about;
   int? millivolts;
@@ -135,6 +139,7 @@ class MeshRadio extends ChangeNotifier {
   static Future<Pipe> _pipeTo(LastRadio r) => switch (r.way) {
     'usb' => UsbPipe.open(r.address),
     'network' => NetworkPipe.open(r.address.substring(0, r.address.lastIndexOf(':')), int.parse(r.address.substring(r.address.lastIndexOf(':') + 1))),
+    'home' => HomePipe.open(r.address, r.name),
     _ => BluetoothPipe.open(r.address),
   };
 

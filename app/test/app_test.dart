@@ -24,6 +24,7 @@ import 'package:hopcell/data_dot.dart';
 import 'package:hopcell/files.dart';
 import 'package:hopcell/device.dart';
 import 'package:hopcell/home.dart';
+import 'package:hopcell/home_radio.dart';
 import 'package:hopcell/knob_screens.dart';
 import 'package:hopcell/knobs.dart';
 import 'package:hopcell/link.dart';
@@ -42,6 +43,7 @@ import 'package:hopcell/person_tools.dart';
 import 'package:hopcell/place.dart';
 import 'package:hopcell/places.dart';
 import 'package:hopcell/radio/frames.dart';
+import 'package:hopcell/radio/home.dart';
 import 'package:hopcell/radio/pipe.dart';
 import 'package:hopcell/radio/radio.dart';
 import 'package:hopcell/radio/reactions.dart';
@@ -219,6 +221,19 @@ class PretendRadio extends Pipe {
   /// The board's own parts, as core/src/parts.cpp answers.
   List<String> parts = const [];
   final roles = <String>[];
+  /// Its home WiFi, as core/src/home.cpp answers.
+  String wifiName = '', wifiPassword = '';
+  bool wifiOn = false;
+  List<String> wifi(String line) {
+    if (line == 'wifi show') return ['wifi|${wifiOn ? 1 : 0}|${wifiOn ? '192.168.1.7' : ''}|${wifiOn ? 2 : 0}|$wifiName'];
+    final m = RegExp(r'^wifi (name|password) "(.*)"$').firstMatch(line);
+    if (m?[1] == 'name') wifiName = m![2]!;
+    if (m?[1] == 'password') wifiPassword = m![2]!;
+    if (line == 'wifi on' && wifiName.isEmpty) return ['First give the name of your WiFi: wifi name <name>'];
+    if (line == 'wifi on' || line == 'wifi off') wifiOn = line == 'wifi on';
+    return line.startsWith('wifi ') ? ['Saved.'] : const [];
+  }
+
   List<String> role(String line) {
     if (line == 'restart') roles.add(line);
     if (!line.startsWith('role ')) return const [];
@@ -323,7 +338,7 @@ class PretendRadio extends Pipe {
             text(0xD1, '1 waiting');
           }
           if (line.startsWith('emergency')) text(0xD1, helps ? 'Calling for help. 2 admins. This does not call 911.' : 'You need a network key first.');
-          for (final l in [...barn.connected(line), ...net.command(line), ...role(line)]) {
+          for (final l in [...barn.connected(line), ...net.command(line), ...role(line), ...wifi(line)]) {
             text(0xD1, l);
           }
           if (line == 'join') text(0xD1, 'Asking the nearest tower now. Your code is K7QF-2M9X');
@@ -527,6 +542,27 @@ class PretendRadio extends Pipe {
 }
 
 
+/// In place of the phone's own radio program, which only Android's build has.
+class _Program implements HomeProgram {
+  final given = <(int, List<int>)>[];
+  final out = <(int, Uint8List)>[];
+  int now = 0;
+  bool good = true;
+  @override
+  bool give(int what, [Uint8List? data]) {
+    given.add((what, [...?data]));
+    if (what == HomeProgram.opened) out.add((HomeProgram.radio, Uint8List.fromList([1, 1])));
+    return what != HomeProgram.radio || good;
+  }
+
+  @override
+  void tick() {}
+  @override
+  (int, Uint8List)? take() => out.isEmpty ? null : out.removeAt(0);
+  @override
+  int get state => now;
+}
+
 final radio = PretendRadio();
 final link = HopCellLink.instance;
 
@@ -616,6 +652,115 @@ void main() {
     expect(tester.takeException(), isNull);
     await leave(tester);
   }
+
+  group('home radio', () {
+    tearDown(() {
+      radio
+        ..version = 5
+        ..wifiOn = false
+        ..wifiName = ''
+        ..wifiPassword = '';
+    });
+    testWidgets('found on the WiFi, next to the other ways', (t) => open(t, FindRadioScreen(power: Stream.value(true), look: () => const Stream.empty(), homes: () => Stream.fromIterable(const [FoundHome('192.168.1.7:5001', 'Jordan')])), 'home-connect', on: false, then: () async {
+      expect(find.text('USB cable'), findsOneWidget);
+      expect(find.text('Network'), findsOneWidget);
+      expect(find.text('Look for radios'), findsOneWidget);
+      await t.tap(find.text('Home Wi-Fi'));
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('Jordan'), findsOneWidget);
+      expect(find.text('Type its address'), findsOneWidget);
+    }));
+    testWidgets('its owner turns it on', (t) => open(t, const HomeRadioScreen(), 'home-radio', ready: () {
+      radio.version = homeFirmware;
+      radio.status(tower: false);
+    }, then: () async {
+      Future<void> wait() async {
+        for (var i = 0; i < 4; i++) {
+          await t.pump(const Duration(seconds: 1));
+        }
+      }
+
+      await wait();
+      expect(find.text('Off'), findsOneWidget);
+      await t.enterText(find.byType(TextField).first, 'Pine Road ');
+      await t.enterText(find.byType(TextField).last, 'correct horse');
+      await t.tap(find.text('Turn on'));
+      await wait();
+      expect((radio.wifiOn, radio.wifiName, radio.wifiPassword), (true, 'Pine Road ', 'correct horse'));
+      expect(find.text('On your Wi-Fi, at 192.168.1.7'), findsOneWidget);
+      expect(find.text('2 people connected now'), findsOneWidget);
+      expect(find.text('correct horse'), findsNothing);
+      expect([...link.lines, ...link.events].join(), isNot(contains('horse')));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/home-radio-on.png'));
+      await t.pump(const Duration(seconds: 5));
+      await t.tap(find.text('Turn off'));
+      await wait();
+      expect(radio.wifiOn, isFalse);
+      expect(radio.wifiName, 'Pine Road '); // kept for the next time
+    }));
+    testWidgets('older firmware is told about', (t) => open(t, const HomeRadioScreen(), 'home-radio-old', ready: () => radio.status(tower: false), then: () async => expect(find.textContaining('needs firmware'), findsOneWidget)));
+    testWidgets('settings of somebody who shares one', (t) => open(t, shell(4), 'home-settings', ready: () => mesh.last = const LastRadio('home', '192.168.1.7:5001', 'Jordan'), then: () async {
+      expect(find.text('Through the home radio of Jordan'), findsOneWidget);
+      for (final x in ['Pins and sensors', 'Home Wi-Fi', 'All radio settings', 'Ready-made messages']) {
+        expect(find.text(x, skipOffstage: false), findsNothing);
+      }
+    }));
+
+    test('the bytes go through the phone\'s own program', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0), got = <int>[];
+      Socket? other;
+      server.listen((s) {
+        other = s;
+        s.listen(got.addAll, onError: (Object _) {});
+      });
+      Future<HomePipe> to(_Program p) async => HomePipe(await Socket.connect(InternetAddress.loopbackIPv4, server.port), p);
+      Future<void> moment() => Future<void>.delayed(const Duration(milliseconds: 100));
+      final p = _Program(), pipe = await to(p), frames = <List<int>>[];
+      pipe.frames.listen(frames.add);
+      await moment();
+      expect(p.given.first.$1, HomeProgram.opened);
+      expect(got, [1, 1]); // its hello
+      p.now = 1;
+      other!.add([7, 7, 7]);
+      await pipe.welcomed();
+      expect(p.given.last, (HomeProgram.radio, [7, 7, 7]));
+      p.out.add((HomeProgram.app, Uint8List.fromList([5, 6])));
+      await pipe.send(Uint8List.fromList([22, 3]));
+      expect(p.given.last, (HomeProgram.app, [22, 3]));
+      expect(frames.last, [5, 6]);
+      // A newer connection takes over: the older one ends, and doesn't close the newer one.
+      final second = await to(p);
+      await pipe.ended;
+      expect([for (final (w, _) in p.given.skip(p.given.length - 2)) w], [HomeProgram.closed, HomeProgram.opened]);
+      await pipe.close();
+      expect(p.given.last.$1, HomeProgram.opened);
+      // It has no room.
+      p.now = 2;
+      await moment();
+      other!.add([9]);
+      await expectLater(second.welcomed(), throwsA(isA<PhoneRefused>().having((e) => e.code, 'code', 'homeFull')));
+      // Not a home radio at all.
+      p
+        ..now = 0
+        ..good = false;
+      final third = await to(p);
+      await moment();
+      other!.add([1, 2, 3]);
+      await expectLater(third.welcomed(), throwsA(isA<PhoneRefused>().having((e) => e.code, 'code', 'homeGone')));
+      await server.close();
+    });
+    test('a home radio is found by asking', () async {
+      final s = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, 0);
+      s.listen((e) {
+        final d = e == RawSocketEvent.read ? s.receive() : null;
+        if (d != null && utf8.decode(d.data) == 'HopCell home?') s.send(utf8.encode('HopCell home|Jordan'), d.address, d.port);
+      });
+      final all = await findHomes(wait: const Duration(milliseconds: 1500), port: s.port, also: ['127.0.0.1']).toList();
+      expect(all.map((h) => (h.address, h.name)), [('127.0.0.1:${s.port}', 'Jordan')]);
+      s.close();
+    });
+  });
 
   for (final tower in [false, true]) {
     final kind = tower ? 'tower' : 'radio';
@@ -2148,6 +2293,8 @@ void main() {
     testWidgets('the layers', (t) => open(t, ground, 'map-layers', then: () async => tap(t, find.byTooltip('Layers'))));
     testWidgets('tracing a path on the map', (t) => open(t, ground, 'map-trace', then: () async {
       await tap(t, find.byTooltip('Layers'));
+      await t.ensureVisible(find.text('Trace a path'));
+      await t.pump();
       await tap(t, find.text('Trace a path'));
       await tap(t, find.text('Hilltop'));
       await tap(t, find.text('Robin')); // only repeaters count
@@ -2160,6 +2307,8 @@ void main() {
     testWidgets('drawing a line and sending it', (t) => open(t, ground, 'map-draw', then: () async {
       radio.texts.clear();
       await tap(t, find.byTooltip('Layers'));
+      await t.ensureVisible(find.text('Draw a line'));
+      await t.pump();
       await tap(t, find.text('Draw a line'));
       final g = await t.startGesture(const Offset(120, 330));
       for (var i = 0; i < 20; i++) {
@@ -2220,7 +2369,7 @@ void main() {
         ..towerMap.clear()
         ..mapSays = 0
         ..loses = 0;
-      for (final k in ['coverage', 'map', 'mapNew', 'mapTowers', 'mapAt', 'mapWay', 'mapTarget', 'mapShare', 'mapHalow', 'links', 'loraWas', 'hidden', 'pins']) {
+      for (final k in ['coverage', 'map', 'mapNew', 'mapTowers', 'mapAt', 'mapWay', 'mapTarget', 'mapShare', 'links', 'loraWas', 'hidden', 'pins']) {
         mesh.saved.app.remove(k);
       }
       radio.lora = PretendRadio.usualLora;
@@ -2781,7 +2930,7 @@ void main() {
     }));
     testWidgets('coverage and links on the map', (t) => open(t, const Scaffold(body: MapTab(ground: SizedBox.expand())), 'reach-map', ready: () {
       MapThings.instance
-        ..show('signal', yes: true)
+        ..show('lora', yes: true)
         ..show('links', yes: true);
       Links.instance.add(['05', '04'], DateTime.now());
       // A drive: green near the repeaters, then answers only, then nothing.
@@ -2801,7 +2950,7 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     }));
     testWidgets('HaLow on the map, and what is known about one place', (t) => open(t, const Scaffold(body: MapTab(ground: SizedBox.expand())), 'reach-halow', ready: () {
-      MapThings.instance.show('signal', yes: true);
+      MapThings.instance.show('lora', yes: true);
       radio.status(tower: false);
       for (var i = 0; i < 160; i++) {
         final p = Place(51.0 + i * .0006 + sin(i / 9) * .004, -104.08 + i * .0011, 5, 0), near = i > 30 && i < 95;
@@ -2810,22 +2959,32 @@ void main() {
           ..add(p, near ? Found.twoWay : Found.dropped, near ? -60.0 - (i - 62).abs() : null, [7, 7, 7], DateTime.now(), halow: true);
       }
     }, then: () async {
-      // The layers are buttons on the map itself. The signal pill has the same words.
-      final things = MapThings.instance, lora = find.widgetWithText(FilterChip, 'LoRa'), halow = find.widgetWithText(FilterChip, 'HaLow'), own = find.widgetWithText(FilterChip, 'Only mine');
-      expect(find.byType(SignalLayer), findsOneWidget);
+      // They are layers in the Layers menu, and nothing is on the map itself.
+      final things = MapThings.instance, lora = find.widgetWithText(SwitchListTile, 'LoRa signal'), halow = find.widgetWithText(SwitchListTile, 'HaLow signal'), own = find.widgetWithText(SwitchListTile, 'Only what I recorded');
+      Iterable<SignalLayer> drawn() => t.widgetList<SignalLayer>(find.byType(SignalLayer));
+      expect(find.byType(FilterChip), findsNothing);
+      expect(drawn().map((x) => (x.halow, x.half, x.onlyMine)), [(false, false, false)]);
+      await tap(t, find.byTooltip('Layers'));
       await tap(t, lora); // it was on
-      expect(find.byType(SignalLayer), findsNothing);
+      expect(drawn(), isEmpty);
       expect(own, findsNothing);
       await tap(t, halow);
-      expect((SignalMap.instance.showsHalow, things.shows('signal')), (true, true));
-      expect(find.byType(SignalLayer), findsOneWidget);
+      expect(drawn().map((x) => (x.halow, x.half, x.onlyMine)), [(true, false, false)]);
       await tap(t, own);
-      expect((things.shows('signal'), things.shows('coverage')), (false, true));
+      expect(drawn().single.onlyMine, isTrue);
       await tap(t, lora);
-      expect((SignalMap.instance.showsHalow, things.shows('coverage')), (false, true)); // still only mine
-      await tap(t, halow);
+      expect(drawn().map((x) => (x.halow, x.half, x.onlyMine)), [(false, true, true), (true, true, true)]);
+      expect(find.text('The left half of each square'), findsOneWidget);
       await tap(t, own);
-      expect((SignalMap.instance.showsHalow, things.shows('signal'), things.shows('coverage')), (true, true, false));
+      // Each has its own half of a square, and the map is seen through both.
+      final left = SignalMap.instance.shapes(1, halow: false, onlyMine: false, half: true).first, right = SignalMap.instance.shapes(1, halow: true, onlyMine: false, half: true).first;
+      expect(left.color!.a, lessThan(.5));
+      expect(left.points.map((p) => p.longitude).reduce(max), closeTo(right.points.map((p) => p.longitude).reduce(min), 1e-9));
+      await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/map-signal-layers.png'));
+      t.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await t.pump(const Duration(seconds: 1));
+      await t.pump(const Duration(seconds: 1));
+      expect(things.shows('lora') && things.shows('halow') && !things.shows('only mine'), isTrue);
       await expectLater(find.byType(MaterialApp), matchesGoldenFile('pictures/reach-halow-layers.png'));
       final c = t.element(find.byType(MapTab)), m = SignalMap.instance, both = m.mine.where((s) => s.halow && s.signal != null).first;
       squareSheet(c, [m.mine.firstWhere((s) => !s.halow && s.y == both.y && s.x == both.x), both]);

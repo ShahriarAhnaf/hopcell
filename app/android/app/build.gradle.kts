@@ -29,7 +29,7 @@ android {
 
     externalNativeBuild {
         cmake {
-            path = file("src/main/opus/CMakeLists.txt")
+            path = file("src/main/native/CMakeLists.txt")
         }
     }
 
