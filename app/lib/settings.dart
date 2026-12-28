@@ -180,8 +180,8 @@ class SettingsTab extends StatelessWidget {
               // The only switch for it. What it recorded, and how, is in Tools.
               SwitchListTile(
                 secondary: Icon(Icons.edit_location_outlined, color: l.ink),
-                title: const Text('Signal map'),
-                subtitle: Text(SignalMap.instance.wanted ? SignalMap.instance.state : 'Always records how well LoRa and HaLow work where you go'),
+                title: Text('Signal map', style: rowTitle(context)),
+                subtitle: Text(SignalMap.instance.wanted ? SignalMap.instance.state : 'Always records how well LoRa and HaLow work where you go', style: softText(context)),
                 value: SignalMap.instance.wanted,
                 onChanged: (v) async {
                   if (!await SignalMap.instance.turn(on: v) && context.mounted) say(context, 'Android did not allow it to use your location.');

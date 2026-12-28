@@ -2372,8 +2372,17 @@ void main() {
       await t.pump(const Duration(seconds: 1));
       expect((m.wanted, m.isOn), (false, false)); // never without being asked
       final tile = find.widgetWithText(SwitchListTile, 'Signal map');
-      await t.ensureVisible(tile);
-      await tap(t, tile);
+      Future<void> press() async {
+        final page = find.byType(Scrollable).last;
+        t.state<ScrollableState>(page).position.jumpTo(0);
+        await t.pump();
+        await t.scrollUntilVisible(tile, 200, scrollable: page);
+        await t.ensureVisible(tile);
+        await t.pump(const Duration(seconds: 1));
+        await tap(t, tile);
+      }
+
+      await press();
       await t.pump(const Duration(seconds: 1));
       expect((m.wanted, m.isOn, m.state), (true, true, 'On. It waits for your location'));
       await gps(t, 51.02);
@@ -2406,8 +2415,7 @@ void main() {
       expect((m.wanted, m.isOn, m.state), (true, false, 'On. It waits for your radio'));
       await connect(t);
       expect(m.isOn, isTrue);
-      await t.ensureVisible(tile);
-      await tap(t, tile);
+      await press();
       await t.pump(const Duration(seconds: 1));
       radio.status(tower: false);
       await t.pump(const Duration(seconds: 1));
@@ -3013,6 +3021,8 @@ void main() {
     await tap(tab('Settings'));
     expect(find.text('Leave'), findsNothing);
     await t.scrollUntilVisible(find.text('Notifications'), 200, scrollable: find.byType(Scrollable).last);
+    await t.ensureVisible(find.text('Notifications')); // not half behind the tabs
+    await t.pump(const Duration(seconds: 1));
     await tap(find.text('Notifications'));
     expect(find.byType(NoticesScreen), findsOneWidget);
     expect(tab('Map'), findsOneWidget);

@@ -738,8 +738,8 @@ class _SignalMapScreenState extends State<SignalMapScreen> {
               const SizedBox(height: 16),
               Panel(children: [
                 SwitchListTile(
-                  title: const Text('Share mine with the towers'),
-                  subtitle: const Text('Everyone on your network, and on networks joined to it, sees these squares: the signal and the day, not your name. Leave it off if nobody should know where you drive'),
+                  title: Text('Share mine with the towers', style: rowTitle(context)),
+                  subtitle: Text('Everyone on your network, and on networks joined to it, sees these squares: the signal and the day, not your name. Leave it off if nobody should know where you drive', style: softText(context)),
                   value: _map.share,
                   onChanged: (v) => _map.share = v,
                 ),
