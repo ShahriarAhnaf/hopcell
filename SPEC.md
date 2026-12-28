@@ -60,7 +60,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 19. **Towers run on solar power** (2.1). Every tower feature must fit the winter power budget.
 20. **Version 1** is 3-5 towers and the Android app, with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
 21. **Anything that helps the network may plug in, except the regular internet** (4.4). This is added after version 1.
-22. **One radio can serve a whole household** over the home's own WiFi, each person with their own name and key (5.15). It never works over the internet. This is added after the first tests on real radios.
+22. **One radio can serve a whole household** over the home's own WiFi, each person with their own name and key (5.15). This is an extra option: all other ways to connect stay. It never works over the internet. This is added after the first tests on real radios.
 
 **Two kinds of tower:** a **HaLow tower** has HaLow and LoRa, and carries voice and text. A **LoRa tower** is an ordinary MeshCore repeater, and carries text only. In this document, "tower" on its own means a HaLow tower, and "repeater" means a LoRa tower.
 
@@ -577,7 +577,9 @@ The app records how well LoRa and HaLow work while its user moves, and the tower
 
 **Planned, not built.** It comes after the first tests on real radios, because it depends on the HaLow link and on what one ESP32-S3 can handle.
 
-**The idea:** one radio in the house and one tower on the roof. The radio joins the home's ordinary WiFi. People in the house connect to it over that WiFi instead of Bluetooth, and the tower does the long-distance part.
+**The idea:** one radio in the house and one tower on the roof. The radio joins the home's ordinary WiFi. People in the house can connect to it over that WiFi, and the tower does the long-distance part.
+
+**It is an extra way to connect, and replaces nothing.** Every other way to connect stays and works as before, also on a radio that has this turned on. It is off until the radio's owner turns it on.
 
 **Connecting**
 
