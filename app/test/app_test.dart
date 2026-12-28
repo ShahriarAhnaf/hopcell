@@ -664,7 +664,7 @@ void main() {
     testWidgets('found on the WiFi, next to the other ways', (t) => open(t, FindRadioScreen(power: Stream.value(true), look: () => const Stream.empty(), homes: () => Stream.fromIterable(const [FoundHome('192.168.1.7:5001', 'Jordan')])), 'home-connect', on: false, then: () async {
       expect(find.text('USB cable'), findsOneWidget);
       expect(find.text('Network'), findsOneWidget);
-      expect(find.text('Look for radios'), findsOneWidget);
+      expect(find.text('No radio found yet.'), findsOneWidget); // Bluetooth, as before
       await t.tap(find.text('Home Wi-Fi'));
       await t.pump(const Duration(seconds: 1));
       await t.pump(const Duration(seconds: 1));
@@ -724,10 +724,10 @@ void main() {
       p.now = 1;
       other!.add([7, 7, 7]);
       await pipe.welcomed();
-      expect(p.given.last, (HomeProgram.radio, [7, 7, 7]));
+      expect((p.given.last.$1, hex(p.given.last.$2)), (HomeProgram.radio, '070707'));
       p.out.add((HomeProgram.app, Uint8List.fromList([5, 6])));
       await pipe.send(Uint8List.fromList([22, 3]));
-      expect(p.given.last, (HomeProgram.app, [22, 3]));
+      expect((p.given.last.$1, hex(p.given.last.$2)), (HomeProgram.app, '1603'));
       expect(frames.last, [5, 6]);
       // A newer connection takes over: the older one ends, and doesn't close the newer one.
       final second = await to(p);
