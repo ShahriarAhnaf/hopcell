@@ -33,7 +33,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 | Ready-made messages | 16, each with its own destination, chosen with a rotary switch or knob |
 | Signal | Bars that also show whether the radio is registered, and a placement test for new towers |
 | Bug reports | The app prepares the log, and the user sends it to GitHub |
-| Not included yet | iPhone, tower probation, repeater and room server log-in, notices over MeshCore, plugging in other networks |
+| Not included yet | iPhone, a home radio shared by a household (5.15), tower probation, repeater and room server log-in, notices over MeshCore, plugging in other networks |
 
 **Status of the numbers:** range, capacity and delay are estimates until the radio tests (M1) and simulator (M2) confirm them.
 
@@ -60,6 +60,7 @@ It needs no internet, cellular service, ordinary WiFi network or central hub.
 19. **Towers run on solar power** (2.1). Every tower feature must fit the winter power budget.
 20. **Version 1** is 3-5 towers and the Android app, with everything in this document except what is marked "after version 1". The design target stays at 100 towers and 100 clients.
 21. **Anything that helps the network may plug in, except the regular internet** (4.4). This is added after version 1.
+22. **One radio can serve a whole household** over the home's own WiFi, each person with their own name and key (5.15). It never works over the internet. This is added after the first tests on real radios.
 
 **Two kinds of tower:** a **HaLow tower** has HaLow and LoRa, and carries voice and text. A **LoRa tower** is an ordinary MeshCore repeater, and carries text only. In this document, "tower" on its own means a HaLow tower, and "repeater" means a LoRa tower.
 
@@ -572,6 +573,36 @@ The app records how well LoRa and HaLow work while its user moves, and the tower
 
 "Sent" and "no route" are in the format but nothing records them yet: a tower would have to report that it heard the test.
 
+### 5.15 One radio for a household
+
+**Planned, not built.** It comes after the first tests on real radios, because it depends on the HaLow link and on what one ESP32-S3 can handle.
+
+**The idea:** one radio in the house and one tower on the roof. The radio joins the home's ordinary WiFi. People in the house connect to it over that WiFi instead of Bluetooth, and the tower does the long-distance part.
+
+**Connecting**
+
+- **Home WiFi only.** The radio answers devices on the same local network, and nothing from the internet. It makes no connections to the internet itself, even where the home's WiFi has it.
+- The Android app comes first. iPhones and computers would use a page served by the radio, later.
+
+**Keys and names**
+
+- **The radio keeps its own key**, tied to its hardware as today (5.4).
+- **Each person also has their own key and name.** The secret part stays on their own phone or computer. The radio only passes their messages on, so it can't read their private messages or write in their name.
+- A person asks from the app. **The owner of the tower they ask on approves them** and gives the key. The request shows which home radio it comes through.
+- **One approval is for the whole network.** Other towers don't ask again.
+
+**Banning**
+
+- The rules are the same as for radios: an admin can ban a person from their own towers at once, and a ban from the whole joined network takes a vote (5.11).
+- **Banning one person doesn't cut off the others in the house.** The home radio can also be banned, which stops everyone who uses it.
+- A person's key isn't tied to a radio's hardware ID, so a banned person could ask again under another name. They still need a tower's owner to approve them, so check who is asking.
+
+**To settle when it is built**
+
+- How many people one radio can serve. They share its airtime, and the limits per person must not let one household crowd a tower.
+- How each person's name works over LoRa when HaLow is lost, without filling the MeshCore channel with adverts.
+- How an SOS from a phone on the home WiFi shows the place of that phone, not of the radio.
+
 ## 6. Voice and text
 
 ### 6.1 What you can do from where
@@ -892,7 +923,7 @@ Ten-second messages per minute, for all towers that can hear each other on one c
 | **M7** | Private groups and emergencies, including live voice from an admin | All of sections 6 and 7 pass, including an emergency text with the phone switched off; one press sends the text and a voice message to every emergency channel in the cluster, and alerts every admin; a revoked person loses voice and channels but can still text admins; a normal user can't talk live, even with modified firmware |
 | **A2** | **App, stage 2:** everything on the "Add" list | Each feature is checked side by side with the current MeshCore app |
 | **M8** | Outdoor pilot of version 1, 3-5 towers | Two weeks of use on solar power with logs reviewed; ordinary MeshCore users can text Winternet users normally; no complaints from the MeshCore network |
-| **M9** | After version 1: iPhone app, standalone handheld, tower probation | A tower on probation serves people normally, and becomes a full tower only when the owner or an admin says so |
+| **M9** | After version 1: iPhone app, standalone handheld, a home radio shared by a household (5.15), tower probation | Several people in one house text and send voice through one radio under their own names, and banning one leaves the others connected; a tower on probation serves people normally, and becomes a full tower only when the owner or an admin says so |
 
 M0, M0b, M1e and A1 can run in parallel. The rest of M1 follows M0b. **A1 needs no new hardware**, only an ordinary MeshCore radio. **Don't order parts for more than a test set until M1a to M1f are finished.**
 
