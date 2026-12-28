@@ -99,6 +99,7 @@ static Arr<16> key_of(const Arr<32>& secret) {
   return k;
 }
 
+// Call it as hopcell::lock: some compilers take std::lock otherwise.
 Bytes lock(const Arr<32>& secret, const Bytes& plain) {
   Bytes out(2);
   for (size_t at = 0; at < plain.size(); at += 16) {
@@ -282,7 +283,7 @@ std::optional<Mesh::Sent> Mesh::send_text(const MeshContact& c, const std::strin
   proof.insert(proof.end(), key_.pub.begin(), key_.pub.end());
   if (attempt > 3) { plain.push_back(0); plain.push_back(attempt); }
   Bytes body{c.key[0], key_.pub[0]};
-  const Bytes locked = lock(*secret, plain);
+  const Bytes locked = hopcell::lock(*secret, plain);
   body.insert(body.end(), locked.begin(), locked.end());
   route(c, T_TEXT, body);
   return Sent{le32(sha256(proof).data()), c.path_len == MeshContact::no_path};
@@ -299,7 +300,7 @@ bool Mesh::send_channel(size_t i, const std::string& name, const std::string& te
   plain.push_back(0);
   plain.insert(plain.end(), say.begin(), say.end());
   Bytes body{sha256(Bytes(channels_[i].secret.begin(), channels_[i].secret.end()))[0]};
-  const Bytes locked = lock(secret, plain);
+  const Bytes locked = hopcell::lock(secret, plain);
   body.insert(body.end(), locked.begin(), locked.end());
   const Bytes p = build(T_CHANNEL, true, 0, {}, body);
   first_time(seen_, sha256(body), 256);  // don't show it to its sender when a repeater repeats it
@@ -347,7 +348,7 @@ void Mesh::send_path(const MeshContact& c, const Arr<32>& secret, const Packet& 
     plain.insert(plain.end(), extra.begin(), extra.end());
   }
   Bytes body{c.key[0], key_.pub[0]};
-  const Bytes locked = lock(secret, plain);
+  const Bytes locked = hopcell::lock(secret, plain);
   body.insert(body.end(), locked.begin(), locked.end());
   if (body.size() > max_body) return;
   if (extra.empty()) route(c, T_PATH, body);
@@ -393,7 +394,7 @@ std::optional<Mesh::Asked> Mesh::ask(const PublicKey& to, const Bytes& what) {
   plain.insert(plain.end(), what.begin(), what.end());
   Bytes body{to[0]};
   body.insert(body.end(), key_.pub.begin(), key_.pub.end());
-  const Bytes locked = lock(*secret, plain);
+  const Bytes locked = hopcell::lock(*secret, plain);
   body.insert(body.end(), locked.begin(), locked.end());
   if (body.size() > max_body) return std::nullopt;
   route(who, T_ASK, body);
@@ -411,7 +412,7 @@ std::optional<Mesh::Asked> Mesh::find_ways(const PublicKey& to) {
   plain.resize(plain.size() + 4);
   random_bytes(plain.data() + plain.size() - 4, 4);
   Bytes body{to[0], key_.pub[0]};
-  const Bytes locked = lock(*secret, plain);
+  const Bytes locked = hopcell::lock(*secret, plain);
   body.insert(body.end(), locked.begin(), locked.end());
   send_(build(T_REQ, true, 0, {}, body));
   return Asked{tag, true, body.size() + 2, 0};

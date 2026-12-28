@@ -146,7 +146,7 @@ std::optional<Envelope> to_person(Kind kind, const SigningKey& from, const Publi
   auto shared = shared_secret(once, *theirs);
   wipe(once.secret.data(), once.secret.size());
   if (!shared) return std::nullopt;
-  lock(e, from, once.pub, key_for(*shared, once.pub, to), plain);
+  hopcell::lock(e, from, once.pub, key_for(*shared, once.pub, to), plain);
   wipe(shared->data(), shared->size());
   return e;
 }
@@ -158,7 +158,7 @@ std::optional<Envelope> to_group(Kind kind, const SigningKey& from, const Group&
   e.to = to.id();
   PublicKey once{};
   random_bytes(once.data(), once.size());
-  lock(e, from, once, group_message_key(to, once), plain);
+  hopcell::lock(e, from, once, group_message_key(to, once), plain);
   return e;
 }
 
