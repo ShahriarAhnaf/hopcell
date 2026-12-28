@@ -164,7 +164,7 @@ class _FindRadioScreenState extends State<FindRadioScreen> {
     final address = v.contains(':') ? v : '$v:$homePort';
     final port = int.tryParse(address.substring(address.lastIndexOf(':') + 1));
     if (port == null || port < 1 || port > 65535) return _say('That is not an address.');
-    await _connect(LastRadio('home', address, 'Home radio'));
+    await _connect(LastRadio('home', address, noHomeName));
   }
 
   @override
@@ -278,7 +278,7 @@ class _HomeSheetState extends State<HomeSheet> {
         children: [
           Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 4), child: Text('Home Wi-Fi', style: smallTitle(context))),
           Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 8), child: Text('One radio for everyone in the house, each with their own name. Its owner turns this on in Settings > Home Wi-Fi.', style: softText(context, 15.5))),
-          for (final h in _found) ListTile(leading: const Icon(Icons.home_outlined), title: Text(h.name.isEmpty ? 'Home radio' : h.name), subtitle: Text(h.address.split(':').first), onTap: () => Navigator.pop(context, h)),
+          for (final h in _found) ListTile(leading: const Icon(Icons.home_outlined), title: Text(h.name.isEmpty ? noHomeName : h.name), subtitle: Text(h.address.split(':').first), onTap: () => Navigator.pop(context, h)),
           if (_looking)
             const ListTile(leading: SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2.5)), title: Text('Looking on this Wi-Fi...'))
           else

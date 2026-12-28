@@ -17,6 +17,9 @@ import 'pipe.dart';
 
 /// The same in firmware/halow/main/home_wifi.cpp.
 const homePort = 5001;
+
+/// What a home radio is called while the app only knows its address.
+const noHomeName = 'Home radio';
 const _question = 'HopCell home?', _answer = 'HopCell home|';
 
 typedef _OpenC = Pointer<Void> Function(Pointer<Utf8>, Uint32);

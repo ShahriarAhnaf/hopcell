@@ -18,6 +18,7 @@ import 'networks.dart';
 import 'notices.dart';
 import 'place.dart';
 import 'radio/frames.dart';
+import 'radio/home.dart';
 import 'radio/radio.dart';
 import 'screens.dart';
 import 'signal_map.dart';
@@ -137,7 +138,7 @@ class SettingsTab extends StatelessWidget {
                                   Flexible(child: Text(_link.hasKey ? 'Registered' : 'Not registered', style: smallTitle(context).copyWith(fontSize: 22, color: _link.hasKey ? l.ok : l.red))),
                                 ]),
                                 Text(s.connected ? 'Connected to ${s.tower}' : 'No tower in range', style: TextStyle(fontSize: 16, color: l.ink)),
-                                if (home) Text('Through the home radio of ${_radio.last!.name}', style: softText(context, 15)),
+                                if (home) Text(_radio.last!.name == noHomeName ? 'Through a home radio' : 'Through the home radio of ${_radio.last!.name}', style: softText(context, 15)),
                               ] else
                                 Text(tower ? 'HopCell tower' : 'MeshCore radio', style: smallTitle(context)),
                               if (battery.isNotEmpty) Text(battery, style: softText(context, 15)),
