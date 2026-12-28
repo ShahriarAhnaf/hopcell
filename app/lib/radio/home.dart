@@ -157,7 +157,8 @@ class HomePipe extends Pipe {
   }
 
   void _drain() {
-    while (_program.take() case (final what, final bytes)) {
+    for (var next = _program.take(); next != null; next = _program.take()) {
+      final (what, bytes) = next;
       if (_ended.isCompleted) continue;
       if (what == HomeProgram.app) {
         _frames.add(bytes);

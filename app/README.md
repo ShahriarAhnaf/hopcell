@@ -12,6 +12,7 @@ Get it from the [latest release](https://github.com/bclml/hopcell/releases/lates
 | `lib/contacts.dart`, `channels.dart`, `map.dart`, `tools.dart`, `settings.dart` | One file for each tab |
 | `lib/chat.dart` | A conversation |
 | `lib/connect.dart` | Find your radio |
+| `lib/home_radio.dart`, `radio/home.dart`, `native/home.cpp` | One radio for the whole house. The phone runs the radio's own program from `core/` |
 | `lib/cards.dart` | Sharing contacts and channels by QR code or link |
 | `lib/remote.dart` | Signing in to repeaters and rooms |
 | `lib/screens.dart` | Signal, access, pins, updates and the emergency button |
